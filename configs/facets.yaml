@@ -1,0 +1,101 @@
+# Seed facet vocabulary (ADR-018).
+#
+# Slugs are English and are the stable database key. `label_ru` is what the model
+# sees in the prompt. The whole vocabulary is sized to fit the cacheable prompt
+# prefix (~600 tokens).
+#
+# The model must choose from these values. Anything it wants that is not here goes
+# to `proposed_tags` with a justification and accumulates in `tag_candidates`;
+# nothing enters this file without an admin decision (ADR-020).
+#
+# Deliberately absent: "нейросети", "LLM", "агенты", "стартапы". Those are
+# entity-level or query-level, not axes. Over-faceting is how this schema dies.
+
+version: 1
+lang: ru
+
+facets:
+  - key: domain
+    label_ru: "Область"
+    is_multi: true
+    is_required: true
+    max_values: 3
+    values:
+      - {slug: ai,        label_ru: "ИИ"}
+      - {slug: software,  label_ru: "ПО и разработка"}
+      - {slug: hardware,  label_ru: "Железо и устройства"}
+      - {slug: chips,     label_ru: "Чипы и полупроводники"}
+      - {slug: telecom,   label_ru: "Связь и интернет"}
+      - {slug: crypto,    label_ru: "Крипто и блокчейн"}
+      - {slug: robotics,  label_ru: "Робототехника"}
+      - {slug: biotech,   label_ru: "Биотех"}
+      - {slug: space,     label_ru: "Космос"}
+      - {slug: energy,    label_ru: "Энергетика"}
+      - {slug: transport, label_ru: "Транспорт"}
+      - {slug: science,   label_ru: "Наука"}
+
+  - key: industry
+    label_ru: "Отрасль применения"
+    is_multi: true
+    is_required: false        # most AI news has no industry; empty is the norm
+    max_values: 2
+    values:
+      - {slug: medicine,      label_ru: "Медицина"}
+      - {slug: finance,       label_ru: "Финансы"}
+      - {slug: education,     label_ru: "Образование"}
+      - {slug: defense,       label_ru: "Оборона"}
+      - {slug: manufacturing, label_ru: "Промышленность"}
+      - {slug: retail,        label_ru: "Ритейл и e-commerce"}
+      - {slug: media,         label_ru: "Медиа и развлечения"}
+      - {slug: gaming,        label_ru: "Игры"}
+      - {slug: government,    label_ru: "Госсектор"}
+      - {slug: agriculture,   label_ru: "Сельское хозяйство"}
+
+  - key: event_type
+    label_ru: "Тип события"
+    is_multi: false
+    is_required: true
+    values:
+      - {slug: release,    label_ru: "Релиз или запуск"}
+      - {slug: update,     label_ru: "Обновление"}
+      - {slug: funding,    label_ru: "Раунд инвестиций"}
+      - {slug: m_and_a,    label_ru: "Сделка или поглощение"}
+      - {slug: regulation, label_ru: "Регулирование и право"}
+      - {slug: research,   label_ru: "Исследование"}
+      - {slug: incident,   label_ru: "Инцидент, утечка, сбой"}
+      - {slug: benchmark,  label_ru: "Бенчмарк или сравнение"}
+      - {slug: personnel,  label_ru: "Кадровые изменения"}
+      - {slug: market,     label_ru: "Рынок и финансовые показатели"}
+      - {slug: other,      label_ru: "Другое"}
+
+  - key: geo
+    label_ru: "География"
+    is_multi: false
+    is_required: true
+    values:
+      - {slug: ru,     label_ru: "Россия"}
+      - {slug: us,     label_ru: "США"}
+      - {slug: cn,     label_ru: "Китай"}
+      - {slug: eu,     label_ru: "Европа"}
+      - {slug: global, label_ru: "Без привязки к стране"}
+
+# Aliases the model output is normalized through before writing (ADR-020).
+# Seeded with the collisions we already expect; the list grows from real output.
+aliases:
+  domain:
+    "искусственный интеллект": ai
+    "нейросети": ai
+    "машинное обучение": ai
+    "llm": ai
+    "полупроводники": chips
+    "процессоры": chips
+    "гаджеты": hardware
+    "блокчейн": crypto
+    "роботы": robotics
+  event_type:
+    "анонс": release
+    "запуск": release
+    "инвестиции": funding
+    "утечка": incident
+    "взлом": incident
+    "закон": regulation

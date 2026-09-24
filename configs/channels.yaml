@@ -1,0 +1,81 @@
+# Seed corpus. 16 supplied usernames resolve to 14 distinct channels: `zadrot` and
+# `d_code` are alternate usernames, not separate channels (ADR-022).
+#
+# `subscribers` and `posts_per_day` are observations from the 2026-09-24 probe, kept
+# as a sanity reference for the collector — the live values come from crawling.
+# `role` is left unset on purpose: it is derived, then reviewed (ADR-023).
+
+lang: ru
+
+channels:
+  - username: exploitex
+    title: "Эксплойт"
+    subscribers: 2050000
+    posts_per_day: 39
+
+  - username: black_triangle_tg
+    title: "Чёрный Треугольник"
+    subscribers: 63900
+    posts_per_day: 6
+
+  - username: yandex
+    title: "Яндекс"
+    subscribers: 581000
+    posts_per_day: 4
+
+  - username: whackdoor
+    title: "Бэкдор"
+    subscribers: 1590000
+    posts_per_day: 38
+
+  - username: provod
+    title: "Провод"
+    subscribers: 1470000
+    posts_per_day: 44
+
+  - username: remedia
+    title: "Рестарт"
+    subscribers: 699000
+    posts_per_day: 34
+    aliases: [zadrot]
+
+  - username: neuraldvig
+    title: "Нейродвиж"
+    subscribers: 295000
+    posts_per_day: 9
+
+  - username: bugfeature
+    title: "Не баг, а фича"
+    subscribers: 572000
+    posts_per_day: 5
+
+  - username: concertzaal
+    title: "concertzaal"
+    subscribers: 835000
+    posts_per_day: 41
+
+  - username: neuroset_vidit
+    title: "Нейросеть видит"
+    subscribers: 128000
+    posts_per_day: 3
+
+  - username: technomotel
+    title: "Техномотель"
+    subscribers: 2830000
+    posts_per_day: 54
+
+  - username: ipumpbrain
+    title: "Прокачай Мозг: Айти, Тренды, Технологии"
+    subscribers: 183000
+    posts_per_day: 8
+
+  - username: kod_ru
+    title: "Код.ру"
+    subscribers: 406000
+    posts_per_day: 35
+    aliases: [d_code]
+
+  - username: cyberpolice_rus
+    title: "Вестник Киберполиции России"
+    subscribers: 83600
+    posts_per_day: 3

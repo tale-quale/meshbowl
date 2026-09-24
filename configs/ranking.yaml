@@ -1,0 +1,54 @@
+# Ranking weights (ADR-012). Changing this file changes only the ordering; a
+# re-rank replays against stored metrics without re-crawling.
+
+version: 1
+
+weights:
+  coverage: 0.45      # log1p(independent_channels)
+  er: 0.25            # clamp(z_er, -2, 3) against the channel's own 30d median/MAD
+  velocity: 0.15      # z-score of reaction delta between +1h and +6h
+  authority: 0.05     # scaled log10(subscribers); a prior, not evidence
+  recency: 0.10
+
+clamp:
+  er_min: -2.0
+  er_max: 3.0
+
+penalties:
+  is_ad: 0.35
+  corporate_self_announcement: 0.15
+
+# Which snapshot each period ranks on (ADR-009). A daily digest cannot use +24h:
+# nothing published in the last day has that snapshot yet.
+rank_snapshot_age:
+  day: 6h
+  week: 24h
+
+# Coverage counting (ADR-013). Channels sharing an owner_group count once, and a
+# forwarding channel is not an independent witness.
+coverage:
+  smoothing: log1p
+  count_forwards: false
+  dedupe_by_owner_group: true
+  role_weights:
+    news: 1.0
+    mixed: 1.0
+    community: 0.5
+    corporate: 0.0     # the subject of the news is not a witness to it
+    forwarder: 0.0
+
+# Valence, not volume (ADR-012). Anything unlisted scores 0.
+reaction_valence:
+  "👍": 1.0
+  "❤": 1.0
+  "🔥": 1.0
+  "🎉": 1.0
+  "👏": 1.0
+  "😁": 0.5
+  "😢": 0.5
+  "🤔": 0.3
+  "😐": 0.3
+  "👎": -1.0
+  "🤡": -1.0
+  "💩": -1.0
+  "🤮": -1.0

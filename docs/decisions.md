@@ -1,0 +1,511 @@
+# Decision log
+
+One entry per decision: what we decided and why. The point is not to re-litigate
+these in a month. If a decision is overturned, keep the entry and append the
+reversal rather than editing history.
+
+Status values: **accepted** (decided, may not be built yet), **superseded**.
+
+---
+
+## Product
+
+### ADR-001 — Editorial desk without an editor · accepted
+One curated channel corpus, cross-channel ranking, one digest for everyone. The
+user does zero setup before first value.
+
+**Why:** existing summarizers (Briefka, Дайджест Ньюс) build a personal filter over
+channels the user adds themselves, which means the product is worthless until the
+user does work. Ours answers the first message with finished text.
+
+### ADR-002 — Public web preview as source, behind an adapter · accepted
+Scrape `https://t.me/s/<channel>`. No Telethon/MTProto in v1. The scraper sits
+behind a `SourceAdapter` contract: channel + range → normalized posts.
+
+**Why:** MTProto puts account-ban risk on the critical path. The adapter boundary
+means Telethon can be added later as implementation #2 without the pipeline
+noticing. Confirmed available in the markup: post text, permalink, publication
+timestamp, views, per-emoji reactions, subscriber count, `?before=` pagination.
+Not available: forward counts, comment counts.
+
+### ADR-003 — The unit is a news item, not a post · accepted
+The canonicalizer returns an array of news items per post — usually one, sometimes
+five. Each has its own canonical sentence, facets and entities. The link still
+points at the whole post.
+
+**Why:** broad channels publish "5 news of the day" as one post mixing AI, crypto
+and robotics. A post-level unit inherits every tag and pollutes every cluster.
+
+### ADR-004 — A pipeline, not a multi-agent system · accepted
+Deterministic ETL with LLMs at four stages. No agentic loops, no orchestrator
+making its own decisions.
+
+### ADR-005 — Editor and Renderer are separate stages · accepted
+Editor produces a neutral JSON skeleton (what happened, why it matters, importance
+order, link whitelist). Renderer turns the skeleton into text.
+
+**Why:** v1 has no stylization, but the split stays: when "voices" arrive, the
+skeleton is computed once and renders are cheap and numerous.
+
+### ADR-006 — The renderer never writes URLs · accepted
+It emits markers `[1]`, `[2]`; code substitutes real URLs from the whitelist stored
+in `digest_item_sources`.
+
+**Why:** asking a generative model to emit URLs guarantees losses.
+
+### ADR-007 — Digests are precomputed per topic and period · accepted
+Cost is O(topics × periods), not O(users). A user request is intent parsing plus a
+cache lookup.
+
+---
+
+## Metrics and ranking
+
+### ADR-008 — Metrics captured at fixed post ages · accepted
+Snapshots at +1h, +6h, +24h, +72h. `post_metrics.age_seconds` records the actual
+age at capture.
+
+**Why:** otherwise a Monday post and a Sunday post are not comparable inside one
+weekly digest. Cron jitter means a "+24h" sample is never exactly 24h old, and the
+ranker needs to know how far off it was.
+
+### ADR-009 — The ranking snapshot age is per-period, not global · accepted
+Week ranks on the +24h snapshot. Day ranks on +6h. The ER z-score is computed per
+(channel, snapshot age) — a +6h z-score and a +24h z-score are not one scale.
+`channel_stats.er_median_30d` / `er_mad_30d` are stored *as of each day*.
+
+**Why:** a digest built at 08:00 has no post from the last 24 hours with a +24h
+snapshot, so a global +24h rule leaves the daily digest ranking nothing recent.
+Storing the baseline as-of-day means re-ranking a past window uses the baseline
+that was true then, not today's.
+
+*(Raised as D1; accepted 2026-09-24.)*
+
+### ADR-010 — Rounding: reactions are exact, views and subscribers are not · accepted
+Measured across 957 reaction counts on the seed corpus: 6 were rounded, and only
+above 1000. Views were rounded in every sample (`8.9K`, `65.3K`). Rounded values
+carry an `is_rounded` flag.
+
+**Why:** ER's quantization lives entirely in the denominator (~1%). Tie-breaks
+matter for subscriber counts and views, not reactions.
+
+### ADR-011 — Attribution: first published, forwarders excluded · accepted
+Link to the channel that published the item first, by the post's own publication
+timestamp. A forwarding channel can never win first-publication. Tie-break for
+identical timestamps: lowest `channel_id`. Priority channel for a topic group
+overrides. "Smallest channel" stays available as a mode but is not the default.
+`first_seen_at`, `published_at` and the full cluster channel list are stored
+regardless of which channel we link.
+
+**Why:** crawl order depends on our polling schedule and would be arbitrary.
+Forwards carry the forwarding channel's own timestamp, so without the exclusion a
+relay channel can be credited as the origin. The tie-break is deterministic and
+boring on purpose — it has to be replayable.
+
+*(Raised as D4; accepted 2026-09-24.)*
+
+### ADR-012 — Ranking formula · accepted
+```
+score = 0.45·log1p(independent_channels)
+      + 0.25·clamp(z_er, -2, 3)
+      + 0.15·z_velocity
+      + 0.05·authority
+      + 0.10·recency
+      - penalties
+```
+`z_er` uses the channel's own 30-day median and MAD. `z_velocity` is the reaction
+delta between +1h and +6h. `authority` is scaled `log10(subscribers)`. Reaction
+valences live in a config table, not code. Weights live in config and re-ranking is
+replayable against stored data without re-crawling.
+
+**Why the velocity term:** forward counts are unavailable; how fast reactions
+accumulate in the first hours carries roughly the same information.
+
+**Validation:** graded relevance 0–3 on 40 clusters, optimizing NDCG@10 — not a
+full manual ordering, which takes four times as long and is unstable. At most two
+free parameters are fitted (coverage-vs-ER balance, velocity weight); fitting five
+weights against fifteen labels is overfitting. Sensitivity is reported, not a
+single tuned number.
+
+### ADR-013 — Cross-channel coverage is smoothed and independence-aware · accepted
+Coverage enters as `log1p(count)`, not a raw count. Channels sharing an
+`owner_group` count once. Target corpus size for this signal to be meaningful is
+~40 channels; 14 is enough for the vertical slice, not for trusting it.
+
+**Why:** with 14 sources most events score 1 or 2, and Russian tech channels
+rewrite each other within the hour, so a raw count partly measures copy-paste
+velocity rather than significance.
+
+*(Raised as D2; accepted 2026-09-24.)*
+
+### ADR-014 — Ads are detected by `erid` · accepted
+Russian law requires an `erid` token on paid posts. Detection is a regex; ad posts
+are flagged and penalized in ranking, never dropped from storage.
+
+**Why:** a paid post can have excellent engagement and is not news.
+
+---
+
+## Deduplication and clustering
+
+### ADR-015 — Two-stage dedup with hard signals first · accepted
+Stage 1, exact: a shared forward origin, shared external links, arxiv IDs, github
+repos, domain+slug, named entities. Stage 2: embeddings and incremental clustering
+in pgvector over a 7–10 day sliding window. `cluster_news.join_reason` records
+which signal caused each merge.
+
+**Why forwards are a hard signal:** the markup gives the origin channel *and* the
+origin message id (`Forwarded from <a href="t.me/lapshamedia/8762">`), so two
+channels forwarding the same post are provably the same event — no embedding
+needed. Recording the join reason is what lets the eval harness attribute a bad
+merge to the signal that caused it.
+
+### ADR-016 — Embed the canonical sentence, never the raw post · accepted
+Embedder: Qwen3-Embedding-0.6B, 1024 dimensions. `news.embedding_model` stores the
+model name per row; changing the model means re-indexing the whole base.
+
+**Why:** emojis, hashtags, "subscribe to @channel" footers and ad inserts poison
+the vector — two posts can collapse together because they share a footer.
+
+### ADR-017 — Two clustering thresholds, chosen by asymmetric cost · accepted
+`t_high` auto-merges, `t_low` auto-rejects, and the band between goes to a cheap
+LLM arbiter. `t_high` is set at ~0.95 precision rather than at max F1.
+
+**Why:** a false merge attaches a wrong claim to a wrong link; a false split only
+produces a redundant digest entry. The costs are not symmetric, so max-F1 is the
+wrong operating point. The arbiter recovers the recall this loses.
+
+**How the thresholds are found:** candidate pairs are generated by kNN and kept
+only where cosine falls in [0.55, 0.95] — the contested band — then sampled across
+deciles within it. Pairs sharing a hard signal are auto-labelled positive; pairs
+with zero shared entities and different event types are auto-labelled negative.
+Only the contested middle (~120 pairs) is hand-labelled. Random pair sampling is
+not used: 99.9% of random pairs are trivial negatives and teach nothing about the
+boundary.
+
+*(Raised as Q3; accepted 2026-09-24.)*
+
+---
+
+## Classification
+
+### ADR-018 — Four facet axes · accepted
+- `domain` — multi-valued, max 3: ai, software, hardware, chips, telecom, crypto,
+  robotics, biotech, space, energy, transport, science
+- `industry` — multi-valued, usually empty: medicine, finance, education, defense,
+  manufacturing, retail, media, gaming, government, agriculture
+- `event_type` — single, mandatory, with `other` as escape hatch: release, update,
+  funding, m_and_a, regulation, research, incident, benchmark, personnel, market
+- `geo` — single: ru, us, cn, eu, global
+
+Slugs are English (stable DB keys); the model is shown `label_ru`. Vocabulary fits
+in ~600 tokens of cacheable prompt prefix. Facets are assigned by the LLM inside
+the canonicalizer call. The embedder assigns nothing — it only knows similar or not.
+
+**Why a flat tag list fails:** "AI in robotics for medicine" is an intersection of
+three axes, not a tag.
+
+**Why `geo` was added:** "what happened in Russian tech this week" is one of the
+most natural digests for this audience and is not derivable from the other axes.
+
+**Deliberately excluded:** "нейросети", "LLM", "агенты". These are entity-level,
+not facet-level; they belong to the entities table and the vector path.
+Over-faceting is how this schema dies.
+
+*(Raised as Q1; `geo` proposed by Claude and accepted 2026-09-24.)*
+
+### ADR-019 — Per-assignment confidence · accepted
+`news_facets.confidence`. Narrow digests demand high confidence; broad ones stay
+generous. `topics.min_confidence` sets the bar per topic.
+
+### ADR-020 — Vocabulary grows only through an admin decision · accepted
+The model must choose from the live vocabulary. Anything else goes to
+`proposed_tags` with a justification and accumulates in `tag_candidates`.
+Promotion requires ≥5 items from ≥3 distinct channels within 14 days, **and** an
+admin decision. Model output is normalized through `tag_aliases` before writing.
+
+### ADR-021 — Near-duplicate check before promotion · accepted
+Embed the candidate name plus its example items, compare against existing facet
+value centroids. Above threshold the candidate becomes an alias, not a new value.
+The admin queue shows: "5 items proposed X. Nearest existing: Y (0.71).
+[Accept / Merge / Reject]". On acceptance, backfill of the last N days by vector
+proximity is mandatory.
+
+**Why:** without it we get "ИИ", "AI", "искусственный интеллект" and "нейросети" as
+four separate values within a week. Without backfill a new value has no history and
+its first digest is empty.
+
+### ADR-022 — Channel identity is the canonical username · accepted
+`t.me/s/zadrot` serves posts whose `data-post` attributes read `remedia/…`:
+`zadrot` and `remedia` are two usernames for one channel, as are `d_code` and
+`kod_ru`. Canonical identity is resolved from `data-post` on first contact;
+alternates are stored in `channel_aliases`. Usernames are stored lowercased
+(`iPumpBrain` → `ipumpbrain`).
+
+**Why:** ingesting both names duplicates every post of that channel exactly,
+doubles its weight in cross-channel coverage, and creates perfect-duplicate
+clusters. Telegram tells us the canonical name for free, so this needs no heuristic.
+
+*(Raised as N1; confirmed 2026-09-24. 16 supplied URLs resolve to 14 channels.)*
+
+### ADR-023 — Channel role is derived, reviewed, and never gates ingestion · accepted
+`channels.role` ∈ {news, corporate, forwarder, community, mixed}, with
+`role_source` recording whether a human overrode it.
+
+Most of it is arithmetic over `channel_stats`, not AI:
+- **forwarder** — share of posts carrying a forwarded-from header
+- **community / entertainment** — share of posts the canonicalizer returns zero
+  news items for, which falls out of the pipeline at no extra cost
+- **corporate** — share of items whose subject entity is the channel's own
+  organization (`channels.self_entity_id`)
+
+The LLM does only the part counters cannot: a profile pass over ~30 sampled posts
+producing a short Russian description and likely domains. One call per channel per
+month. The result is a proposal; the admin accepts or overrides.
+
+**Why derived rather than hand-set:** channels drift, and a hand label or one-shot
+LLM label goes stale. Rolling 30-day counters do not, and they replay deterministically
+in the eval harness.
+
+**Why it never gates ingestion:** if we stop canonicalizing a channel we judged
+low-value, we stop collecting the data that would overturn that judgment. At ~$0.35
+per 4,500 posts, gating on cost is a premature optimization that poisons the corpus.
+
+**Why role matters to ranking:** a corporate channel announcing its own product is
+not a *vote* that the event matters — it *is* the event. Counting it as
+cross-channel coverage double-counts the subject as a witness.
+
+*(Raised as N2; designed by Claude and accepted 2026-09-24.)*
+
+---
+
+## Query and output
+
+### ADR-024 — Query resolution runs two paths · accepted
+Where the query maps cleanly onto facets, filter; always, vector search over news
+items; then merge and re-rank.
+
+**Why:** people do not speak in our tags.
+
+### ADR-025 — Cache-miss policy · accepted
+v1 publishes a catalogue of ~10 topics. The query parser maps a query to the
+nearest with a confidence. Above threshold, serve the cached digest. Below, build
+an ad-hoc digest from the vector path — one Editor and one Renderer call,
+rate-limited, cached by normalized query. Every query and its match quality is
+logged to `topic_demand`.
+
+**Why:** users type open vocabulary while we precompute a fixed matrix. The
+catalogue then grows from measured demand rather than from guesses.
+
+*(Raised as D5; accepted 2026-09-24.)*
+
+### ADR-026 — Digest format · accepted
+- **Week:** 7±2 items, 90–130 Russian words each. **Day:** 4±1 items, 60–80 words.
+- Per item: bold headline ≤70 chars, then what happened / why it matters / one
+  number if one exists.
+- A cluster with five sources links the attributed source in the headline and
+  renders the rest as `Ещё: [2] [3] [4]`, capped at three extras.
+- **Rendered output is capped at 3,800 characters**, enforced by the validator, and
+  the length budget is a config field.
+
+**Why the cap:** Telegram's message limit is 4,096 characters. Seven items at 130
+Russian words is roughly 5,500 characters — it would overflow.
+
+*(Raised as Q4; accepted 2026-09-24.)*
+
+### ADR-027 — Periods: day and week only; week is rolling · accepted
+The weekly digest is recomputed daily at 08:00 over a rolling 7 days, with a
+calendar-week edition on Monday at 09:00. Monthly digests are deferred.
+
+**Why rolling:** someone asking on Thursday wants the last seven days, not
+Monday-to-now. **Why month is deferred:** it needs a month of corpus before it
+means anything and doubles the digest matrix for no early value.
+
+*(Raised as Q5; accepted 2026-09-24.)*
+
+### ADR-028 — Validator normalizes before matching · accepted
+Every proper noun and number in the rendered text must appear in the skeleton, and
+every link must be in the whitelist — but matching runs over normalized forms. The
+skeleton carries explicit `allowed_entities` and `allowed_numbers`; the validator
+lemmatizes (pymorphy3), normalizes numerals and млн/млрд/K, and matches Cyrillic
+against Latin transliterations of entity names.
+
+**Why:** naive substring matching fires on "у Гугла" vs "Google", "три миллиарда"
+vs "$3 млрд", "Сэм Альтман" vs "Sam Altman". A validator that cries wolf gets
+switched off within a week.
+
+*(Raised as D3; accepted 2026-09-24.)*
+
+---
+
+## Infrastructure
+
+### ADR-029 — Polite scraping · accepted
+One **global** token bucket at ~0.3 req/s, not per-channel parallelism — a full
+sweep of 14 channels takes ~45s. HTTP/2, one connection pool, a plain realistic
+user agent, `Accept-Language: ru`. No UA rotation.
+
+Throttle detection reads `fetch_log`: HTTP 429 or 403; **a 200 that parses to zero
+posts** (soft block); response time above 3× the rolling median; a `?before=`
+cursor returning an identical page. Any of those trips a per-host circuit breaker
+held in Redis — exponential backoff with jitter from 60s, capped at 30 min, plus an
+alert to the admin. A hard daily request budget in config prevents a bug from
+hammering the source. Corpus backfill runs once, overnight, at 1 req/5s.
+
+**Why no UA rotation:** that is evasion posture, and it is the wrong relationship to
+have with the source.
+
+*(Raised as Q7; accepted 2026-09-24.)*
+
+### ADR-030 — Crawl and snapshot cadence · accepted
+New-post sweep every 30 min per channel. A worker every 10 min finds posts whose
++1h/+6h/+24h/+72h mark has come due and batches them by channel — one page fetch
+covers up to 20 posts, so many due snapshots collapse into one request. Subscriber
+count is taken from the page header on the day's first fetch, at no extra cost.
+
+**Measured basis:** the busiest channel in the corpus posts ~54 times a day, and a
+page holds 5–20 posts, so a 30-minute sweep cannot miss posts.
+
+### ADR-031 — Page size is never assumed · accepted
+Pagination is driven by observed message ids. Pages carrying media albums return as
+few as 5 posts where text-only pages return 20.
+
+### ADR-032 — Post text excludes nested text nodes · accepted
+Extraction is scoped inside each `tgme_widget_message` container, excluding
+link-preview and reply-quote text, which nest their own `tgme_widget_message_text`
+nodes. One channel in the seed corpus shows 7 posts against 11 text blocks.
+
+**Why it is an ADR and not a detail:** "one text block per post" is the obvious
+wrong assumption, and the parser is the most fragile component in the system.
+
+### ADR-033 — LLM provider and model pinning · accepted
+OpenRouter, separate key, `.env` gitignored from the first commit. Models pinned to
+dated versions, never floating aliases. Provider pinned via `provider.order` with
+`allow_fallbacks: false`. Prompt caching with static content first. Every call
+logged to `llm_calls` with model, stage, tokens, cost and latency. The provider sits
+behind an `LLMProvider` interface so a local model can be compared on our own data.
+
+Verified on openrouter.ai, 2026-09-24:
+| Role | Model | $/Mtok in / out |
+|---|---|---|
+| Canonicalizer, arbiter, editor, classifier | `deepseek/deepseek-v4-flash-0731` | 0.065 / 0.18 |
+| Renderer | `anthropic/claude-sonnet-5` | 2.00 / 10.00 |
+| Query parser | `openai/gpt-5-nano` | 0.05 / 0.40 |
+
+**Why provider pinning matters, with numbers:** DeepSeek V4 Flash is served by 29
+providers at quantizations from fp4 to bf16 and prices from $0.05 to $0.44 in — an
+8× spread on the same model id — and six of them do not support structured outputs.
+Pin DeepInfra or OpenInference (both fp8, both support structured outputs, both
+cheapest tier).
+
+### ADR-034 — No batch endpoints in v1 · accepted
+Keep the `LLMProvider` interface batch-capable; ship v1 synchronous.
+
+**Why:** the cheap tier's batch endpoint is *more expensive* than its sync endpoint
+($0.11/$0.33 vs $0.065/$0.18 — OpenRouter batch pricing is per-provider and
+DeepSeek's is worse). The only real saving is Sonnet 5 at 50% off, and batch SLA
+runs to 24h, which a daily 08:00 digest cannot absorb.
+
+*(Raised as D6; accepted 2026-09-24.)*
+
+### ADR-035 — Stack · accepted
+Python 3.12+, aiogram 3, Postgres + pgvector, Redis, arq, Docker Compose. Scraping:
+httpx + selectolax. Admin: FastAPI + SQLAdmin, plus mirrored bot commands for edits
+from a phone. Target deployment: home Debian server; development on a laptop.
+
+`arq` over APScheduler because Redis is already in the stack and arq gives durable
+queues. Go for the scraper was considered and deferred: the bottleneck is Telegram's
+per-IP rate limit, not CPU. Revisit at thousands of channels with a proxy pool.
+
+Enum-like columns are `text` with a CHECK constraint rather than native PG enums, so
+adding a value is an ordinary migration rather than a type rewrite.
+
+SQLAlchemy is pinned `<2.1`: the 2.1.0 sdist ships a `pyproject.toml` with a
+duplicate extra name that uv refuses to parse.
+
+`.python-version` is deliberately absent — pyenv-win intercepts it and breaks
+`python` in the project directory. The version floor lives in `requires-python`.
+
+---
+
+## Evaluation
+
+### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
+`eval/corpus/<snapshot_id>/` holds `raw/<channel>/<cursor>.html.gz` (exact bytes as
+fetched), `manifest.json` (URLs, timestamps, parser version) and `posts.jsonl`
+(normalized). Roughly 4 MB gzipped for 14 days; committed to the repo.
+
+**Why keep the HTML:** the parser is the most fragile component in the system. If
+only normalized JSON is frozen, a parser change can never be replayed.
+
+### ADR-037 — Deterministic replay via a content-addressed LLM cache · accepted
+Key = `sha256(model_id + prompt + schema + params)`, value = response JSON, stored
+under `eval/llm_cache/`. First run costs money; every replay is free and
+byte-identical. Cache misses are counted and reported.
+
+**Why it is load-bearing:** without it, "cheap to re-run" is false and the harness
+dies of neglect. With it, a prompt change shows its cost before it runs.
+
+### ADR-038 — Gold labels are JSONL keyed by content hash · accepted
+`eval/gold/*.jsonl`, one file per metric, each line `{id, label, labeled_at,
+labeler}`, keyed to `news.content_sha256` or a post permalink — never to database
+row ids, which change on re-import.
+
+### ADR-039 — Metrics and the runner · accepted
+`python -m eval.run --snapshot <id> --config <path>` replays the pipeline into a
+scratch schema, computes the metrics with `n=` beside each, and writes
+`eval/runs/<ts>.json`. `python -m eval.diff <a> <b>` prints metric deltas **and a
+text diff of the digests themselves**.
+
+Metrics: event recall, intra-digest duplicate rate, cluster purity, link
+correctness, hallucination rate, facet precision, ranking quality (NDCG@10).
+
+**Why the text diff:** numbers say something moved; the diff says whether you like
+it. That is the part people actually read.
+
+### ADR-040 — Labeling is scoped to four hours · accepted
+Freeze 14 days across all 14 channels — measured at 200–320 posts/day, so roughly
+2,800–4,500 posts and ~$0.35 to canonicalize in full. Two independent weeks: tune
+on one, check on the other.
+
+Budget: 40 min dedup pairs · 60 min event recall · 45 min ranking relevance ·
+45 min facet precision · 30 min link correctness · 20 min slack.
+
+Tooling: one local FastAPI page, four modes, keyboard shortcuts, appending JSONL.
+
+**The trick that makes event recall fast:** do not ask for events from memory.
+Generate a candidate list from the clusters and mark each `must / nice / no`, adding
+anything missing free-text. Recognition is roughly 3× faster than recall and
+produces the same gold set.
+
+*(Raised as Q8; accepted 2026-09-24.)*
+
+### ADR-041 — First four test digests · accepted
+1. **ИИ: релизы моделей за неделю** — `domain=ai` + `event_type=release`. High
+   volume, heavy duplication: the clustering stress case.
+2. **Российский техсектор** — `geo=ru`, all domains. Exercises the geo axis and
+   forces multi-item post splitting to work.
+3. **ИИ в медицине** — `domain=ai` × `industry=medicine`. A facet intersection with
+   low volume; it will likely come out thin or empty.
+4. **Железо и чипы** — `domain ∈ {hardware, chips}`. Tests multi-valued domain and
+   an adjacent-value boundary: where does an Nvidia GPU launch go?
+
+**Why these four:** they are chosen to break the schema, not to flatter it. #3's
+thin-digest failure mode should surface in week one rather than month three, and if
+#4 shows the model cannot consistently separate two adjacent values, they should be
+one value.
+
+*(Raised as Q6; accepted 2026-09-24.)*
+
+---
+
+## Scope and legal
+
+### ADR-042 — Out of scope for v1 · accepted
+Voice stylization, audio, multi-language, mini app, payments, per-user
+personalization, Telethon, Go.
+
+### ADR-043 — We do not republish posts · accepted
+A digest is original text plus a link to the source.
+
+**Why:** cleaner legally, and better as a product.

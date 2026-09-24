@@ -1,0 +1,66 @@
+# LLM routing (ADR-033). Versions are pinned to dated releases, never floating
+# aliases. Providers are pinned because per-host quantization is undisclosed and
+# Russian output quality varies: DeepSeek V4 Flash is served at fp4 through bf16
+# across 29 providers at an 8x price spread, and six of them drop structured
+# outputs entirely.
+#
+# Prices verified on openrouter.ai 2026-09-24, USD per million tokens.
+# No batch endpoints in v1 (ADR-034).
+
+version: 1
+
+stages:
+  canonicalizer:
+    model: deepseek/deepseek-v4-flash-0731
+    provider_order: [DeepInfra, OpenInference]
+    allow_fallbacks: false
+    structured_outputs: true
+    price_in: 0.065
+    price_out: 0.18
+    temperature: 0.0
+
+  dedup_arbiter:
+    model: deepseek/deepseek-v4-flash-0731
+    provider_order: [DeepInfra, OpenInference]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.0
+
+  editor:
+    model: deepseek/deepseek-v4-flash-0731
+    provider_order: [DeepInfra, OpenInference]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.2
+
+  channel_profiler:
+    model: deepseek/deepseek-v4-flash-0731
+    provider_order: [DeepInfra, OpenInference]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.0
+
+  renderer:
+    model: anthropic/claude-sonnet-5
+    provider_order: [Anthropic]
+    allow_fallbacks: false
+    price_in: 2.0
+    price_out: 10.0
+    temperature: 0.4
+
+  # The only synchronous call in the system.
+  query_parser:
+    model: openai/gpt-5-nano
+    provider_order: [OpenAI]
+    allow_fallbacks: false
+    structured_outputs: true
+    price_in: 0.05
+    price_out: 0.40
+    temperature: 0.0
+    timeout_s: 8
+
+embedder:
+  model: Qwen/Qwen3-Embedding-0.6B
+  dim: 1024
+  device: auto          # cuda if the 6GB card is free, else cpu
+  normalize: true
