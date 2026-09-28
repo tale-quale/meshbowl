@@ -426,6 +426,21 @@ duplicate extra name that uv refuses to parse.
 `.python-version` is deliberately absent — pyenv-win intercepts it and breaks
 `python` in the project directory. The version floor lives in `requires-python`.
 
+### ADR-044 — Local service lifecycle and the port variable · accepted
+`postgres` and `redis` carry `restart: unless-stopped`, so the data services come back
+after a host reboot or a Docker restart without anyone running `compose up` again. The
+`app` service deliberately does not: its command is `sleep infinity` and workers are
+started explicitly, so a restart policy there would keep a placeholder alive and
+nothing else.
+
+`POSTGRES_PORT` is read **twice** — by compose for the published host port, and by
+`config.py` for the connection string. Moving it to dodge a host port collision
+therefore also requires pinning `POSTGRES_PORT: 5432` on the `app` service, or the
+in-container app dials `postgres:5433` and fails. Prefer freeing the port on the host
+over changing the variable: that keeps the compose file identical to the server's.
+
+*(Accepted 2026-09-28, while standing up the first local environment.)*
+
 ---
 
 ## Evaluation

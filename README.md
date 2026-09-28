@@ -27,6 +27,11 @@ uv run pytest
 Requires Docker (Desktop with the WSL2 backend on Windows). The compose file is the
 same one the Debian server runs, so dev and prod stay on one path.
 
+If `docker compose up` cannot bind 5432, something else on the host owns it — often a
+native Postgres install. Free the port rather than changing `POSTGRES_PORT`: that
+variable is read by both compose and `config.py`, so moving it needs a matching
+override on the `app` service (ADR-044).
+
 ## Layout
 
 ```
