@@ -1,0 +1,563 @@
+"""The LLM layer: routing, pinning, the cache, cost and ``llm_calls``.
+
+One test per row of the testing table in ``docs/epics/llm-layer.md``. No test here
+touches the network: the provider is driven through an ``httpx.MockTransport`` and
+everything above it through ``FakeProvider``.
+
+Four things are being tested and they fail differently. Routing fails at load, loudly,
+or not at all. Pinning fails on the wire, invisibly, which is why the assertions are on
+the request body rather than on the answer. The cache fails by serving something it
+should not have stored. Cost fails silently at zero, which is why the arithmetic is
+checked against a figure computed by hand.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from meshbowl.config import Settings
+from meshbowl.db.models import LLMCall
+from meshbowl.llm.base import LLMRequest, LLMUsage, parse_answer, prompt_sha256
+from meshbowl.llm.cache import CachedProvider, cache_key, cache_path
+from meshbowl.llm.log import record_calls
+from meshbowl.llm.openrouter import MAX_ATTEMPTS, OpenRouterProvider, build_body
+from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
+from tests.conftest import FakeAnswer, FakeProvider
+
+CANONICALIZER = "canonicalizer"
+
+SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {"type": "string"}}},
+    "required": ["items"],
+    "additionalProperties": False,
+}
+
+ANSWER = json.dumps({"items": ["one"]}, ensure_ascii=False)
+
+
+def make_request(user: str = "пост про ИИ", **overrides: Any) -> LLMRequest:
+    request = LLMRequest(
+        stage=CANONICALIZER,
+        system="instructions + vocabulary + schema",
+        user=user,
+        schema=SCHEMA,
+    )
+    return replace(request, **overrides) if overrides else request
+
+
+@pytest.fixture
+def routing() -> Routing:
+    return Routing.load()
+
+
+@pytest.fixture
+def cache_root(tmp_path: Path) -> Path:
+    return tmp_path / "llm_cache"
+
+
+# ---------------------------------------------------------------------------- routing
+
+
+def test_every_stage_routes_to_a_model_with_a_price(routing: Routing) -> None:
+    assert set(routing.stages) >= {
+        "canonicalizer",
+        "dedup_arbiter",
+        "editor",
+        "channel_profiler",
+        "renderer",
+        "query_parser",
+    }
+    for stage in routing.stages.values():
+        assert stage.model in routing.prices, stage.stage
+
+
+def test_a_stage_without_a_price_raises_at_load_naming_the_stage(tmp_path: Path) -> None:
+    """Costing zero silently is worse than not starting (ADR-065)."""
+    path = tmp_path / "models.yaml"
+    path.write_text(
+        "version: 1\n"
+        "prices:\n"
+        "  known/model: {in: 1.0, out: 2.0}\n"
+        "stages:\n"
+        "  canonicalizer: {model: known/model}\n"
+        "  editor: {model: unpriced/model}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="editor"):
+        Routing.load(path)
+
+
+def test_the_stage_entries_carry_routing_only(routing: Routing) -> None:
+    """Prices moved to their own block, so a stage cannot disagree with itself."""
+    raw = (Path("configs") / "models.yaml").read_text(encoding="utf-8")
+    assert "price_in" not in raw
+    assert "price_out" not in raw
+    assert routing.max_usd_per_run == Decimal("2.0")
+
+
+def test_routing_keeps_the_pins_the_config_declares(routing: Routing) -> None:
+    stage = routing.stage(CANONICALIZER)
+    assert stage.model == "deepseek/deepseek-v4-flash-0731"
+    assert stage.provider_order == ("DeepInfra", "OpenInference")
+    assert stage.allow_fallbacks is False
+    assert stage.structured_outputs is True
+    assert stage.temperature == 0.0
+
+
+# ------------------------------------------------------------------------------- cost
+
+
+def test_cost_matches_a_hand_computed_figure(routing: Routing) -> None:
+    """DeepSeek V4 Flash at $0.065 / $0.18 per million tokens.
+
+    1,000,000 in and 1,000,000 out is exactly one of each rate, so the expected
+    number can be read straight off ``configs/models.yaml``.
+    """
+    million = routing.price(
+        "deepseek/deepseek-v4-flash-0731",
+        LLMUsage(input_tokens=1_000_000, output_tokens=1_000_000),
+    )
+    assert million == Decimal("0.245")
+
+    # 1,200 in + 300 out, the canonicalizer's expected shape per post:
+    # 1200 * 0.065/1e6 + 300 * 0.18/1e6 = 0.000078 + 0.000054
+    per_post = routing.price(
+        "deepseek/deepseek-v4-flash-0731",
+        LLMUsage(input_tokens=1_200, output_tokens=300),
+    )
+    assert per_post == Decimal("0.000132")
+
+
+def test_cached_tokens_are_recorded_but_not_discounted(routing: Routing) -> None:
+    """The price table has one input rate; inventing a discount would be fiction."""
+    plain = routing.price("openai/gpt-5-nano", LLMUsage(input_tokens=1_000))
+    with_cache = routing.price("openai/gpt-5-nano", LLMUsage(input_tokens=1_000, cached_tokens=900))
+    assert plain == with_cache == Decimal("0.00005")
+
+
+def test_an_unpriced_model_raises_rather_than_costing_nothing(routing: Routing) -> None:
+    with pytest.raises(KeyError, match="no price"):
+        routing.price("someone/else", LLMUsage(input_tokens=10))
+
+
+def test_the_dollar_ceiling_stops_the_run_and_says_where(routing: Routing) -> None:
+    budget = CostBudget.from_routing(routing, Decimal("0.10"))
+    budget.charge(Decimal("0.06"))
+
+    with pytest.raises(BudgetExceeded) as caught:
+        budget.charge(Decimal("0.06"))
+
+    # Charged first, then raised: the report says what was actually spent.
+    assert caught.value.spent == Decimal("0.12")
+    assert caught.value.budget == Decimal("0.10")
+    assert budget.spent == Decimal("0.12")
+
+
+async def test_a_replay_cannot_trip_the_ceiling(routing: Routing, cache_root: Path) -> None:
+    """Cache hits cost zero, however many of them a run serves (ADR-066)."""
+    inner = FakeProvider(FakeAnswer(content=ANSWER), routing=routing)
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+    budget = CostBudget.from_routing(routing, Decimal("0.001"))
+
+    first = await provider.complete(make_request())
+    budget.charge(first.cost_usd)
+
+    replayed = CachedProvider(
+        FakeProvider(FakeAnswer(content=ANSWER), routing=routing),
+        routing=routing,
+        root=cache_root,
+    )
+    replay_budget = CostBudget.from_routing(routing, Decimal("0.000001"))
+    for _ in range(50):
+        result = await replayed.complete(make_request())
+        replay_budget.charge(result.cost_usd)
+
+    assert replay_budget.spent == Decimal(0)
+
+
+# ----------------------------------------------------------------------------- pinning
+
+
+def test_the_request_body_carries_the_provider_order_and_allow_fallbacks(
+    routing: Routing,
+) -> None:
+    """The two pins that fail invisibly when they are missing (ADR-033)."""
+    body = build_body(routing.stage(CANONICALIZER), make_request())
+
+    assert body["provider"]["order"] == ["DeepInfra", "OpenInference"]
+    assert body["provider"]["allow_fallbacks"] is False
+    assert body["model"] == "deepseek/deepseek-v4-flash-0731"
+    assert body["temperature"] == 0.0
+    assert body["response_format"]["json_schema"]["schema"] == SCHEMA
+
+
+def test_a_stage_without_structured_outputs_sends_no_response_format(
+    routing: Routing,
+) -> None:
+    body = build_body(routing.stage("renderer"), make_request())
+
+    assert "response_format" not in body
+    assert body["provider"]["allow_fallbacks"] is False
+
+
+async def test_the_pins_reach_the_wire(routing: Routing) -> None:
+    """Same two pins, asserted on what the transport was actually handed."""
+    seen: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=_envelope(ANSWER))
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert result.ok
+    assert seen[0]["provider"] == {
+        "order": ["DeepInfra", "OpenInference"],
+        "allow_fallbacks": False,
+    }
+
+
+# ------------------------------------------------------------------------- the provider
+
+
+async def test_a_good_answer_comes_back_priced_and_attributed(routing: Routing) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_envelope(ANSWER, prompt=1_200, completion=300))
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert (result.status, result.content) == ("ok", ANSWER)
+    assert result.usage == LLMUsage(input_tokens=1_200, output_tokens=300, cached_tokens=0)
+    assert result.provider == "DeepInfra"
+    assert result.cost_usd == Decimal("0.000132")
+    assert result.from_cache is False
+    assert result.stage == CANONICALIZER
+
+
+async def test_a_5xx_is_retried_and_then_succeeds(routing: Routing) -> None:
+    replies = [
+        httpx.Response(503, text="upstream down"),
+        httpx.Response(200, json=_envelope(ANSWER)),
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert result.ok
+    assert replies == []
+
+
+async def test_a_response_missing_a_required_field_is_retried_then_recorded_as_an_error(
+    routing: Routing,
+) -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=_envelope(json.dumps({"other": 1})))
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert calls == MAX_ATTEMPTS
+    assert result.status == "error"
+    assert result.error is not None and "schema" in result.error
+
+
+async def test_a_transport_failure_comes_back_as_a_result_not_an_exception(
+    routing: Routing,
+) -> None:
+    """A failed call never raises out of the layer: the caller skips that post."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route to host")
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert result.status == "error"
+    assert result.error is not None and "ConnectError" in result.error
+
+
+async def test_a_4xx_that_will_not_change_is_not_retried(routing: Routing) -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(401, text="no key")
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert calls == 1
+    assert result.status == "error"
+
+
+async def test_complete_many_keeps_request_order(routing: Routing) -> None:
+    provider = FakeProvider(
+        [FakeAnswer(content=json.dumps({"items": [str(n)]})) for n in range(4)],
+        routing=routing,
+    )
+
+    results = await provider.complete_many([make_request(f"post {n}") for n in range(4)])
+
+    assert [json.loads(result.content)["items"][0] for result in results] == ["0", "1", "2", "3"]
+
+
+# ------------------------------------------------------------------------------- cache
+
+
+async def test_a_repeat_is_served_from_cache(routing: Routing, cache_root: Path) -> None:
+    inner = FakeProvider(FakeAnswer(content=ANSWER), routing=routing)
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+
+    first = await provider.complete(make_request())
+    second = await provider.complete(make_request())
+
+    assert inner.calls == 1
+    assert first.from_cache is False
+    assert second.from_cache is True
+    assert second.content == first.content
+    assert second.usage == first.usage
+    assert second.cost_usd == Decimal(0)
+
+
+async def test_a_one_character_change_misses(routing: Routing, cache_root: Path) -> None:
+    inner = FakeProvider(FakeAnswer(content=ANSWER), routing=routing)
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+
+    await provider.complete(make_request("пост про ИИ"))
+    await provider.complete(make_request("пост про ИИ."))
+
+    assert inner.calls == 2
+
+
+def test_the_key_moves_with_model_temperature_and_schema(routing: Routing) -> None:
+    request = make_request()
+    base = cache_key(routing, request)
+
+    assert cache_key(routing, make_request()) == base
+    assert cache_key(routing, replace(request, stage="renderer")) != base
+    assert cache_key(routing, replace(request, schema={"type": "object"})) != base
+    assert cache_key(routing, replace(request, max_output_tokens=512)) != base
+
+    warmer = replace(routing.stage(CANONICALIZER), temperature=0.7)
+    hotter = Routing(
+        version=routing.version,
+        stages={**routing.stages, CANONICALIZER: warmer},
+        prices=routing.prices,
+    )
+    assert cache_key(hotter, request) != base
+
+
+def test_the_key_does_not_move_with_what_cannot_change_the_answer(routing: Routing) -> None:
+    """The stage name is not in the key; the routing it resolves to is."""
+    request = make_request()
+    twin = replace(routing.stage(CANONICALIZER), stage="dedup_arbiter")
+    same_routing = Routing(
+        version=routing.version,
+        stages={**routing.stages, "dedup_arbiter": twin},
+        prices=routing.prices,
+    )
+
+    assert cache_key(same_routing, replace(request, stage="dedup_arbiter")) == cache_key(
+        routing, request
+    )
+
+
+async def test_a_failure_leaves_no_cache_file(routing: Routing, cache_root: Path) -> None:
+    """One bad afternoon must not freeze into every later replay (ADR-065)."""
+    inner = FakeProvider(
+        [
+            FakeAnswer(content="", status="error", error="HTTP 429"),
+            FakeAnswer(content=ANSWER),
+        ],
+        routing=routing,
+    )
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+
+    failed = await provider.complete(make_request())
+    assert failed.status == "error"
+    assert list(cache_root.rglob("*.json")) == []
+
+    recovered = await provider.complete(make_request())
+    assert recovered.ok
+    assert len(list(cache_root.rglob("*.json"))) == 1
+
+
+async def test_a_schema_invalid_answer_is_not_cached(routing: Routing, cache_root: Path) -> None:
+    """The provider is the usual gate, but the decorator does not trust it to be."""
+    inner = FakeProvider(FakeAnswer(content=json.dumps({"other": 1})), routing=routing)
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+
+    await provider.complete(make_request())
+
+    assert list(cache_root.rglob("*.json")) == []
+
+
+async def test_a_corrupt_cache_file_is_a_miss_and_is_overwritten(
+    routing: Routing, cache_root: Path
+) -> None:
+    inner = FakeProvider(FakeAnswer(content=ANSWER), routing=routing)
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+    await provider.complete(make_request())
+
+    path = cache_path(cache_root, cache_key(routing, make_request()))
+    path.write_text("{ truncated", encoding="utf-8")
+
+    result = await provider.complete(make_request())
+
+    assert inner.calls == 2
+    assert result.from_cache is False
+    assert json.loads(path.read_text(encoding="utf-8"))["content"] == ANSWER
+
+
+async def test_a_hit_reports_the_stored_tokens_so_the_cold_cost_stays_answerable(
+    routing: Routing, cache_root: Path
+) -> None:
+    inner = FakeProvider(
+        FakeAnswer(content=ANSWER, usage=LLMUsage(input_tokens=1_200, output_tokens=300)),
+        routing=routing,
+    )
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+
+    first = await provider.complete(make_request())
+    hit = await provider.complete(make_request())
+
+    assert hit.cost_usd == Decimal(0)
+    assert provider.cold_cost([first, hit]) == Decimal("0.000264")
+
+
+async def test_the_cache_file_is_sharded_by_the_first_two_characters(
+    routing: Routing, cache_root: Path
+) -> None:
+    provider = CachedProvider(
+        FakeProvider(FakeAnswer(content=ANSWER), routing=routing),
+        routing=routing,
+        root=cache_root,
+    )
+    await provider.complete(make_request())
+
+    key = cache_key(routing, make_request())
+    assert (cache_root / key[:2] / f"{key}.json").is_file()
+    assert list(cache_root.rglob("*.tmp")) == []
+
+
+# -------------------------------------------------------------------------- validation
+
+
+def test_parse_answer_separates_bad_json_from_a_bad_shape() -> None:
+    assert parse_answer(ANSWER, SCHEMA).ok
+    assert "not JSON" in (parse_answer("{oops", SCHEMA).error or "")
+    assert "schema" in (parse_answer('{"items": [1]}', SCHEMA).error or "")
+
+
+def test_the_prompt_digest_ignores_routing_and_follows_the_prompt() -> None:
+    request = make_request()
+
+    assert prompt_sha256(request) == prompt_sha256(replace(request, stage="renderer"))
+    assert prompt_sha256(request) != prompt_sha256(make_request("другой пост"))
+
+
+# ---------------------------------------------------------------------------- llm_calls
+
+
+async def test_every_call_writes_a_row_and_a_hit_writes_one_too(
+    session: AsyncSession, routing: Routing, cache_root: Path
+) -> None:
+    """Unlogged hits would make "the second run costs nothing" uncheckable."""
+    provider = CachedProvider(
+        FakeProvider(FakeAnswer(content=ANSWER), routing=routing),
+        routing=routing,
+        root=cache_root,
+    )
+    results = [await provider.complete(make_request()) for _ in range(2)]
+
+    await record_calls(session, results, "posts", 42)
+
+    rows = (await session.execute(select(LLMCall).order_by(LLMCall.id))).scalars().all()
+    assert [row.from_cache for row in rows] == [False, True]
+    assert {row.ref_table for row in rows} == {"posts"}
+    assert {row.ref_id for row in rows} == {42}
+    assert [row.stage for row in rows] == [CANONICALIZER, CANONICALIZER]
+    assert rows[1].cost_usd == Decimal(0)
+    assert rows[0].cost_usd > 0
+
+
+async def test_an_error_is_logged_with_its_message(session: AsyncSession, routing: Routing) -> None:
+    provider = FakeProvider(
+        FakeAnswer(content="", status="error", error="HTTP 429: slow down"),
+        routing=routing,
+    )
+
+    await record_calls(session, [await provider.complete(make_request())], "posts", 7)
+
+    row = (await session.execute(select(LLMCall))).scalar_one()
+    assert row.status == "error"
+    assert row.error == "HTTP 429: slow down"
+
+
+async def test_logging_nothing_writes_nothing(session: AsyncSession) -> None:
+    await record_calls(session, [], "posts", 1)
+
+    assert (await session.execute(select(func.count()).select_from(LLMCall))).scalar_one() == 0
+
+
+# ------------------------------------------------------------------------------ helpers
+
+
+def _envelope(content: str, *, prompt: int = 1_000, completion: int = 200) -> dict[str, Any]:
+    """An OpenRouter chat-completions response, trimmed to what we read."""
+    return {
+        "choices": [{"message": {"role": "assistant", "content": content}}],
+        "provider": "DeepInfra",
+        "usage": {"prompt_tokens": prompt, "completion_tokens": completion},
+    }
+
+
+class _provider:
+    """An ``OpenRouterProvider`` over a mock transport, with backoff turned off."""
+
+    def __init__(self, routing: Routing, handler: Any) -> None:
+        self._routing = routing
+        self._handler = handler
+        self._client: httpx.AsyncClient | None = None
+
+    async def __aenter__(self) -> OpenRouterProvider:
+        self._client = httpx.AsyncClient(
+            transport=httpx.MockTransport(self._handler),
+            base_url="https://openrouter.test/api/v1",
+        )
+        return OpenRouterProvider(
+            Settings(openrouter_api_key="test"),
+            self._routing,
+            client=self._client,
+            sleep=_no_sleep,
+        )
+
+    async def __aexit__(self, *exc: object) -> None:
+        assert self._client is not None
+        await self._client.aclose()
+
+
+async def _no_sleep(seconds: float) -> None:
+    """Retries are asserted by count, never by wall clock."""
+    return None

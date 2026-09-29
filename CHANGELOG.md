@@ -1,5 +1,68 @@
 # Changelog
 
+## 2026-09-29 — One way in and out of every model this project calls
+
+Five stages will call a language model. Each one needs the same four things: the right
+model pinned to the right provider, a cached response so a re-run is free, a logged cost,
+and a failure that does not take the run down with it. They are written once now, in
+`src/meshbowl/llm/`, before the first caller exists — retrofitting `llm_calls` after three
+stages exist means three stages of missing cost history.
+
+`base.py` is the contract: `LLMRequest`, `LLMUsage` and `LLMResult` as frozen slotted
+dataclasses, and the `LLMProvider` Protocol, the way `sources/base.py` describes a source.
+`LLMResult` carries every `llm_calls` column except `ref_table`, `ref_id` and `created_at`
+— the same split `FetchOutcome` uses with `fetch_log`. Two rules hold for every
+implementation: a failure never raises out of the layer, it comes back as
+`status="error"` so the caller can skip one post out of 1,800; and the provider never
+touches the database, so it is testable without Postgres. `complete_many` keeps the
+interface batch-capable under ADR-034 and is bounded concurrency in v1, not a batch
+endpoint.
+
+Prices left the stage entries in `configs/models.yaml` for a `prices:` map keyed by model
+id (ADR-065). Three of the six stages had no price at all and all three run the
+canonicalizer's model, so the pair was one fact spread over four stanzas. `Routing.load`
+now refuses a stage whose model the map has no price for, and says which stage: costing
+zero silently is worse than not starting. Cost is computed from that table and never read
+from the number the provider reports, so a renamed field on their side cannot turn the
+cost history into zeros. `budget.max_usd_per_run` is 2.0, and `CostBudget.charge` records
+the spend *before* it raises, so a stopped run reports where it stopped.
+
+`openrouter.py` sends the dated model id, `provider.order`, `provider.allow_fallbacks:
+false`, the stage temperature, and `response_format` as a JSON schema where the stage
+declares `structured_outputs`. Deleting the `allow_fallbacks` line from the body fails
+three tests by name. Two retries with exponential backoff and jitter on a transport error,
+a 429, a 5xx, an unparseable body or one that fails the schema; a 401 is not retried,
+because it will not change.
+
+`cache.py` is the decorator of ADR-065, not a feature of the provider: `CachedProvider`
+satisfies the same Protocol and wraps any other one, so every stage built later gets free
+replay without knowing a cache exists. The key is sha256 over canonical JSON of the model
+id, provider order, `system`, `user`, the schema, the temperature and `max_output_tokens`
+— every input that can change the answer and nothing that cannot. The stage *name* is
+deliberately out: two stages with identical routing share an answer. Files land at
+`eval/llm_cache/<key[:2]>/<key>.json` through a temp file and an atomic rename. Only a
+schema-valid response is stored, never an error or a 429, or one bad afternoon would
+freeze into every later replay. A hit returns the stored content and token counts with
+`from_cache=True`, `cost_usd=0`, and a latency measured on the file read, so "what did
+this run cost" and "what would it have cost cold" both stay answerable. A corrupt file is
+a miss, logs at warning, and is overwritten.
+
+`log.py` writes the rows, in batches, as a run proceeds — cache hits included, with
+`from_cache=true` and zero cost. Without those rows the phase 3 exit criterion, "the
+second run costs nothing", is a claim nobody can check.
+
+`FakeProvider` lives in `tests/conftest.py` beside the fixtures, because the arbiter, the
+editor, the renderer and the query parser will all want it. It prices through the real
+`Routing`, so a test asserting a cost asserts the production arithmetic.
+
+`jsonschema` is a new dependency: a model answer is checked against the request schema
+before it is trusted or cached. A request with no schema — the renderer, which writes
+Russian prose — has nothing to check and is stored as it came.
+
+268 tests pass, up from 236. `mypy src/meshbowl` exits 0. Re-run under a socket guard that
+blocks every off-machine connection, all 32 new tests still pass: nothing here reaches a
+real model.
+
 ## 2026-09-29 — The facet vocabulary lives in the database, and `domain` has an escape hatch
 
 `domain` was required and had twelve tech values, none of which fit an Emmy sweep or a

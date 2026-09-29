@@ -7,13 +7,18 @@ so a parser change can be replayed against them (ADR-036).
 Database tests run against a *separate* database, ``<db>_test``, created on
 demand. The dev database holds the real crawled corpus, and a suite that asserts
 "14 channels" must not be reading it — nor be able to damage it.
+
+``FakeProvider`` lives here for the same reason the fixtures do: it is the LLM
+layer's regression harness, and every stage from the canonicalizer onward needs
+one. No test in this repository calls a real model.
 """
 
 from __future__ import annotations
 
 import gzip
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -24,6 +29,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from meshbowl.config import get_settings
 from meshbowl.db.base import Base
 from meshbowl.db.models import Channel  # noqa: F401  (import registers all tables)
+from meshbowl.llm.base import (
+    LLMRequest,
+    LLMResult,
+    LLMUsage,
+    gather_completions,
+    prompt_sha256,
+)
+from meshbowl.llm.routing import Routing
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "tme"
 
@@ -112,3 +125,89 @@ async def session(test_database_url: str) -> AsyncIterator[AsyncSession]:
         await transaction.rollback()
         await connection.close()
         await engine.dispose()
+
+
+# ---------------------------------------------------------------------------------- llm
+
+#: Tokens a canned answer reports when the test does not care about the numbers.
+FAKE_USAGE = LLMUsage(input_tokens=1_000, output_tokens=200, cached_tokens=0)
+
+
+@dataclass(slots=True)
+class FakeAnswer:
+    """One canned reply, in the shape the provider would have produced it.
+
+    ``content`` is the body as a model would return it -- a string, so a test can hand
+    over something that fails the schema on purpose. ``raises`` stands for a transport
+    that never answered.
+    """
+
+    content: str = "{}"
+    usage: LLMUsage = FAKE_USAGE
+    provider: str | None = "DeepInfra"
+    status: str = "ok"
+    error: str | None = None
+    raises: Exception | None = None
+
+
+class FakeProvider:
+    """An ``LLMProvider`` that counts calls and serves answers from a queue.
+
+    Lives here rather than in one test module because every later stage will want it:
+    the arbiter, the editor, the renderer and the query parser all call the same
+    interface. It prices through the real :class:`Routing`, so a test that asserts a
+    cost is asserting the arithmetic the production path uses.
+
+    The queue is consumed in order and the last answer repeats once it runs out, which
+    is what a test wanting "always the same reply" needs without writing a loop.
+    """
+
+    name = "fake"
+
+    def __init__(
+        self,
+        answers: Sequence[FakeAnswer] | FakeAnswer | None = None,
+        *,
+        routing: Routing | None = None,
+        concurrency: int = 8,
+    ) -> None:
+        if answers is None:
+            answers = FakeAnswer()
+        self.answers: list[FakeAnswer] = (
+            [answers] if isinstance(answers, FakeAnswer) else list(answers)
+        )
+        self.routing = routing or Routing.load()
+        self.requests: list[LLMRequest] = []
+        self._concurrency = concurrency
+
+    @property
+    def calls(self) -> int:
+        """How many requests actually reached this provider."""
+        return len(self.requests)
+
+    def _next(self) -> FakeAnswer:
+        index = min(len(self.requests) - 1, len(self.answers) - 1)
+        return self.answers[index]
+
+    async def complete(self, request: LLMRequest) -> LLMResult:
+        self.requests.append(request)
+        answer = self._next()
+        if answer.raises is not None:
+            raise answer.raises
+        stage = self.routing.stage(request.stage)
+        return LLMResult(
+            stage=request.stage,
+            content=answer.content,
+            usage=answer.usage,
+            model=stage.model,
+            provider=answer.provider,
+            latency_ms=1,
+            from_cache=False,
+            prompt_sha256=prompt_sha256(request),
+            cost_usd=self.routing.price(stage.model, answer.usage),
+            status=answer.status,
+            error=answer.error,
+        )
+
+    async def complete_many(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:
+        return await gather_completions(self.complete, requests, self._concurrency)

@@ -1,0 +1,271 @@
+"""OpenRouter over httpx — implementation #1 of :class:`LLMProvider`.
+
+Design in ``docs/epics/llm-layer.md``, sections "Pinning" and "Errors and retries";
+the decisions are ADR-033 and ADR-065.
+
+Everything this module sends is pinned, and each pin exists because the unpinned
+version is quietly wrong:
+
+* **The dated model id**, never a floating alias. An alias that moves under a frozen
+  corpus makes every measurement taken against it unrepeatable.
+* **``provider.order``**, because per-host quantization is undisclosed. DeepSeek V4
+  Flash is served at fp4 through bf16 across 29 providers at an 8x price spread.
+* **``provider.allow_fallbacks: false``**, because a silent fallback is the same
+  failure as a floating alias, arrived at from the routing side. A call that cannot
+  reach the pinned host must fail, not succeed differently.
+* **``response_format`` as a JSON schema** where the stage sets
+  ``structured_outputs``. Six of those 29 providers drop structured outputs entirely,
+  which is the other half of why the order is pinned.
+
+A failure never raises out of here. After the retries it comes back as an
+:class:`LLMResult` with ``status="error"``, and the caller decides what to do with the
+post it was about.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import random
+import time
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+import structlog
+
+from meshbowl.config import Settings
+from meshbowl.llm.base import (
+    DEFAULT_CONCURRENCY,
+    ERROR,
+    OK,
+    LLMRequest,
+    LLMResult,
+    LLMUsage,
+    gather_completions,
+    parse_answer,
+    prompt_sha256,
+)
+from meshbowl.llm.routing import Routing, StageRouting
+
+log = structlog.get_logger(__name__)
+
+PROVIDER_NAME = "openrouter"
+
+MAX_ATTEMPTS = 3
+"""One call plus the two retries of the epic's error table."""
+
+BACKOFF_BASE_S = 1.0
+BACKOFF_JITTER = 0.25
+DEFAULT_TIMEOUT_S = 90.0
+
+RETRYABLE_STATUS = frozenset({408, 409, 429})
+
+SCHEMA_NAME = "meshbowl_response"
+
+
+@dataclass(frozen=True, slots=True)
+class _Attempt:
+    """What one HTTP round trip produced, before it is known to be the last."""
+
+    content: str = ""
+    usage: LLMUsage = field(default_factory=LLMUsage)
+    provider: str | None = None
+    error: str | None = None
+    retryable: bool = True
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+class OpenRouterProvider:
+    """Calls OpenRouter's chat-completions endpoint for one stage at a time.
+
+    ``client``, ``sleep`` and ``rng`` are injected so the tests can drive this without
+    a socket or a real backoff: no test in this repository calls a real model.
+    """
+
+    name = PROVIDER_NAME
+
+    def __init__(
+        self,
+        settings: Settings,
+        routing: Routing,
+        *,
+        client: httpx.AsyncClient | None = None,
+        concurrency: int = DEFAULT_CONCURRENCY,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+        rng: random.Random | None = None,
+    ) -> None:
+        self._settings = settings
+        self._routing = routing
+        self._client = client or make_client(settings)
+        self._owns_client = client is None
+        self._concurrency = concurrency
+        self._sleep = sleep or asyncio.sleep
+        self._rng = rng or random.Random()
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def complete(self, request: LLMRequest) -> LLMResult:
+        stage = self._routing.stage(request.stage)
+        body = build_body(stage, request)
+        digest = prompt_sha256(request)
+        started = time.monotonic()
+
+        attempt = _Attempt(error="no attempt was made")
+        for number in range(1, MAX_ATTEMPTS + 1):
+            attempt = await self._attempt(stage, request, body)
+            if attempt.ok or not attempt.retryable:
+                break
+            if number < MAX_ATTEMPTS:
+                delay = BACKOFF_BASE_S * (2 ** (number - 1))
+                await self._sleep(delay + self._rng.uniform(0, delay * BACKOFF_JITTER))
+                log.warning(
+                    "llm_retry",
+                    stage=request.stage,
+                    model=stage.model,
+                    attempt=number,
+                    error=attempt.error,
+                )
+
+        latency_ms = int((time.monotonic() - started) * 1000)
+        if not attempt.ok:
+            log.warning(
+                "llm_call_failed",
+                stage=request.stage,
+                model=stage.model,
+                attempts=MAX_ATTEMPTS,
+                error=attempt.error,
+            )
+        return LLMResult(
+            stage=request.stage,
+            content=attempt.content,
+            usage=attempt.usage,
+            model=stage.model,
+            provider=attempt.provider,
+            latency_ms=latency_ms,
+            from_cache=False,
+            prompt_sha256=digest,
+            cost_usd=self._routing.price(stage.model, attempt.usage),
+            status=OK if attempt.ok else ERROR,
+            error=attempt.error,
+        )
+
+    async def complete_many(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:
+        return await gather_completions(self.complete, requests, self._concurrency)
+
+    async def _attempt(
+        self, stage: StageRouting, request: LLMRequest, body: dict[str, Any]
+    ) -> _Attempt:
+        try:
+            response = await self._client.post(
+                "/chat/completions",
+                json=body,
+                timeout=stage.timeout_s or DEFAULT_TIMEOUT_S,
+            )
+        except httpx.HTTPError as exc:
+            return _Attempt(error=f"{type(exc).__name__}: {exc}")
+
+        if response.status_code >= 400:
+            retryable = response.status_code >= 500 or response.status_code in RETRYABLE_STATUS
+            return _Attempt(
+                error=f"HTTP {response.status_code}: {response.text[:200]}",
+                retryable=retryable,
+            )
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            return _Attempt(error=f"envelope is not JSON: {exc}")
+
+        content = _content_of(payload)
+        usage = _usage_of(payload)
+        provider = _text_or_none(payload.get("provider"))
+        if content is None:
+            return _Attempt(usage=usage, provider=provider, error="no message content in response")
+
+        parsed = parse_answer(content, request.schema)
+        if not parsed.ok:
+            return _Attempt(content=content, usage=usage, provider=provider, error=parsed.error)
+        return _Attempt(content=content, usage=usage, provider=provider)
+
+
+def make_client(settings: Settings) -> httpx.AsyncClient:
+    """The shared client, with the headers OpenRouter attributes calls by."""
+    headers = {
+        "Authorization": f"Bearer {settings.openrouter_api_key}",
+        "Content-Type": "application/json",
+        "X-Title": settings.openrouter_app_name,
+    }
+    if settings.openrouter_app_url:
+        headers["HTTP-Referer"] = settings.openrouter_app_url
+    return httpx.AsyncClient(
+        base_url=settings.openrouter_base_url,
+        headers=headers,
+        timeout=DEFAULT_TIMEOUT_S,
+    )
+
+
+def build_body(stage: StageRouting, request: LLMRequest) -> dict[str, Any]:
+    """The request body, with every pin of ADR-033 on it.
+
+    Kept a plain function so a test can assert what goes on the wire without standing
+    up a provider or a transport.
+    """
+    body: dict[str, Any] = {
+        "model": stage.model,
+        "messages": [
+            {"role": "system", "content": request.system},
+            {"role": "user", "content": request.user},
+        ],
+        "temperature": stage.temperature,
+        "provider": {
+            "order": list(stage.provider_order),
+            "allow_fallbacks": stage.allow_fallbacks,
+        },
+    }
+    if stage.structured_outputs and request.schema:
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": SCHEMA_NAME, "strict": True, "schema": request.schema},
+        }
+    if request.max_output_tokens is not None:
+        body["max_tokens"] = request.max_output_tokens
+    return body
+
+
+def _content_of(payload: Any) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    return content if isinstance(content, str) else None
+
+
+def _usage_of(payload: Any) -> LLMUsage:
+    """Tokens as reported. Missing counts are zero, never guessed from the text."""
+    raw = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(raw, dict):
+        return LLMUsage()
+    details = raw.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    return LLMUsage(
+        input_tokens=_int_or_zero(raw.get("prompt_tokens")),
+        output_tokens=_int_or_zero(raw.get("completion_tokens")),
+        cached_tokens=_int_or_zero(cached),
+    )
+
+
+def _int_or_zero(value: Any) -> int:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
+def _text_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None

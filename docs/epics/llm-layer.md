@@ -48,6 +48,7 @@ class LLMUsage:
 
 @dataclass(frozen=True, slots=True)
 class LLMResult:
+    stage: str                    # the llm_calls column of the same name
     content: str                  # the response body, as returned
     usage: LLMUsage
     model: str
@@ -61,7 +62,8 @@ class LLMResult:
 ```
 
 `LLMResult` carries every column of `llm_calls` except `ref_table`, `ref_id` and
-`created_at`, which only the caller knows. That is the same split `FetchOutcome`
+`created_at`, which only the caller knows — `stage` included, because the row has that
+column and the provider is the last place that still knows which stage asked. That is the same split `FetchOutcome`
 already uses: the adapter measures, the collector writes the row.
 
 ```python
@@ -133,8 +135,11 @@ git-ignored, so a fresh clone starts cold and pays once.
 ### It is a decorator, not a feature of the provider
 
 ```python
-provider = CachedProvider(OpenRouterProvider(settings, routing), root=CACHE_ROOT)
+provider = CachedProvider(OpenRouterProvider(settings, routing), routing=routing)
 ```
+
+The decorator takes the routing too, because the key has to be computable *before* the
+inner provider is asked, and the model id and temperature are only in the routing.
 
 `CachedProvider` satisfies `LLMProvider` and wraps another one. Three things follow.
 Every stage built later gets free replay without knowing a cache exists. The
@@ -156,7 +161,8 @@ lose the second question.
 ### Only a good answer is cached
 
 A response is written to the cache after it has parsed as JSON and validated against
-the request schema. A transport error, a 429, a 5xx and a schema-invalid body are never
+the request schema, with `jsonschema`. A request carrying no schema — the renderer,
+which writes Russian prose — has nothing to check, and its body is stored as it came. A transport error, a 429, a 5xx and a schema-invalid body are never
 cached. Otherwise the first bad afternoon would be frozen into every later replay.
 
 ---

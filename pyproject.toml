@@ -28,6 +28,9 @@ dependencies = [
     "pydantic-settings>=2.7",
     "structlog>=24.4",
     "pyyaml>=6.0",
+    # Structured outputs: a model answer is checked against the request schema
+    # before it is trusted or cached (ADR-065).
+    "jsonschema>=4.23",
 ]
 
 [project.optional-dependencies]

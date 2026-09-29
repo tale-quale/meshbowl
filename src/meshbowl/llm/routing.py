@@ -1,0 +1,171 @@
+"""``configs/models.yaml`` in: which model each stage gets, and what it costs.
+
+Design in ``docs/epics/llm-layer.md``; the decisions are ADR-033, ADR-065, ADR-066.
+
+Three rules live here, and each one exists because the quiet failure is worse than
+the loud one.
+
+**A stage whose model has no price raises at load time.** Not at call time, and not
+as a zero. A stage that costs nothing is indistinguishable from a stage nobody ran.
+
+**Cost is computed from this table only.** Never from a figure the provider reports.
+A renamed field on their side would turn the cost history into silent zeros, and
+nobody reads a cost dashboard closely enough to notice it going flat.
+
+**The ceiling is a hard stop, exactly like the daily request budget.** Its job is to
+bound the damage from a prompt edit that makes the model verbose, and a warning does
+not bound anything. Cache hits cost zero, so a replay can never trip it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from meshbowl.llm.base import LLMUsage
+
+CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs" / "models.yaml"
+
+PER_MILLION = Decimal(1_000_000)
+
+DEFAULT_MAX_USD_PER_RUN = Decimal("2.0")
+
+
+class BudgetExceeded(RuntimeError):
+    """The dollar ceiling for this run is spent."""
+
+    def __init__(self, spent: Decimal, budget: Decimal) -> None:
+        super().__init__(f"run budget exceeded: ${spent:.4f} of ${budget:.2f}")
+        self.spent = spent
+        self.budget = budget
+
+
+@dataclass(frozen=True, slots=True)
+class Price:
+    """USD per million tokens, as published."""
+
+    input_per_mtok: Decimal
+    output_per_mtok: Decimal
+
+    def of(self, usage: LLMUsage) -> Decimal:
+        return (
+            Decimal(usage.input_tokens) * self.input_per_mtok
+            + Decimal(usage.output_tokens) * self.output_per_mtok
+        ) / PER_MILLION
+
+
+@dataclass(frozen=True, slots=True)
+class StageRouting:
+    """One entry under ``stages:`` — routing only, no prices (ADR-065)."""
+
+    stage: str
+    model: str
+    provider_order: tuple[str, ...] = ()
+    allow_fallbacks: bool = False
+    #: Absent means off. The renderer writes Russian prose, not JSON, and a
+    #: response_format it never asked for would be sent on its behalf.
+    structured_outputs: bool = False
+    temperature: float = 0.0
+    timeout_s: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Routing:
+    """Everything in ``configs/models.yaml`` that governs a model call."""
+
+    version: int = 1
+    stages: dict[str, StageRouting] = field(default_factory=dict)
+    prices: dict[str, Price] = field(default_factory=dict)
+    max_usd_per_run: Decimal = DEFAULT_MAX_USD_PER_RUN
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> Routing:
+        raw = yaml.safe_load((path or CONFIG_PATH).read_text(encoding="utf-8"))
+        prices = {
+            str(model): _price(str(model), entry)
+            for model, entry in (raw.get("prices") or {}).items()
+        }
+        stages: dict[str, StageRouting] = {}
+        for name, entry in (raw.get("stages") or {}).items():
+            stage = _stage(str(name), entry)
+            if stage.model not in prices:
+                raise ValueError(
+                    f"stage {stage.stage!r} routes to {stage.model!r}, "
+                    f"which has no entry under prices:"
+                )
+            stages[stage.stage] = stage
+        budget = raw.get("budget") or {}
+        return cls(
+            version=int(raw.get("version", 1)),
+            stages=stages,
+            prices=prices,
+            max_usd_per_run=Decimal(str(budget.get("max_usd_per_run", DEFAULT_MAX_USD_PER_RUN))),
+        )
+
+    def stage(self, name: str) -> StageRouting:
+        try:
+            return self.stages[name]
+        except KeyError:
+            raise KeyError(f"no stage {name!r} in configs/models.yaml") from None
+
+    def price(self, model: str, usage: LLMUsage) -> Decimal:
+        """What those tokens cost on that model, from the table and nowhere else."""
+        try:
+            return self.prices[model].of(usage)
+        except KeyError:
+            raise KeyError(f"no price for model {model!r} in configs/models.yaml") from None
+
+
+def _price(model: str, entry: Any) -> Price:
+    if not isinstance(entry, dict) or "in" not in entry or "out" not in entry:
+        raise ValueError(f"price for {model!r} needs both `in` and `out`")
+    return Price(
+        input_per_mtok=Decimal(str(entry["in"])),
+        output_per_mtok=Decimal(str(entry["out"])),
+    )
+
+
+def _stage(name: str, entry: Any) -> StageRouting:
+    if not isinstance(entry, dict) or "model" not in entry:
+        raise ValueError(f"stage {name!r} needs a `model`")
+    timeout = entry.get("timeout_s")
+    return StageRouting(
+        stage=name,
+        model=str(entry["model"]),
+        provider_order=tuple(str(item) for item in entry.get("provider_order") or ()),
+        allow_fallbacks=bool(entry.get("allow_fallbacks", False)),
+        structured_outputs=bool(entry.get("structured_outputs", False)),
+        temperature=float(entry.get("temperature", 0.0)),
+        timeout_s=None if timeout is None else float(timeout),
+    )
+
+
+@dataclass(slots=True)
+class CostBudget:
+    """A running total checked against the ceiling, one call at a time.
+
+    ``charge`` records what was spent and *then* raises, so the caller's report says
+    where the run stopped rather than pretending the last call was free. The run stops
+    cleanly the way ``corpus capture`` stops on a spent request budget: what is written
+    stays written, and the exit code is non-zero.
+    """
+
+    limit: Decimal
+    spent: Decimal = field(default_factory=lambda: Decimal(0))
+
+    @classmethod
+    def from_routing(cls, routing: Routing, limit: Decimal | None = None) -> CostBudget:
+        return cls(limit=routing.max_usd_per_run if limit is None else limit)
+
+    @property
+    def remaining(self) -> Decimal:
+        return self.limit - self.spent
+
+    def charge(self, amount: Decimal) -> None:
+        self.spent += amount
+        if self.spent > self.limit:
+            raise BudgetExceeded(self.spent, self.limit)

@@ -2,7 +2,7 @@
 
 ## Now
 
-- [ ] **[phase 3]** The LLM layer: provider, pinning, cache, cost and `llm_calls`
+- [x] **[phase 3]** The LLM layer: provider, pinning, cache, cost and `llm_calls`
   (ADR-033, ADR-034, ADR-037, ADR-065). Design: `docs/epics/llm-layer.md`.
   - new `src/meshbowl/llm/base.py`: `LLMRequest`, `LLMUsage`, `LLMResult` as frozen
     slotted dataclasses, and the `LLMProvider` Protocol with `complete` and

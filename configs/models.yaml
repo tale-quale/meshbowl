@@ -6,8 +6,25 @@
 #
 # Prices verified on openrouter.ai 2026-09-24, USD per million tokens.
 # No batch endpoints in v1 (ADR-034).
+#
+# Prices live in one block keyed by model id, not on the stage entries (ADR-065).
+# Three of the six stages carried no price at all and all three run the
+# canonicalizer's model, so the pair was one fact spread over four stanzas. A stage
+# naming a model this block has no price for raises at load time: costing zero
+# silently is worse than not starting.
 
 version: 1
+
+prices:                                    # USD per million tokens
+  deepseek/deepseek-v4-flash-0731: {in: 0.065, out: 0.18}
+  anthropic/claude-sonnet-5:       {in: 2.0,   out: 10.0}
+  openai/gpt-5-nano:               {in: 0.05,  out: 0.40}
+
+budget:
+  # The ceiling for one command that calls a model, overridable with --max-usd.
+  # The whole frozen corpus is expected to cost about $0.21, so this is not here to
+  # save money on a normal run — it is here for the abnormal one (ADR-066).
+  max_usd_per_run: 2.0
 
 stages:
   canonicalizer:
@@ -15,8 +32,6 @@ stages:
     provider_order: [DeepInfra, OpenInference]
     allow_fallbacks: false
     structured_outputs: true
-    price_in: 0.065
-    price_out: 0.18
     temperature: 0.0
 
   dedup_arbiter:
@@ -44,8 +59,6 @@ stages:
     model: anthropic/claude-sonnet-5
     provider_order: [Anthropic]
     allow_fallbacks: false
-    price_in: 2.0
-    price_out: 10.0
     temperature: 0.4
 
   # The only synchronous call in the system.
@@ -54,8 +67,6 @@ stages:
     provider_order: [OpenAI]
     allow_fallbacks: false
     structured_outputs: true
-    price_in: 0.05
-    price_out: 0.40
     temperature: 0.0
     timeout_s: 8
 
