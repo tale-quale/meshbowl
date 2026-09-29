@@ -27,8 +27,8 @@ alias pairs resolve to one channel each, and a live sweep stores posts.
 
 ## Phase 2 — Frozen corpus · done
 
-Capture 14 days across all 14 channels at 1 req/5s — measured at ~485 pages and
-~40 minutes. Design in `docs/epics/frozen-corpus.md`.
+Capture 14 days across all 14 channels at 1 req/5s — 164 pages and 1,839 posts in
+~14 minutes, half the estimate (ADR-062). Design in `docs/epics/frozen-corpus.md`.
 
 Three commands: `corpus capture` writes files only, `corpus load` puts a snapshot
 into a database, `corpus verify` re-parses the stored bytes. Raw HTML stays out of

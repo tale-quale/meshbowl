@@ -94,6 +94,30 @@
   `eval/corpus/2026-09-14_2026-09-27` leaves `git status` clean while still printing
   the per-channel counts and "snapshot complete". `corpus verify` on it still exits 0.
 
+- [x] **[phase 2]** Correct the corpus volume and size numbers (ADR-062).
+  Design: `docs/epics/frozen-corpus.md`, section "Measured expectations, and what
+  actually happened". Documentation only — no code behaviour changes.
+  - `configs/channels.yaml`: replace every `posts_per_day` with the measured value, so
+    the column sums to 131 instead of 323 — exploitex 39→13, black_triangle_tg 6→5,
+    yandex 4→2, whackdoor 38→20, provod 44→19, remedia 34→11, neuraldvig 9→4,
+    bugfeature 5→4, concertzaal 41→11, neuroset_vidit 3→3, technomotel 54→15,
+    ipumpbrain 8→6, kod_ru 35→15, cyberpolice_rus 3→3
+  - the field stays an integer and keeps its name. Neither it nor `subscribers` is
+    parsed into `SeedChannel` (`collector.py:60`), so renaming something no code reads
+    would be churn
+  - rewrite the header comment: the rates come from the 14-day corpus of 2026-09-28,
+    not the one-page probe, and the probe was high because it extrapolated a daily rate
+    from one page's time span while channels post in daytime bursts
+  - `CHANGELOG.md`: an entry recording the correction and pointing at ADR-062
+  - **no test.** A test asserting these rates still match the corpus would fail on
+    ordinary channel drift — the mistake ADR-059 rejected in the test-count floor
+  Already written by the brainstorming session, do not redo: ADR-062 in
+  `decision-log.md`, the pointers added to ADR-040, ADR-052 and ADR-013, the epic's
+  measured-expectations table, and the phase 2 figures in `PLAN.md`.
+  **Done when:** `configs/channels.yaml` sums to 131 posts/day, `uv run pytest` is
+  green and `uv run mypy src/meshbowl` exits 0 — both unaffected, which is the point —
+  and no file outside `configs/` and `CHANGELOG.md` needs touching.
+
 - [x] **[phase 2]** One capture owns a snapshot, and says so in a heartbeat (ADR-058).
   Design: `docs/epics/frozen-corpus.md`, section "One writer at a time".
   - `pipeline/corpus.py`: a `CaptureLock` dataclass — `host`, `pid`, `started_at`,
@@ -278,6 +302,11 @@
 
 ## Discovered
 
+- [phase 2] The measured-expectations table in `docs/epics/frozen-corpus.md` gives the
+  estimated posts-per-day across 14 channels as 324. The `posts_per_day` column in
+  `configs/channels.yaml` actually summed to 323 before ADR-062 corrected it, and
+  ADR-062's own text also says 323. Counted from the file, one channel at a time.
+
 - [phase 9] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open
   breaker and the request budget are shared across processes, but
@@ -286,20 +315,6 @@
   metrics worker, and two such processes would be two requests per interval at
   the source — the per-channel-parallelism mistake ADR-029 was written to
   prevent, arrived at from the process side instead.
-
-- [phase 2] The corpus is roughly half the size every estimate assumed. The real
-  14-day capture of all 14 channels is 164 pages and 1,839 posts, against ADR-040's
-  2,800-4,500 and `frozen-corpus.md`'s 230-485 pages. Raw HTML is 3.8 MB gzipped
-  (20.2 MB plain), against ADR-052's measured 5-10.5 MB. `posts.jsonl` is 2.75 MB.
-  Crawling took 164 requests, about 14 minutes at 1 req/5s, inside a 20-minute wall
-  clock that included two breaker waits.
-  The cause is `posts_per_day` in `configs/channels.yaml`: every one of the 14 is
-  high, by 1.2x to 3.7x, median about 2.2x. Observed 131 posts/day across the
-  corpus against the 200-320 ADR-040 assumed. Channels post in daytime bursts, so a
-  rate extrapolated from one page's time span overstates the daily total.
-  This touches ADR-040 (labeling volume and the ~$0.35 canonicalization estimate),
-  ADR-052 (the size argument for keeping raw HTML out of git) and ADR-013 (what 14
-  channels can support as a coverage signal).
 
 - [phase 8] `cyberpolice_rus` is 40% forwards (4 of 10 posts on the sampled page).
   Under ADR-011 a forwarder can never be credited as origin, so as a source it may

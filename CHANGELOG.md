@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-09-29 — The corpus volume numbers are the measured ones
+
+`posts_per_day` in `configs/channels.yaml` summed to 323. The 14-day corpus says 131.
+Every volume estimate in phase 2 was built on that column, and every one of them came
+out high by roughly the same factor (ADR-062).
+
+The probe extrapolated a daily rate from the time span of one page. Channels post in
+daytime bursts, so a page covering four busy hours reads as a rate that would hold all
+day. That overstates the busiest channels most — 3.7x for `exploitex`, 1.2x for the
+quietest. The column now holds the measured values and the header comment says where
+they come from.
+
+Documentation only. Nothing parses `posts_per_day` — `collector.py` reads `username`,
+`title` and `aliases` — so no behaviour changes, and no test asserts these rates. One
+that did would fail on ordinary channel drift, which is the mistake ADR-059 rejected in
+the test-count floor.
+
 ## 2026-09-29 — A finished snapshot is read-only again
 
 Re-running `corpus capture` on the finished `2026-09-14_2026-09-27` snapshot printed

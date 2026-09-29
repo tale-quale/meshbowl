@@ -136,6 +136,9 @@ Coverage enters as `log1p(count)`, not a raw count. Channels sharing an
 rewrite each other within the hour, so a raw count partly measures copy-paste
 velocity rather than significance.
 
+**Supported by ADR-062:** the corpus runs at 131 posts/day, not the 200-320 assumed, so
+the sparse coverage counts this decision was written about are even more common.
+
 *(Raised as D2; accepted 2026-09-24.)*
 
 ### ADR-014 — Ads are detected by `erid` · accepted
@@ -821,6 +824,10 @@ Generate a candidate list from the clusters and mark each `must / nice / no`, ad
 anything missing free-text. Recognition is roughly 3× faster than recall and
 produces the same gold set.
 
+**Volume corrected by ADR-062:** the real corpus is 1,839 posts, not 2,800-4,500, and
+canonicalizing it costs about $0.14 rather than ~$0.35. The four hours and the ~120
+labels are unchanged.
+
 *(Raised as Q8; accepted 2026-09-24.)*
 
 ### ADR-041 — First four test digests · accepted
@@ -893,6 +900,10 @@ server. `corpus verify` therefore runs only where `raw/` exists.
 database-only freezing (the raw bytes are not in the database at all, only a hash in
 `posts.raw_html_sha256`, so a parser change could never be replayed — the thing that
 made the `&amp;` link fix, the forward count fix and the `data-view` fix provable).
+
+**Sizes corrected by ADR-062:** a snapshot is 3.78 MB, not 5-10.5 MB, and ~10.8 MB at 40
+channels rather than 15-30 MB. The decision stands on the ratio instead: 3.78 MB is about
+twice this repository's entire history.
 
 *(Accepted 2026-09-28. Partly supersedes ADR-036.)*
 
@@ -1072,6 +1083,64 @@ problems, and all 14 channels carry `window_edge`. So the drift was confined to
 
 *(Accepted 2026-09-28, from the phase 2 entry in `## Discovered`. Refines ADR-054 and
 ADR-058, and corrects a field ADR-057 made visible.)*
+
+### ADR-062 — The corpus is half the size every estimate assumed · accepted
+The real 14-day capture of all 14 channels is **164 pages and 1,839 posts** — 131
+posts/day, 3.78 MB of gzipped raw HTML (20.2 MB plain), a 2.75 MB `posts.jsonl`, and
+about 14 minutes of crawling at 1 req/5s inside a 20-minute wall clock that held two
+breaker waits. Every project estimate assumed roughly twice that. This entry holds the
+measurement; ADR-040, ADR-052 and ADR-013 point here rather than repeating it.
+
+**The cause is `posts_per_day` in `configs/channels.yaml`.** Every one of the 14 values
+was high, none low, by 1.2x to 3.7x with a median of 2.1x. The error scales with volume:
+the four busiest channels are 2.9x to 3.7x high, the five quietest 1.2x to 1.3x. Those
+numbers came from the 2026-09-24 one-page probe, which extrapolated a daily rate from the
+time span of a single page. Channels post in daytime bursts, so that extrapolation
+overstates most for the channels that burst hardest. The values are corrected to the
+measured ones and now sum to 131 rather than 323. Neither `posts_per_day` nor
+`subscribers` is parsed into `SeedChannel`, so both are documentation only — correcting
+them changes no behaviour.
+
+**ADR-040 stands.** The four-hour labeling budget was a time box, not a function of post
+count, so it does not move, and neither do the ~120 hand labels or the two-independent-
+weeks structure. What moves is the cost: canonicalizing the whole corpus is about
+**$0.14**, not ~$0.35, over 1,839 posts rather than the 2,800-4,500 it assumed. Two weeks
+of ~920 posts each is ample for the dedup pairs and the week of event recall the four
+hours actually buys.
+
+**ADR-052 stands, with one argument it did not have.** Its size case was 5-10.5 MB per
+snapshot; the truth is 3.78 MB, so the estimate was 1.3x to 2.8x high. The conclusion
+survives on a ratio rather than an absolute: this project's entire git history is about
+2 MB, so one snapshot's raw HTML is roughly **twice everything ever committed**, and
+gzipped HTML does not delta-compress, so it costs that forever even after deletion from
+the working tree. Corrected projections: 3.78 MB per snapshot at 14 channels, ~10.8 MB at
+the ~40 of ADR-013, and 7.6-43 MB over the project's life against the 20-60 MB claimed.
+The capability it gave up is also smaller than it looks: a fresh clone still carries 16
+parser fixtures at 392 KB plus the 2-page fixture snapshot at 80 KB, and those are what
+proved the `&amp;` link fix, the forward-count fix and the `data-view` fix.
+
+**ADR-013 stands, strengthened.** Its ~40-channel target is about the number of
+independent sources, not post volume, so the number does not move. But at 131 posts/day
+the event stream is sparser than assumed, so the coverage counts of 1 or 2 that ADR-013
+was written about are even more common than it predicted. Evidence for the decision, not
+against it.
+
+**Why the corpus was not re-captured to restore the volume:** widening the window to 28
+days would reach ~3,700 posts and land back inside ADR-040's range, but it buys volume
+with a freshness asymmetry — a 28-day-old post has had four weeks to collect views and
+reactions, a one-day-old post has had a day, and those are exactly the ranking inputs of
+phase 5. Adding channels instead would invalidate a snapshot frozen three commits earlier
+and pull phase 9 work in front of phase 3. The corpus is a measuring stick, not a
+training set, and 1,839 posts over 14 channels and 14 days measures what phase 3 needs
+measured.
+
+**Not guarded by a test.** A test asserting the documented rates still match the corpus
+would fail on ordinary channel drift, which is the mistake ADR-059 rejected in the
+test-count floor. The rates are a sanity reference for a reader; the live values come
+from crawling.
+
+*(Accepted 2026-09-28, from the phase 2 entry in `## Discovered`. Amends the arithmetic of
+ADR-040, ADR-052 and ADR-013; overturns none of them.)*
 
 ---
 

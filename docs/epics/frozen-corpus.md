@@ -296,19 +296,28 @@ exception — is checked in as the fixture for `load` and `verify`.
 
 ---
 
-## Measured expectations
+## Measured expectations, and what actually happened
 
-From the 16 fixtures, so estimates rather than observations:
+The estimates came from the 16 one-page fixtures. The observations come from the real
+capture of 2026-09-28. Both columns stay: the estimates are the reasoning ADR-052 was
+built on, and dropping them would hide why the gap exists (ADR-062).
 
-| | |
-|---|---|
-| Posts per day across 14 channels | 324 |
-| Pages for 14 days | 230 to 485 |
-| Duration at 1 req/5s | 20 to 40 min |
-| Raw HTML, gzipped | 5 to 10.5 MB |
-| `posts.jsonl` | roughly 4,500 lines |
+| | estimated | observed |
+|---|---|---|
+| Posts per day across 14 channels | 324 | 131 |
+| Pages for 14 days | 230 to 485 | 164 |
+| Duration at 1 req/5s | 20 to 40 min | ~14 min crawling, 20 min wall clock |
+| Raw HTML, gzipped | 5 to 10.5 MB | 3.78 MB (20.2 MB plain) |
+| `posts.jsonl` | roughly 4,500 lines | 1,839 lines, 2.75 MB |
 
-ADR-036 estimated ~4 MB. The gap is why ADR-052 exists.
+Every estimate was high, and by roughly the same factor, because `posts_per_day` in
+`configs/channels.yaml` extrapolated a daily rate from the time span of one page.
+Channels post in daytime bursts, so that overstates the busiest ones most — 3.7x at the
+top, 1.2x at the bottom. Those values are corrected now.
+
+ADR-036 estimated ~4 MB of raw HTML and the fixtures suggested 5 to 10.5 MB, which is
+why ADR-052 exists. The truth, 3.78 MB, is below both, and ADR-052 still stands — on the
+ratio rather than the absolute, since it is about twice this repository's whole history.
 
 ---
 

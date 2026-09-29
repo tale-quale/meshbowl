@@ -1,9 +1,17 @@
 # Seed corpus. 16 supplied usernames resolve to 14 distinct channels: `zadrot` and
 # `d_code` are alternate usernames, not separate channels (ADR-022).
 #
-# `subscribers` and `posts_per_day` are observations from the 2026-09-24 probe, kept
-# as a sanity reference for the collector — the live values come from crawling.
-# `role` is left unset on purpose: it is derived, then reviewed (ADR-023).
+# `posts_per_day` is measured over the 14-day frozen corpus of 2026-09-28 and sums to
+# 131. It is a sanity reference for a reader — no code parses it, and the live values
+# come from crawling.
+#
+# It used to hold the 2026-09-24 one-page probe, which summed to 323. That probe
+# extrapolated a daily rate from the time span of a single page, and channels post in
+# daytime bursts, so it overstated the busiest ones most — 3.7x at the top, 1.2x at the
+# bottom (ADR-062).
+#
+# `subscribers` is still from that probe. `role` is left unset on purpose: it is
+# derived, then reviewed (ADR-023).
 
 lang: ru
 
@@ -11,48 +19,48 @@ channels:
   - username: exploitex
     title: "Эксплойт"
     subscribers: 2050000
-    posts_per_day: 39
+    posts_per_day: 13
 
   - username: black_triangle_tg
     title: "Чёрный Треугольник"
     subscribers: 63900
-    posts_per_day: 6
+    posts_per_day: 5
 
   - username: yandex
     title: "Яндекс"
     subscribers: 581000
-    posts_per_day: 4
+    posts_per_day: 2
 
   - username: whackdoor
     title: "Бэкдор"
     subscribers: 1590000
-    posts_per_day: 38
+    posts_per_day: 20
 
   - username: provod
     title: "Провод"
     subscribers: 1470000
-    posts_per_day: 44
+    posts_per_day: 19
 
   - username: remedia
     title: "Рестарт"
     subscribers: 699000
-    posts_per_day: 34
+    posts_per_day: 11
     aliases: [zadrot]
 
   - username: neuraldvig
     title: "Нейродвиж"
     subscribers: 295000
-    posts_per_day: 9
+    posts_per_day: 4
 
   - username: bugfeature
     title: "Не баг, а фича"
     subscribers: 572000
-    posts_per_day: 5
+    posts_per_day: 4
 
   - username: concertzaal
     title: "concertzaal"
     subscribers: 835000
-    posts_per_day: 41
+    posts_per_day: 11
 
   - username: neuroset_vidit
     title: "Нейросеть видит"
@@ -62,17 +70,17 @@ channels:
   - username: technomotel
     title: "Техномотель"
     subscribers: 2830000
-    posts_per_day: 54
+    posts_per_day: 15
 
   - username: ipumpbrain
     title: "Прокачай Мозг: Айти, Тренды, Технологии"
     subscribers: 183000
-    posts_per_day: 8
+    posts_per_day: 6
 
   - username: kod_ru
     title: "Код.ру"
     subscribers: 406000
-    posts_per_day: 35
+    posts_per_day: 15
     aliases: [d_code]
 
   - username: cyberpolice_rus
