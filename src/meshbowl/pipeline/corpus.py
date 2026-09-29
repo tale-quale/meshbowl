@@ -244,7 +244,9 @@ class PageRecord:
 
     ``oldest_post_at`` is what tells a later reader that a channel served less
     than the whole window without re-parsing 485 files; ``throttle_signal`` is
-    what tells it the walk stopped rather than ran out.
+    what tells it the walk stopped rather than ran out. ``duration_ms`` is the
+    response-time evidence a backfill would otherwise leave nowhere, since capture
+    writes no ``fetch_log`` (ADR-053, ADR-057).
     """
 
     channel: str
@@ -259,6 +261,9 @@ class PageRecord:
     oldest_post_at: datetime | None = None
     newest_post_at: datetime | None = None
     throttle_signal: str | None = None
+    #: What the slow-response detector measured this page against (ADR-057). Empty in
+    #: snapshots captured before the field existed, and in replayed pages.
+    duration_ms: int | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -274,6 +279,7 @@ class PageRecord:
             "oldest_post_at": None if self.oldest_post_at is None else to_iso(self.oldest_post_at),
             "newest_post_at": None if self.newest_post_at is None else to_iso(self.newest_post_at),
             "throttle_signal": self.throttle_signal,
+            "duration_ms": self.duration_ms,
         }
 
     @classmethod
@@ -293,6 +299,7 @@ class PageRecord:
             oldest_post_at=None if oldest is None else from_iso(oldest),
             newest_post_at=None if newest is None else from_iso(newest),
             throttle_signal=raw.get("throttle_signal"),
+            duration_ms=raw.get("duration_ms"),
         )
 
 
@@ -734,6 +741,7 @@ class Capture:
             oldest_post_at=min(published, default=None),
             newest_post_at=max(published, default=None),
             throttle_signal=page.outcome.throttle_signal,
+            duration_ms=page.outcome.duration_ms,
         )
 
     def _replay(

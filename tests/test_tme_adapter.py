@@ -64,6 +64,25 @@ class Recorder:
         return [str(request.url) for request in self.requests]
 
 
+class Timed(Recorder):
+    """Serves fixtures and makes each response take a stated number of seconds.
+
+    The adapter's stopwatch is the same fake clock the bucket and breaker read, so
+    moving it while the handler runs is what "this page was slow" means here.
+    """
+
+    def __init__(self, clock: FakeClock, seconds: list[float]) -> None:
+        super().__init__()
+        self._clock = clock
+        self._seconds = seconds
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        response = super().__call__(request)
+        index = min(len(self.requests) - 1, len(self._seconds) - 1)
+        self._clock.now += self._seconds[index]
+        return response
+
+
 def build(recorder: Recorder, clock: FakeClock | None = None, **kwargs) -> TmeWebAdapter:
     clock = clock or FakeClock()
     limits = kwargs.pop("limits", ScrapeLimits())
@@ -239,6 +258,65 @@ async def test_a_healthy_fetch_clears_an_earlier_escalation() -> None:
 
 
 # -------------------------------------------------------------- failures and the budget
+
+
+
+async def test_a_slow_page_is_tolerated_twice_and_trips_on_the_third() -> None:
+    """ADR-057. Slowness is a symptom, not a statement, so it must persist."""
+    limits = ScrapeLimits()
+    clock = FakeClock()
+    healthy = [1.0] * limits.median_min_samples
+    recorder = Timed(clock, [*healthy, 4.0])
+    adapter = build(recorder, clock, limits=limits)
+
+    async with adapter:
+        for _ in range(limits.median_min_samples):
+            baseline = await adapter.fetch_page("exploitex")
+            assert baseline.outcome.throttle_signal is None
+
+        first = await adapter.fetch_page("exploitex")
+        second = await adapter.fetch_page("exploitex")
+
+        # Tolerated, and recorded as what they were: 4s against a 1s median.
+        assert first.outcome.throttle_signal is None
+        assert second.outcome.throttle_signal is None
+        assert first.outcome.duration_ms == 4_000
+        assert second.outcome.duration_ms == 4_000
+
+        third = await adapter.fetch_page("exploitex")
+        assert third.outcome.throttle_signal == ThrottleSignal.SLOW_RESPONSE
+        with pytest.raises(CircuitOpen):
+            await adapter.fetch_page("provod")
+
+
+async def test_a_healthy_page_between_slow_ones_stops_the_breaker_opening() -> None:
+    limits = ScrapeLimits()
+    clock = FakeClock()
+    healthy = [1.0] * limits.median_min_samples
+    # slow, slow, healthy, slow, slow -- five crossings' worth of time, no three in a row.
+    recorder = Timed(clock, [*healthy, 4.0, 4.0, 1.0, 4.0, 4.0])
+    adapter = build(recorder, clock, limits=limits)
+
+    async with adapter:
+        for _ in range(limits.median_min_samples + 5):
+            page = await adapter.fetch_page("exploitex")
+            assert page.outcome.throttle_signal is None
+
+        # Still reachable: an open breaker would refuse this before sending anything.
+        assert (await adapter.fetch_page("provod")).outcome.status_code == 200
+
+
+async def test_a_four_twenty_nine_still_trips_on_the_first_one() -> None:
+    """The split of ADR-057 is real: a statement needs no corroboration."""
+    recorder = Recorder(status=429)
+    adapter = build(recorder)
+
+    async with adapter:
+        page = await adapter.fetch_page("exploitex")
+
+        assert page.outcome.throttle_signal == ThrottleSignal.RATE_LIMITED
+        with pytest.raises(CircuitOpen):
+            await adapter.fetch_page("exploitex")
 
 
 async def test_a_request_that_never_answers_raises_with_its_outcome() -> None:

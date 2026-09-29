@@ -358,6 +358,8 @@ hammering the source. Corpus backfill runs once, overnight, at 1 req/5s.
 have with the source.
 
 A fifth signal, for a fetch that gets no response at all, is added by ADR-050.
+The response-time signal no longer trips on its own: ADR-057 requires three slow
+fetches in a row, for the same reason ADR-050 requires three silent ones.
 
 *(Raised as Q7; accepted 2026-09-24.)*
 
@@ -649,6 +651,61 @@ operations, 192 tests pass and `mypy src/meshbowl` exits 0. Suite time 12.81s ag
 12.60s baseline — the HNSW index on the empty test tables costs nothing observable.
 
 *(Accepted 2026-09-28, from the phase 0 entry in `## Discovered`.)*
+
+### ADR-057 — A slow page is a throttle signal, after three in a row · accepted
+`slow_response` stops tripping the circuit breaker on its own. A fetch slower than
+`detection.slow_factor` times the rolling median counts toward a per-host consecutive
+counter held in the breaker store; on the third in a row the counter resets and the
+breaker trips, joining the same 60s ladder every other signal uses. Any healthy fetch
+clears the counter, so the three must be consecutive. The threshold is a new key,
+`detection.slow_consecutive`, beside `slow_factor` rather than shared with
+`breaker.fail_threshold`.
+
+A slow fetch is kept out of the response-time baseline whether it trips or not.
+Feeding throttled responses back into the median is how a slow-response detector
+quietly stops detecting anything, and tolerating two of them per trip makes that
+failure easier to reach, not harder.
+
+`throttle_signal` is still written only on the fetch that actually trips, in
+`fetch_log` and in the capture manifest alike. The invariant of ADR-050 holds
+unchanged: a row carrying a signal is a row where the breaker opened. The two
+tolerated fetches are recorded in full, and `duration_ms` is what names them.
+
+`PageRecord` in the capture manifest gains `duration_ms`, so a backfill leaves the
+same response-time evidence a sweep already leaves in `fetch_log`. The field is
+optional and empty in the existing `2026-09-14_2026-09-27` snapshot; `MANIFEST_VERSION`
+does not move, because no reader breaks on a missing key.
+
+**Why:** the first real corpus capture stopped after 35 requests, about three minutes
+in, on `slow_response` with `consecutive_trips=1` — not on a 429, a 403 or an empty
+page. It happened twice in that run. Silence already needed three fetches to trip
+(ADR-050) while a single slow page needed one, and nothing justified the asymmetry.
+
+**Measured:** the 16 capture probes of 2026-09-24 ran 940-1433 ms, median 1117 ms, with
+the slowest page only 1.28x the median. At `slow_factor` 3.0 the trip line therefore
+sits near 3,350 ms — far outside the observed spread, which is what makes a single
+crossing much more likely to be local noise than the source pushing back. Page size
+does not explain the spread either: the largest page of the 16 was not the slowest.
+
+**Not measured:** the response times of the capture that caused this were not recorded
+anywhere, which is the second half of the decision. The manifest had no duration field
+and capture writes no `fetch_log` by design (ADR-053). So `slow_consecutive` is a
+judgement carried over from ADR-050, not a fitted number, and the manifest now carries
+what is needed to revisit it.
+
+**Alternatives rejected:** an absolute millisecond floor alongside the ratio fires just
+as readily on one unlucky page, and adds a second number to justify with no data to
+justify it from. Leaving the rule as it was keeps a minute-long stall for every network
+hiccup on a run that resumes anyway. Reusing `breaker.fail_threshold` for both signals
+ties silence and slowness to one number, so tuning either moves the other. Recording a
+signal on a fetch that tripped nothing would break the ADR-050 invariant and force a
+second column to say whether the breaker actually opened; the duration is enough to
+recompute the verdict. Relying on the sweep's `fetch_log` alone leaves the backfill
+blind, and backfill is the mode where this has actually bitten — it runs at 1 req/5s
+against the sweep's 0.3 req/s, so sweep data does not answer questions about it.
+
+*(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`. Refines ADR-029 and
+follows ADR-050.)*
 
 ---
 

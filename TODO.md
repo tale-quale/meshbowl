@@ -2,6 +2,44 @@
 
 ## Now
 
+- [x] **[phase 1]** A slow page trips the breaker only after three in a row (ADR-057).
+  Design: `docs/epics/throttle-detection.md`.
+  - `configs/scraping.yaml`: new `detection.slow_consecutive: 3`, with a comment
+    saying why it is not `breaker.fail_threshold`. `slow_factor` stays 3.0
+  - `ScrapeLimits`: `slow_consecutive: int = 3`, read from `detection` in `load`
+  - `CircuitBreaker`: `_slow_key(host)` and `record_slow_response(host) -> float | None`,
+    mirroring `record_no_response` — increment with a 24h TTL, return `None` below the
+    threshold, and on reaching it delete the key and `trip(host, SLOW_RESPONSE)`
+  - `record_success` deletes the slow key as well as the trips and fails keys, so the
+    three must be consecutive
+  - `tme_web._guard`: when the signal is `SLOW_RESPONSE`, go through
+    `record_slow_response` instead of `trip`. A tolerated slow fetch returns the page
+    with `throttle_signal` left as `None`, and does **not** call `record_success` —
+    that would clear the counter it just incremented. Every other signal keeps
+    tripping on the first one
+  - a tolerated slow fetch logs `slow_fetch_tolerated` at info with `host`,
+    `duration_ms`, `median_ms` and the consecutive count, so two silent stalls are not
+    invisible. The `circuit_breaker_open` warning is unchanged: it already carries the
+    signal and `consecutive_trips`
+  - `ThrottleDetector.classify` is unchanged and must stay that way: it already keeps
+    every signalled fetch out of the baseline, which is what stops tolerated slowness
+    from raising the median
+  - `PageRecord` in `pipeline/corpus.py`: add `duration_ms: int | None = None`, in
+    `to_json` and read through `raw.get` in `from_json`. Capture fills it from
+    `page.outcome.duration_ms`. `MANIFEST_VERSION` does not change
+  - tests in `tests/test_throttle.py`: two slow fetches leave the breaker closed and
+    the third opens it; a healthy fetch between them resets the count; a 429 still
+    trips on the first; a tolerated slow fetch is absent from the baseline, so three
+    slow fetches in a row cannot raise the median out from under the detector
+  - tests in `tests/test_tme_adapter.py`: a tolerated slow page comes back with
+    `throttle_signal is None` and a real `duration_ms`; the tripping one carries
+    `slow_response`
+  - test in `tests/test_corpus.py`: a captured page records its `duration_ms`, and a
+    manifest written before this field still loads
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, and the committed `eval/corpus/2026-09-14_2026-09-27`
+  snapshot still passes `corpus verify` with no `duration_ms` in its manifest.
+
 - [x] **[phase 0]** Close the schema drift and guard against the next one (ADR-056).
   - `src/meshbowl/db/models.py`: add to `News.__table_args__`
     `Index("ix_news_embedding_hnsw", "embedding", postgresql_using="hnsw",
@@ -105,6 +143,12 @@
 
 ## Discovered
 
+- [phase 1] A tolerated silent fetch leaves no trace. `record_no_response`
+  increments its counter and returns, with no log line, so the first two
+  failures of a silent spell are invisible unless a third follows. ADR-057 gave
+  `record_slow_response` a `slow_fetch_tolerated` line for exactly this reason;
+  the older signal never got one. Noticed while writing the two side by side.
+
 - [phase 0] The project `CLAUDE.md` check list says "142 tests as of
   2026-09-28". The suite held 192 before this task and holds 193 after it. The
   number has been stale since phase 1 and nothing updates it, so it cannot be
@@ -132,16 +176,6 @@
   ended with a stored sha256 that did not match the file beside it. `corpus verify`
   caught all three. Repaired by deleting those files and re-running, which
   re-fetched them. Nothing in the snapshot directory marks a capture as in progress.
-
-- [phase 1] `slow_response` trips the breaker during a backfill crawl at 1
-  req/5s. The first real corpus capture stopped after 35 requests, ~3 minutes in,
-  on `slow_response` with `consecutive_trips=1` — not on a 429, a 403 or an empty
-  page. The detector compares one fetch against 3x the rolling median of the last
-  50 healthy fetches (ADR-029, `configs/scraping.yaml` `detection.slow_factor`),
-  and at a 5-second spacing a single slow page is enough. Observed on
-  `whackdoor` page 7 of the 2026-09-14_2026-09-27 capture. `manifest.json` has no
-  `duration_ms` field, and capture writes no `fetch_log` by design (ADR-053), so
-  the actual response times of that run were not recorded anywhere.
 
 - [phase 8] `cyberpolice_rus` is 40% forwards (4 of 10 posts on the sampled page).
   Under ADR-011 a forwarder can never be credited as origin, so as a source it may

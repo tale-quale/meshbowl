@@ -291,6 +291,29 @@ class FakeClock:
         self.now += seconds
 
 
+class FakeMonotonic:
+    """A stopwatch that ticks a fixed step per reading.
+
+    Every fetch reads it exactly twice, so each one measures the same duration. Real
+    ``perf_counter`` would put genuine microseconds into ``manifest.json``, and two
+    captures of the same pages would then produce different journals -- which is the
+    one thing the resume test exists to rule out.
+    """
+
+    step_s = 0.02
+
+    def __init__(self) -> None:
+        self.readings = 0
+
+    def __call__(self) -> float:
+        self.readings += 1
+        return self.readings * self.step_s
+
+
+#: What :class:`FakeMonotonic` makes every fetch measure.
+FAKE_DURATION_MS = round(FakeMonotonic.step_s * 1000)
+
+
 def adapter_over(handler: Callable[[httpx.Request], httpx.Response]) -> TmeWebAdapter:
     clock = FakeClock()
     limits = ScrapeLimits()
@@ -302,6 +325,7 @@ def adapter_over(handler: Callable[[httpx.Request], httpx.Response]) -> TmeWebAd
             MemoryBreakerStore(clock=clock), limits, clock=clock, now=lambda: NOW
         ),
         now=lambda: NOW,
+        monotonic=FakeMonotonic(),
     )
 
 
@@ -464,6 +488,43 @@ async def test_capture_records_the_window_and_the_rate_it_used(tmp_path: Path) -
     assert (manifest.adapter, manifest.rate_per_s) == ("tme_web", 0.2)
     assert manifest.started_at == NOW and manifest.finished_at == NOW
     assert manifest.stops == {"alpha": StopReason.WINDOW_EDGE}
+
+
+async def test_every_captured_page_records_how_long_it_took(tmp_path: Path) -> None:
+    """ADR-057. Capture writes no ``fetch_log``, so without this a backfill leaves
+    its response times nowhere -- which is why no threshold could be argued from the
+    run that caused the decision."""
+    source = FakeSource(page_size=5)
+    source.add("alpha", DAILY)
+    capture, snapshot, adapter = capture_over(source, tmp_path)
+    try:
+        await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    manifest = snapshot.read_manifest()
+    assert manifest is not None
+    assert manifest.pages
+    assert [page.duration_ms for page in manifest.pages] == [FAKE_DURATION_MS] * len(
+        manifest.pages
+    )
+
+
+def test_a_manifest_written_before_durations_existed_still_loads(tmp_path: Path) -> None:
+    """The committed 2026-09-14_2026-09-27 snapshot has no ``duration_ms`` anywhere,
+    and must keep loading and verifying without one."""
+    snapshot = Snapshot(tmp_path / WINDOW.id)
+    manifest = Manifest(window=WINDOW, channels=["alpha"], started_at=NOW)
+    manifest.pages.append(page_record(cursor=None))
+    snapshot.write_manifest(manifest)
+
+    raw = json.loads(snapshot.manifest_path.read_text(encoding="utf-8"))
+    del raw["pages"][0]["duration_ms"]
+    snapshot.manifest_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    restored = snapshot.read_manifest()
+    assert restored is not None
+    assert restored.pages[0].duration_ms is None
 
 
 async def test_capture_writes_only_snapshot_files(tmp_path: Path) -> None:

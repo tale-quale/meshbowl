@@ -94,6 +94,7 @@ class ScrapeLimits:
     breaker_jitter: float = 0.25
     breaker_fail_threshold: int = 3
     slow_factor: float = 3.0
+    slow_consecutive: int = 3
     median_window: int = 50
     median_min_samples: int = 10
     timeout_s: float = 20.0
@@ -118,6 +119,7 @@ class ScrapeLimits:
             breaker_jitter=float(breaker.get("jitter", 0.25)),
             breaker_fail_threshold=int(breaker.get("fail_threshold", 3)),
             slow_factor=float(detection.get("slow_factor", 3.0)),
+            slow_consecutive=int(detection.get("slow_consecutive", 3)),
             median_window=int(detection.get("median_window", 50)),
             median_min_samples=int(detection.get("median_min_samples", 10)),
             timeout_s=float(http.get("timeout_seconds", 20)),
@@ -341,6 +343,9 @@ class CircuitBreaker:
     def _fails_key(self, host: str) -> str:
         return f"{KEY_PREFIX}:breaker:{host}:fails"
 
+    def _slow_key(self, host: str) -> str:
+        return f"{KEY_PREFIX}:breaker:{host}:slow"
+
     def _budget_key(self) -> str:
         return f"{KEY_PREFIX}:budget:{self._now().date().isoformat()}"
 
@@ -397,9 +402,40 @@ class CircuitBreaker:
         await self._store.delete(self._fails_key(host))
         return await self.trip(host, ThrottleSignal.NO_RESPONSE)
 
+    async def record_slow_response(
+        self, host: str, *, duration_ms: int | None = None, median_ms: float | None = None
+    ) -> float | None:
+        """Count a fetch slower than the baseline. Returns the backoff if it tripped.
+
+        ``None`` means the slow page was tolerated and the breaker is still closed.
+        Slowness is a symptom, not a statement: it is what throttling looks like, and
+        equally what one bad minute on our own network looks like. So it trips on the
+        third in a row, the way silence does, and :meth:`record_success` clears the
+        count (ADR-057).
+
+        ``duration_ms`` and ``median_ms`` are carried only so the tolerated fetch logs
+        what it was measured against. Two stalls that open nothing would otherwise
+        leave no trace at all.
+        """
+        slow = await self._store.incr(self._slow_key(host), ttl_s=24 * 3600)
+        if slow < self.limits.slow_consecutive:
+            structlog.get_logger(__name__).info(
+                "slow_fetch_tolerated",
+                host=host,
+                consecutive_slow=slow,
+                threshold=self.limits.slow_consecutive,
+                duration_ms=duration_ms,
+                median_ms=None if median_ms is None else round(median_ms, 1),
+            )
+            return None
+        await self._store.delete(self._slow_key(host))
+        return await self.trip(host, ThrottleSignal.SLOW_RESPONSE)
+
     async def record_success(self, host: str) -> None:
-        """Forget the consecutive trip *and* failure counts after a healthy fetch."""
-        await self._store.delete(self._trips_key(host), self._fails_key(host))
+        """Forget the consecutive trip, failure *and* slow counts after a healthy fetch."""
+        await self._store.delete(
+            self._trips_key(host), self._fails_key(host), self._slow_key(host)
+        )
 
     def _alert(self, host: str, signal: str, trips: int, delay: float) -> None:
         # ADR-029 also wants an admin alert; the bot that would deliver it is

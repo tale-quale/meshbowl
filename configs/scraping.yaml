@@ -35,8 +35,15 @@ breaker:
 # Throttle detection thresholds (ADR-029). `slow_factor` is applied to the rolling
 # median response time; `median_min_samples` stops a cold start from tripping on
 # the first slow fetch.
+#
+# `slow_consecutive` is how many slow fetches in a row open the breaker (ADR-057).
+# One is noise: healthy pages measure 940-1433 ms, so the 3x line sits near 3.3s and
+# a single crossing is more likely our own network than the source pushing back.
+# Deliberately not `breaker.fail_threshold`, though both are three: silence and
+# slowness are different symptoms, and one number would make tuning either move both.
 detection:
   slow_factor: 3.0
+  slow_consecutive: 3
   median_window: 50
   median_min_samples: 10
 

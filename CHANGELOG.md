@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026-09-28 — A slow page no longer stops the crawl on its own
+
+`slow_response` needed one crossing to open the circuit breaker. It now needs three
+in a row, the rule silence has followed since ADR-050 (ADR-057). Every other signal
+is unchanged: a 429, a 403, an empty page and a stuck cursor still trip on the first
+one.
+
+The split is between statements and symptoms. A 429 is the source using its words,
+and an empty page or a repeated cursor has no innocent reading. A slow page has one.
+The sixteen probes of 2026-09-24 ran 940-1433 ms with a median of 1117 ms, and the
+slowest was only 1.28x the median — so the 3x line sits near 3,350 ms, far outside
+anything normal traffic does. A single crossing is therefore much more likely to be
+our own bad minute than the source pushing back. The first real corpus capture lost
+two minutes to exactly that, on a run with no 429 and no 403 anywhere in it.
+
+Two rules keep this from rotting:
+
+- a slow fetch stays out of the response-time baseline whether it trips or not.
+  Tolerating two per trip makes a self-raising median *easier* to reach, not harder
+- a stored `throttle_signal` still means the breaker opened. The tolerated fetches
+  are recorded in full, and `duration_ms` is what names them
+
+**Backfills now record their response times.** `PageRecord` in the capture manifest
+gained `duration_ms`. A sweep has always logged durations to `fetch_log`; a capture
+writes no database row by design (ADR-053), so its times went nowhere — which is why
+the run that caused this decision could not be analysed at all. The field is
+optional, and the committed `2026-09-14_2026-09-27` snapshot still verifies without
+it: 164 pages, 1,839 posts, exit 0.
+
+One test harness changed with it. `tests/test_corpus.py` used the real
+`perf_counter`, so genuine microseconds reached `manifest.json` and two captures of
+the same pages produced different journals — which is the one thing the resume test
+of ADR-054 exists to rule out. It now uses a stopwatch that ticks a fixed step per
+reading.
+
+204 tests pass, up from 193. `mypy src/meshbowl` exits 0.
+
 ## 2026-09-28 — The models and the migrations can no longer drift apart
 
 `news.embedding`'s HNSW index lived in the database and nowhere in `db/models.py`,

@@ -563,7 +563,21 @@ class TmeWebAdapter:
             await self._breaker.record_success(host)
             return page
 
-        await self._breaker.trip(host, signal)
+        if signal == ThrottleSignal.SLOW_RESPONSE:
+            # Slowness needs three in a row (ADR-057). A tolerated one must not call
+            # ``record_success``: that would clear the very counter just incremented.
+            # It is still left out of the response-time baseline by ``classify``, so
+            # repeated slowness cannot raise the median out from under the detector.
+            tripped = await self._breaker.record_slow_response(
+                host,
+                duration_ms=page.outcome.duration_ms,
+                median_ms=self._detector.median_ms,
+            )
+            if tripped is None:
+                return page
+        else:
+            await self._breaker.trip(host, signal)
+
         if signal == page.outcome.throttle_signal:
             return page
         return replace(page, outcome=replace(page.outcome, throttle_signal=signal))

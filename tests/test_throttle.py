@@ -365,6 +365,86 @@ async def test_a_success_clears_the_failure_count_as_well_as_the_trips() -> None
     assert await cb.record_no_response("t.me") == pytest.approx(60.0)
 
 
+# -------------------------------------------------------------------- slow host
+
+
+async def test_two_slow_pages_in_a_row_leave_the_breaker_closed() -> None:
+    """ADR-057: healthy pages run 940-1433 ms, so one crossing of the 3x line is
+    far more likely our own network than the source pushing back."""
+    cb = breaker(FakeClock())
+
+    assert await cb.record_slow_response("t.me") is None
+    assert await cb.record_slow_response("t.me") is None
+    assert await cb.is_open("t.me") is False
+
+
+async def test_the_third_slow_page_in_a_row_opens_the_breaker() -> None:
+    cb = breaker(FakeClock())
+
+    await cb.record_slow_response("t.me")
+    await cb.record_slow_response("t.me")
+
+    assert await cb.record_slow_response("t.me") == pytest.approx(60.0)
+    with pytest.raises(CircuitOpen):
+        await cb.check("t.me")
+
+
+async def test_a_healthy_page_in_between_makes_the_slow_ones_non_consecutive() -> None:
+    cb = breaker(FakeClock())
+
+    await cb.record_slow_response("t.me")
+    await cb.record_slow_response("t.me")
+    await cb.record_success("t.me")
+    await cb.record_slow_response("t.me")
+    await cb.record_slow_response("t.me")
+
+    assert await cb.is_open("t.me") is False
+
+
+async def test_slow_and_silent_are_counted_separately() -> None:
+    """Two symptoms, two counters. Mixing them would trip on evidence of neither."""
+    cb = breaker(FakeClock())
+
+    await cb.record_slow_response("t.me")
+    await cb.record_slow_response("t.me")
+    assert await cb.record_no_response("t.me") is None
+    assert await cb.record_no_response("t.me") is None
+
+    assert await cb.is_open("t.me") is False
+
+
+async def test_a_success_clears_the_slow_count_as_well_as_the_trips() -> None:
+    clock = FakeClock()
+    cb = breaker(clock)
+
+    await cb.record_slow_response("t.me")
+    await cb.record_slow_response("t.me")
+    await cb.record_slow_response("t.me")
+    clock.advance(200.0)
+    await cb.record_success("t.me")
+
+    assert await cb.record_slow_response("t.me") is None
+    assert await cb.record_slow_response("t.me") is None
+    # Base backoff again, not doubled: the trip count went with it.
+    assert await cb.record_slow_response("t.me") == pytest.approx(60.0)
+
+
+def test_tolerated_slow_pages_still_stay_out_of_the_baseline() -> None:
+    """The detector is unchanged by ADR-057, and this is why that matters.
+
+    Tolerating two slow pages per trip makes a rising median more reachable, not
+    less. If slow fetches joined the baseline, three of them in a row would lift it
+    until nothing looked slow again -- and the breaker would never open.
+    """
+    detector = ThrottleDetector()
+    for _ in range(detector.limits.median_min_samples):
+        detector.classify(outcome(duration_ms=1_000))
+
+    for _ in range(3):
+        assert detector.classify(outcome(duration_ms=3_500)) == ThrottleSignal.SLOW_RESPONSE
+    assert detector.median_ms == 1_000
+
+
 # ------------------------------------------------------------------------------ config
 
 
@@ -377,6 +457,7 @@ def test_configured_limits_match_the_adr() -> None:
     assert limits.breaker_max_s == 1800
     assert limits.breaker_fail_threshold == 3
     assert limits.slow_factor == 3.0
+    assert limits.slow_consecutive == 3
     assert limits.daily_requests > 0
     assert "ru" in limits.accept_language
     assert "\n" not in limits.user_agent
