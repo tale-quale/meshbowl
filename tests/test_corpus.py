@@ -833,8 +833,274 @@ async def test_re_running_a_finished_capture_makes_no_request(tmp_path: Path) ->
     assert [post.msg_id for post in read_posts_jsonl(snapshot.posts_path)] == IN_WINDOW_IDS
 
 
+# ------------------------------------------------------- nothing left to do (ADR-061)
+
+
+async def test_re_running_a_finished_capture_leaves_the_manifest_byte_identical(
+    tmp_path: Path,
+) -> None:
+    """``manifest.json`` is committed, so a no-op command must produce no diff.
+
+    Before the gate, a re-run cleared ``finished_at``, wrote the manifest, replayed
+    every page and stamped a fresh ``finished_at`` -- 329 insertions for a run that
+    fetched nothing.
+    """
+    source = FakeSource(page_size=5)
+    source.add("alpha", DAILY)
+    capture, snapshot, adapter = capture_over(source, tmp_path)
+    try:
+        await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+    before = snapshot.manifest_path.read_bytes()
+    posts_before = snapshot.posts_path.read_bytes()
+
+    again = FakeSource(page_size=5)
+    again.add("alpha", DAILY)
+    capture, snapshot, adapter = capture_over(again, tmp_path)
+    try:
+        await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    assert again.requests == []
+    assert snapshot.manifest_path.read_bytes() == before
+    assert snapshot.posts_path.read_bytes() == posts_before
+
+
+async def test_the_report_for_a_finished_snapshot_comes_from_the_journal(
+    tmp_path: Path,
+) -> None:
+    """The gate writes nothing, and still has to say what the snapshot holds."""
+    source = FakeSource(page_size=5)
+    source.add("alpha", DAILY)
+    source.add("beta", DAILY)
+    capture, snapshot, adapter = capture_over(source, tmp_path)
+    try:
+        first = await capture.run(["alpha", "beta"])
+    finally:
+        await adapter.aclose()
+
+    again = FakeSource(page_size=5)
+    again.add("alpha", DAILY)
+    again.add("beta", DAILY)
+    capture, snapshot, adapter = capture_over(again, tmp_path)
+    try:
+        report = await capture.run(["alpha", "beta"])
+    finally:
+        await adapter.aclose()
+
+    assert [result.username for result in report.channels] == ["alpha", "beta"]
+    assert report.pages == first.pages
+    assert report.bytes == first.bytes
+    assert report.posts_written == first.posts_written
+    for result in report.channels:
+        assert result.pages == 5
+        assert result.posts_seen == 25
+        assert result.posts_in_window == len(IN_WINDOW_IDS)
+        assert result.stop == StopReason.WINDOW_EDGE
+        # Nothing was sent. That is the whole point of this path.
+        assert result.fetched == 0
+    assert report.fetched == 0 and report.complete
+
+
+async def test_a_run_that_breaks_out_on_an_open_breaker_leaves_no_end(
+    tmp_path: Path,
+) -> None:
+    """``finished_at`` used to mean "the last run returned". It now means complete."""
+    source = FakeSource(page_size=5)
+    source.add("alpha", DAILY)
+    clock = FakeClock()
+    limits = ScrapeLimits()
+    breaker = CircuitBreaker(
+        MemoryBreakerStore(clock=clock),
+        limits,
+        clock=clock,
+        jitter=lambda: 0.5,
+        now=lambda: NOW,
+    )
+    await breaker.trip("t.me", ThrottleSignal.RATE_LIMITED)
+    adapter = TmeWebAdapter(
+        make_client(limits, transport=httpx.MockTransport(source)),
+        limits=limits,
+        bucket=TokenBucket(limits.backfill_per_s, clock=clock, sleep=clock.sleep),
+        breaker=breaker,
+        now=lambda: NOW,
+        monotonic=FakeMonotonic(),
+    )
+    snapshot = Snapshot(tmp_path / WINDOW.id)
+    capture = Capture(adapter, snapshot, WINDOW, seeds=(), now=lambda: NOW)
+    try:
+        report = await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    assert source.requests == []
+    assert report.channels[0].stop.startswith("circuit_open")
+    manifest = snapshot.read_manifest()
+    assert manifest is not None
+    assert manifest.complete is False
+    assert manifest.finished_at is None
+    # The run's own end time is still recorded: cli.py prints the elapsed line from it.
+    assert report.finished_at == NOW
+
+
+async def test_a_resume_finishing_the_last_channel_stamps_the_end(tmp_path: Path) -> None:
+    flaky = FlakySource(fail_after=7, page_size=5)
+    flaky.add("alpha", DAILY)
+    flaky.add("beta", DAILY)
+    capture, snapshot, adapter = capture_over(flaky, tmp_path)
+    try:
+        with pytest.raises(Interrupted):
+            await capture.run(["alpha", "beta"])
+    finally:
+        await adapter.aclose()
+    partial = snapshot.read_manifest()
+    assert partial is not None and partial.finished_at is None
+    snapshot.clear_lock()
+
+    rest = FakeSource(page_size=5)
+    rest.add("alpha", DAILY)
+    rest.add("beta", DAILY)
+    capture, snapshot, adapter = capture_over(rest, tmp_path)
+    try:
+        await capture.run(["alpha", "beta"])
+    finally:
+        await adapter.aclose()
+
+    manifest = snapshot.read_manifest()
+    assert manifest is not None
+    assert manifest.complete
+    assert manifest.finished_at == NOW
+
+
+async def test_a_finished_snapshot_asked_for_a_new_channel_does_work(tmp_path: Path) -> None:
+    """Adding a name to ``configs/channels.yaml`` is not the terminal case."""
+    source = FakeSource(page_size=5)
+    source.add("alpha", DAILY)
+    capture, snapshot, adapter = capture_over(source, tmp_path)
+    try:
+        await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    again = FakeSource(page_size=5)
+    again.add("alpha", DAILY)
+    again.add("beta", DAILY)
+    capture, snapshot, adapter = capture_over(again, tmp_path)
+    try:
+        report = await capture.run(["alpha", "beta"])
+    finally:
+        await adapter.aclose()
+
+    assert report.fetched == 5  # beta's five pages; alpha's came from the archive
+    assert [result.username for result in report.channels] == ["alpha", "beta"]
+    manifest = snapshot.read_manifest()
+    assert manifest is not None
+    assert manifest.channels == ["alpha", "beta"]
+    assert manifest.complete and manifest.finished_at == NOW
+
+
+async def test_an_old_code_manifest_with_a_stale_end_is_left_alone(tmp_path: Path) -> None:
+    """``finished_at`` is not the authority; ``stops`` is.
+
+    An unconditional stamp is what the old code wrote, so a manifest on disk can
+    carry one beside stops that say the work is done. The gate reads the stops, and
+    the stale field survives untouched because nothing is written.
+    """
+    source = FakeSource(page_size=5)
+    source.add("alpha", DAILY)
+    capture, snapshot, adapter = capture_over(source, tmp_path)
+    try:
+        await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    manifest = snapshot.read_manifest()
+    assert manifest is not None
+    manifest.finished_at = datetime(2026, 1, 1, tzinfo=UTC)  # what old code would leave
+    assert snapshot.write_manifest(manifest) is True
+    before = snapshot.manifest_path.read_bytes()
+
+    again = FakeSource(page_size=5)
+    again.add("alpha", DAILY)
+    capture, snapshot, adapter = capture_over(again, tmp_path)
+    try:
+        report = await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    assert again.requests == []
+    assert report.complete
+    assert snapshot.manifest_path.read_bytes() == before
+
+
+async def test_one_finished_channel_does_not_make_a_snapshot_finished(
+    tmp_path: Path,
+) -> None:
+    """The gate judges the whole snapshot, never this run's ``--channel`` list."""
+    flaky = FlakySource(fail_after=7, page_size=5)
+    flaky.add("alpha", DAILY)
+    flaky.add("beta", DAILY)
+    capture, snapshot, adapter = capture_over(flaky, tmp_path)
+    try:
+        with pytest.raises(Interrupted):
+            await capture.run(["alpha", "beta"])
+    finally:
+        await adapter.aclose()
+    snapshot.clear_lock()
+    partial = snapshot.read_manifest()
+    assert partial is not None
+    assert partial.stops.get("alpha") == StopReason.WINDOW_EDGE
+    assert partial.complete is False
+
+    # alpha alone is finished, but the snapshot is not, so asking for it does work.
+    rest = FakeSource(page_size=5)
+    rest.add("alpha", DAILY)
+    rest.add("beta", DAILY)
+    capture, snapshot, adapter = capture_over(rest, tmp_path)
+    try:
+        report = await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    assert report.resumed
+    after = snapshot.read_manifest()
+    assert after is not None
+    assert after.finished_at is None  # beta still has work
+
+
+def test_write_manifest_skips_a_payload_that_matches_the_file(tmp_path: Path) -> None:
+    """The gate covers a finished snapshot. This covers every other identical write.
+
+    A resume where one channel has work still calls ``write_manifest`` once per
+    channel, and thirteen of those calls write the bytes already on disk.
+    """
+    snapshot = Snapshot(tmp_path / WINDOW.id)
+    manifest = Manifest(window=WINDOW, channels=["alpha"], started_at=NOW, rate_per_s=0.2)
+
+    assert snapshot.write_manifest(manifest) is True
+    first = snapshot.manifest_path.read_bytes()
+
+    assert snapshot.write_manifest(manifest) is False
+    assert snapshot.manifest_path.read_bytes() == first
+    assert not (snapshot.root / "manifest.json.tmp").exists()
+
+    manifest.pages.append(page_record(cursor=None))
+    assert snapshot.write_manifest(manifest) is True
+    assert snapshot.manifest_path.read_bytes() != first
+
+
+# --------------------------------------------------------------------------- resume
+
+
 async def test_resume_re_fetches_a_page_whose_archived_file_is_gone(tmp_path: Path) -> None:
-    """``raw/`` is git-ignored (ADR-052), so it can be absent or partial."""
+    """``raw/`` is git-ignored (ADR-052), so it can be absent or partial.
+
+    The re-run asks for a second channel, so the snapshot has work. A finished one
+    asked for nothing new is the terminal case of ADR-061 and never reads ``raw/``
+    at all, so it cannot notice a file is gone — ``verify`` is what reports that.
+    """
     source = FakeSource(page_size=5)
     source.add("alpha", DAILY)
     capture, snapshot, adapter = capture_over(source, tmp_path)
@@ -846,20 +1112,33 @@ async def test_resume_re_fetches_a_page_whose_archived_file_is_gone(tmp_path: Pa
 
     again = FakeSource(page_size=5)
     again.add("alpha", DAILY)
+    again.add("beta", DAILY)
     capture, snapshot, adapter = capture_over(again, tmp_path)
     try:
-        report = await capture.run(["alpha"])
+        report = await capture.run(["alpha", "beta"])
     finally:
         await adapter.aclose()
 
-    assert again.cursors == ["115"]
-    assert report.fetched == 1 and report.pages == 5
+    alpha_cursors = [
+        httpx.URL(url).params.get("before")
+        for url in again.requests
+        if httpx.URL(url).path == "/s/alpha"
+    ]
+    assert alpha_cursors == ["115"]
+    alpha = next(result for result in report.channels if result.username == "alpha")
+    assert alpha.fetched == 1 and alpha.pages == 5
     manifest = snapshot.read_manifest()
     assert manifest is not None
     assert snapshot.raw_path("alpha", 115).exists()
     # Replaced in place, not appended: the journal keeps one entry per cursor and
     # stays in walk order, which is what decides a twice-seen post's winner.
-    assert [page.cursor for page in manifest.pages] == [None, 120, 115, 110, 105]
+    assert [page.cursor for page in manifest.pages if page.channel == "alpha"] == [
+        None,
+        120,
+        115,
+        110,
+        105,
+    ]
     assert verify_snapshot(snapshot).ok
 
 

@@ -1,5 +1,58 @@
 # Changelog
 
+## 2026-09-29 — A finished snapshot is read-only again
+
+Re-running `corpus capture` on the finished `2026-09-14_2026-09-27` snapshot printed
+"snapshot complete; nothing left to capture", made zero requests, and wrote 329
+insertions and 165 deletions into a committed file. A frozen corpus that a no-op
+command modifies is not frozen, and every phase after this one is measured against it
+(ADR-061).
+
+The worse half was not the diff. `run` cleared `finished_at` and wrote the manifest
+*before* the walk, so throughout a 164-page replay the committed file said
+`finished_at: null`. A crash in that window left a committed snapshot claiming a run
+that never finished — from a command that had nothing to do.
+
+`Capture.run` now decides that before it writes anything. A manifest whose every
+channel carries a stop of `window_edge` or `history_end`, and whose channels cover
+everything this run asked for, is finished: the run builds its report from the
+journal, releases the lock and returns. It replays no file under `raw/`, rebuilds no
+`posts.jsonl`, and does not write `manifest.json` at all. The report still names every
+channel with its pages, posts seen and posts in window, so the command tells you what
+is there rather than going quiet.
+
+`manifest.finished_at` now means the corpus is complete, which is what its name always
+claimed. It used to be stamped by any run that returned, including one that broke out
+on an open breaker with channels still uncaptured — false on exactly the path a reader
+would check. `CaptureReport.finished_at` is still stamped unconditionally, because it
+is the run's own end time and the CLI prints the elapsed line from it.
+
+The gate reads `stops`, not `finished_at`, so the manifest has one authority on
+completeness instead of two that can disagree. An old manifest carrying a stale
+`finished_at` beside complete stops is recognised as complete and left untouched.
+
+Two mechanisms, because the gate alone is not enough. It covers a wholly complete
+snapshot. A resume where one channel has work and thirteen do not still calls
+`write_manifest` once per channel, so `write_manifest` also compares the payload with
+the file and skips an identical write. It returns whether the file changed, which is
+what a test can assert without mtime games. `write_lock` is deliberately not changed:
+a heartbeat that skipped an identical write would stop proving liveness.
+
+Adding a channel to `configs/channels.yaml` and re-running is not the terminal case —
+the new name is absent from `manifest.channels`, so there is work, and the run
+proceeds normally.
+
+One capability went with it, on purpose: `capture` no longer re-fetches a raw file
+missing from a finished snapshot, because it never reads `raw/` on that path.
+`corpus verify` is what reports a missing or orphaned page.
+
+Confirmed end to end, not only in tests: `corpus capture --from 2026-09-14 --to
+2026-09-27` printed all fourteen channels and "snapshot complete", made zero requests,
+left `manifest.json` and `posts.jsonl` byte-identical, and left `git status` clean.
+`corpus verify` exits 0 on both committed snapshots.
+
+225 tests pass, up from 217. `mypy src/meshbowl` exits 0.
+
 ## 2026-09-29 — A tolerated silent fetch says so, at warning
 
 `record_no_response` counted the first two failures of a silent spell and said

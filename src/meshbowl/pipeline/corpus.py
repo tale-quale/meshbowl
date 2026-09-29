@@ -208,6 +208,15 @@ def _json_line(payload: dict[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def _json_document(payload: dict[str, Any]) -> str:
+    """The exact text of ``manifest.json`` or ``capture.lock``.
+
+    One function, so ``write_manifest`` can compare a payload with the file on disk
+    and know that equal text means equal bytes (ADR-061).
+    """
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
 def sort_posts(posts: Iterable[RawPost]) -> list[RawPost]:
     """One line per post, ordered by channel then message id, duplicates collapsed.
 
@@ -359,6 +368,23 @@ class Manifest:
         """The ``(channel, cursor)`` pairs already fetched — what resume skips."""
         return {(page.channel, page.cursor) for page in self.pages}
 
+    @property
+    def complete(self) -> bool:
+        """Every channel in this snapshot walked to the end of the window (ADR-061).
+
+        Judged over ``channels``, never over one run's ``--channel`` list. Otherwise
+        ``capture --channel exploitex`` would call a 14-channel snapshot complete
+        after finishing one of them.
+
+        Read from ``stops``, which is the one authority. ``finished_at`` used to be
+        stamped on any run that returned, including one that broke out on an open
+        breaker, so an old-code manifest can carry a stale value beside stops that
+        say the work is unfinished.
+        """
+        return bool(self.channels) and all(
+            self.stops.get(name, "") in StopReason.COMPLETE for name in self.channels
+        )
+
 
 # ------------------------------------------------------------------------- snapshot
 
@@ -413,14 +439,24 @@ class Snapshot:
         raw: dict[str, Any] = json.loads(self.manifest_path.read_text(encoding="utf-8"))
         return Manifest.from_json(raw)
 
-    def write_manifest(self, manifest: Manifest) -> None:
+    def write_manifest(self, manifest: Manifest) -> bool:
         """Flush the journal through a temp file and an atomic rename (ADR-054).
 
         A process killed during this leaves the previous valid manifest. Written
         without one, it would leave a truncated file and the resume would have to
         decide what half a journal means.
+
+        An identical payload is not written at all, and the return value says which
+        happened — ``True`` when the file changed (ADR-061). ``manifest.json`` is
+        committed, so a resume with one channel left must not rewrite it thirteen
+        times to the same bytes. Returning a flag rather than leaving the caller to
+        compare mtimes keeps that assertable in a test.
         """
-        self._write_atomic(self.manifest_path, manifest.to_json())
+        text = _json_document(manifest.to_json())
+        if self.manifest_path.exists() and self.manifest_path.read_bytes() == text.encode("utf-8"):
+            return False
+        self._write_text_atomic(self.manifest_path, text)
+        return True
 
     @property
     def lock_path(self) -> Path:
@@ -443,19 +479,21 @@ class Snapshot:
             return None
 
     def write_lock(self, lock: CaptureLock) -> None:
-        self._write_atomic(self.lock_path, lock.to_json())
+        # Unconditional, unlike ``write_manifest`` (ADR-061): this write *is* the
+        # heartbeat, and one that skipped an identical payload would stop proving
+        # liveness. The marker is git-ignored, so rewriting it costs no diff.
+        self._write_text_atomic(self.lock_path, _json_document(lock.to_json()))
 
     def clear_lock(self) -> None:
         self.lock_path.unlink(missing_ok=True)
 
-    def _write_atomic(self, path: Path, payload: dict[str, Any]) -> None:
-        """Write JSON through a temp file plus ``os.replace``.
+    def _write_text_atomic(self, path: Path, text: str) -> None:
+        """Write text through a temp file plus ``os.replace``.
 
         Shared by the journal and the marker. Both are read by a process that may
         arrive halfway through a write, and neither has a use for half a file.
         """
         self.root.mkdir(parents=True, exist_ok=True)
-        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         tmp = self.root / f"{path.name}.tmp"
         with tmp.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
@@ -677,6 +715,19 @@ class Capture:
         # this line assumes one writer (ADR-058).
         self._lock = self._claim()
         existing = self._existing_manifest()
+        # Resume has a terminal case, and it writes nothing (ADR-061). The gate sits
+        # above the channel-list extension and above the ``finished_at`` clear below,
+        # because both of those are writes to a committed file on a run with no work.
+        nothing_to_do = (
+            existing is not None
+            and existing.complete
+            and all(name in existing.channels for name in names)
+        )
+        if existing is not None and nothing_to_do:
+            report = self._report_from_journal(existing)
+            self._snapshot.clear_lock()
+            self._lock = None
+            return report
         manifest = existing or Manifest(
             window=self._window,
             channels=[],
@@ -689,6 +740,10 @@ class Capture:
                 manifest.channels.append(name)
         # A run in progress has no end. Clearing it means a crash leaves a
         # manifest that says so, instead of one that looks finished.
+        #
+        # Under ADR-061 this line only normalizes manifests written by the old code:
+        # the field is already null on an incomplete snapshot, and a run that reaches
+        # here has work to do, so it is no longer a write to a finished corpus.
         manifest.finished_at = None
         self._snapshot.write_manifest(manifest)
 
@@ -734,8 +789,14 @@ class Capture:
         for result in report.channels:
             result.posts_in_window = per_channel.get(result.canonical or result.username, 0)
 
+        # The two ``finished_at`` fields differ on purpose (ADR-061).
+        # ``report.finished_at`` is this run's own end time, stamped unconditionally
+        # because ``cli.py`` needs it for the elapsed line. ``manifest.finished_at``
+        # is a claim about the corpus, so it is stamped only when every channel in
+        # the journal reached the end of the window.
         report.finished_at = self._now()
-        manifest.finished_at = report.finished_at
+        if manifest.complete:
+            manifest.finished_at = report.finished_at
         self._snapshot.write_manifest(manifest)
         # Released on any controlled exit, including a stop on an open breaker or a
         # spent budget. A crash leaves the marker behind on purpose: that is the
@@ -743,6 +804,52 @@ class Capture:
         # would throw away the only evidence a run ever started.
         self._snapshot.clear_lock()
         self._lock = None
+        return report
+
+    def _report_from_journal(self, manifest: Manifest) -> CaptureReport:
+        """Describe a snapshot that is already finished, without touching it (ADR-061).
+
+        Every number comes from what the snapshot holds rather than from a walk:
+        pages, posts seen and bytes from the journal, post counts from the committed
+        ``posts.jsonl``. So ``CaptureReport`` means "what the snapshot holds after
+        this run" on both paths, and the person who typed the command still gets the
+        per-channel lines.
+
+        Nothing under ``raw/`` is replayed, ``posts.jsonl`` is not rebuilt, and
+        ``manifest.json`` is not written.
+        """
+        posts = (
+            read_posts_jsonl(self._snapshot.posts_path)
+            if self._snapshot.posts_path.exists()
+            else ()
+        )
+        per_channel: dict[str, int] = {}
+        for post in posts:
+            per_channel[post.canonical_username] = per_channel.get(post.canonical_username, 0) + 1
+
+        report = CaptureReport(
+            snapshot_id=self._snapshot.id,
+            window=self._window,
+            started_at=manifest.started_at,
+            resumed=True,
+            posts_written=len(posts),
+        )
+        for name in manifest.channels:
+            pages = [page for page in manifest.pages if page.channel == name]
+            report.channels.append(
+                ChannelCapture(
+                    username=name,
+                    canonical=name,
+                    pages=len(pages),
+                    # Nothing was sent. That is the whole point of this path.
+                    fetched=0,
+                    posts_seen=sum(page.posts_parsed for page in pages),
+                    posts_in_window=per_channel.get(name, 0),
+                    bytes=sum(page.bytes for page in pages),
+                    stop=manifest.stops.get(name, ""),
+                )
+            )
+        report.finished_at = self._now()
         return report
 
     def _claim(self) -> CaptureLock:

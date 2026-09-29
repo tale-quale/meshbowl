@@ -44,6 +44,56 @@
   src/meshbowl` exits 0, and deleting either tolerated log line makes a test fail
   naming the event.
 
+- [x] **[phase 2]** A complete snapshot is read-only, and `finished_at` means complete
+  (ADR-061). Design: `docs/epics/frozen-corpus.md`, section "Nothing left to do".
+  - `Manifest.complete` property: non-empty `channels`, and every name in `channels`
+    has a stop in `StopReason.COMPLETE`. Judged over `manifest.channels`, never over
+    this run's `--channel` list — otherwise `capture --channel alpha` would call a
+    14-channel snapshot complete after one channel
+  - `Capture.run`: a gate after `_claim` and `_existing_manifest`, **before** the
+    channel list is extended and before `finished_at` is cleared. It fires when a
+    manifest exists, every requested name is already in `manifest.channels`, and
+    `manifest.complete` holds. It builds the report, calls `clear_lock`, and returns
+    without writing `manifest.json` at all
+  - the gate reads `stops`, not `finished_at`: one authority, and an old-code manifest
+    can carry a stale `finished_at` beside complete stops
+  - report on the gate path comes from the journal — `pages` and `posts_seen` from
+    `PageRecord.posts_parsed`, `bytes` from the records, `stop` from `stops`,
+    `fetched` = 0. `posts_in_window` and `posts_written` are counted by reading the
+    committed `posts.jsonl`, so `CaptureReport` means "what the snapshot holds after
+    this run" on both paths. The gate path replays no file under `raw/` and rewrites
+    no `posts.jsonl`
+  - `Snapshot.write_manifest`: serialize, compare with the file's bytes, skip an
+    identical write. Return `bool` so a test can assert it without mtime games.
+    `write_lock` is unchanged — a heartbeat that skipped an identical write would stop
+    proving liveness, and the marker is git-ignored
+  - `manifest.finished_at` is stamped at the end of the run only when
+    `Manifest.complete` holds. `report.finished_at` stays unconditional: it is the
+    run's own end time, which `cli.py:109` needs for the elapsed line. A comment at
+    both sites says the two fields differ on purpose
+  - the existing clear at `corpus.py:692` stays. Under the new rule it is already null
+    on an incomplete snapshot, so it only normalizes manifests written by the old code,
+    and a run reaching it has work to do
+  - `duration_ms: null` on a replayed page record is left alone. Those pages have no
+    measured duration, so the key is correct and a partial resume writing it is a real
+    write
+  - tests in `tests/test_corpus.py`:
+    - a complete snapshot re-run leaves `manifest.json` byte-identical and issues zero
+      requests
+    - its report still names every channel with page and post counts from the journal
+    - a run breaking out on `circuit_open` leaves `manifest.finished_at` null
+    - a resume finishing the last channel stamps `finished_at`
+    - `write_manifest` returns False and changes nothing when the payload matches,
+      True when it differs
+    - a complete 14-channel snapshot asked for a 15th channel proceeds and does work
+    - an old-code manifest — complete stops, stale `finished_at` — is recognised as
+      complete and not rewritten
+    - the existing mid-run assertion "a run in progress has no end" still passes
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, and `corpus capture` against the committed
+  `eval/corpus/2026-09-14_2026-09-27` leaves `git status` clean while still printing
+  the per-channel counts and "snapshot complete". `corpus verify` on it still exits 0.
+
 - [x] **[phase 2]** One capture owns a snapshot, and says so in a heartbeat (ADR-058).
   Design: `docs/epics/frozen-corpus.md`, section "One writer at a time".
   - `pipeline/corpus.py`: a `CaptureLock` dataclass — `host`, `pid`, `started_at`,
@@ -227,15 +277,6 @@
   `corpus load <id>` into a scratch schema stores every post in `posts.jsonl`.
 
 ## Discovered
-
-- [phase 2] `corpus capture` on a finished snapshot rewrites its committed
-  `manifest.json` while reporting that there is nothing to do. It replays every
-  page from `raw/`, makes zero requests, prints "snapshot complete" — and then
-  writes a fresh `finished_at` and, since ADR-057, adds `"duration_ms": null` to
-  all 164 page records. Observed on 2026-09-29: 329 insertions and 165 deletions
-  against the committed file, from a run that fetched nothing. A frozen corpus
-  that a no-op command modifies is not frozen. The `finished_at` rewrite predates
-  ADR-057; the new field only made it visible in the diff.
 
 - [phase 9] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open

@@ -3,7 +3,7 @@
 Phase 2. The measuring stick every later phase is judged against.
 
 Decisions and their reasoning live in `decision-log.md` (ADR-036, ADR-039, ADR-040,
-ADR-052 to ADR-055). This file is the design.
+ADR-052 to ADR-055, ADR-058, ADR-061). This file is the design.
 
 ---
 
@@ -152,6 +152,30 @@ the previous valid manifest rather than a truncated one.
 Without this, a trip at minute 35 costs the whole run — and the retry would capture
 *different* pages, because the pages moved while you waited.
 
+### Nothing left to do
+
+Resume has a terminal case, and it writes nothing (ADR-061).
+
+A snapshot is **complete** when every channel in its manifest carries a stop of
+`window_edge` or `history_end`. Asked to capture one, `capture` reports what the
+snapshot holds and returns. It does not replay `raw/`, does not re-derive
+`posts.jsonl`, and does not touch `manifest.json`.
+
+This is the difference between a frozen corpus and a corpus. `posts.jsonl` and
+`manifest.json` are committed, so a command that rewrites them on a run that fetched
+nothing puts a diff in front of you that means nothing — and, before the gate existed,
+cleared `finished_at` for the length of the replay, leaving a committed snapshot that
+claimed an unfinished run if the process died there.
+
+Two mechanisms, because the gate alone is not enough. The gate covers a wholly
+complete snapshot. A resume where one channel has work and thirteen do not still calls
+`write_manifest` once per channel, so `write_manifest` also compares the payload with
+the file and skips an identical write.
+
+Adding a channel to `configs/channels.yaml` and re-running is *not* the terminal case:
+the new name is absent from `manifest.channels`, so there is work, and the run proceeds
+normally.
+
 ---
 
 ## One writer at a time
@@ -221,8 +245,14 @@ them, and a snapshot that drops them loses them permanently.
 Per page: URL, cursor, fetch time, HTTP status, byte count, sha256 of the stored
 `.gz`, parser version.
 
-Per run: the window, the channel list, start and end time, the adapter name, and the
-rate used.
+Per run: the window, the channel list, `started_at`, `finished_at`, the adapter name,
+and the rate used.
+
+`finished_at` means **the corpus is complete** — every channel in the list reached the
+window edge or the end of its history. It is not "when the last run ended". A capture
+that stopped early on an open breaker or a spent budget leaves it null, however
+cleanly it exited, so the manifest never claims a finish it did not reach (ADR-061).
+The `stops` map is the authority the field is derived from.
 
 The per-file sha256 is what lets you check a local `raw/` still matches the
 `posts.jsonl` that was committed beside it — necessary precisely because `raw/` does
@@ -240,7 +270,8 @@ not travel through git.
 | A page repeats (cursor stuck) | Stop that channel, record the signal — this is ADR-029's soft-block shape |
 | A page parses to zero posts | Same: soft block, not an empty channel |
 | An alias username is passed | Fetched under its canonical name; `zadrot` and `d_code` are never captured twice |
-| Re-running a finished capture | No requests. Reports the snapshot is complete |
+| Re-running a finished capture | No requests, and no write. `manifest.json` stays byte-identical (ADR-061) |
+| A capture that stopped early, however cleanly | `finished_at` stays null: the corpus is not complete |
 | A second capture while one is running | Refused, non-zero, nothing touched — the marker's heartbeat is fresh |
 | A marker left by a crash | Taken over after 120s of silence; the run continues as a resume |
 | A raw file the manifest does not name | `verify` reports it and exits non-zero |
@@ -257,6 +288,8 @@ not travel through git.
 | `posts.jsonl` is deterministic | Serialize the same posts twice, compare bytes |
 | `verify` catches corruption | Flip a byte in a stored `.gz`, assert verify fails |
 | `load` fills the derived columns | Load a tiny snapshot, assert `content_sha256` matches what `upsert_posts` computes |
+| A finished snapshot is read-only | Re-run capture, assert `manifest.json` bytes are unchanged and zero requests went out |
+| `finished_at` is a completeness claim | A run broken by an open breaker leaves it null; the resume that finishes the last channel stamps it |
 
 A tiny snapshot — two channels, a handful of posts, with its `raw/` committed as an
 exception — is checked in as the fixture for `load` and `verify`.

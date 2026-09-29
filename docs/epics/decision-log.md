@@ -1008,6 +1008,71 @@ source instead.
 
 *(Accepted 2026-09-28, from the phase 2 entry in `## Discovered`. Refines ADR-054.)*
 
+### ADR-061 — A complete snapshot is read-only, and `finished_at` says the corpus is complete · accepted
+Two changes to `Capture.run`, one to `Snapshot.write_manifest`.
+
+`run` decides completeness before it writes anything. A manifest whose `channels` are
+all present in this run's request, and whose every channel carries a stop in
+`StopReason.COMPLETE`, is finished: the run builds its report from the journal, releases
+the lock and returns without touching `manifest.json`. `write_manifest` byte-compares the
+payload against the file and skips an identical write, so every other path stops
+rewriting too. And `manifest.finished_at` is stamped only when that same predicate holds,
+which makes the field's name true.
+
+**Why:** re-running `capture` on the finished `2026-09-14_2026-09-27` snapshot printed
+"snapshot complete; nothing left to capture", made zero requests, and wrote 329
+insertions and 165 deletions into a committed file. Measured 2026-09-29. Two causes: a
+fresh `finished_at`, and `duration_ms: null` added to all 164 page records by ADR-057's
+new field. A frozen corpus that a no-op command modifies is not frozen, and every phase
+after this one is measured against it.
+
+**The severe half is not the diff.** `run` cleared `finished_at` and wrote the manifest
+*before* the walk, so throughout a 164-page replay the committed file said
+`finished_at: null`. A crash in that window leaves a committed snapshot claiming a run
+that never finished — from a command that had nothing to do.
+
+**Why the gate reads `stops` and not `finished_at`:** because `finished_at` was stamped
+unconditionally after the channel loop, including when the run broke out on
+`circuit_open` or `budget_exhausted` with channels still uncaptured. So the field already
+meant "the last `run` call returned without crashing" while its name claimed something
+stronger, and it was false on exactly the path a reader would check — the interrupted
+capture they came back to. Making it derived from the predicate gives the manifest one
+authority on completeness instead of two that can disagree.
+
+**What the lost fact cost:** nothing readable. No code read `manifest.finished_at` for a
+decision; `_existing_manifest` ignores it. "When did the last run end" survives in the
+`corpus_channel_captured` log line and the CLI's elapsed line, which reads
+`CaptureReport.finished_at` — still stamped unconditionally, because it is the run's own
+end time rather than a claim about the corpus.
+
+**Why both mechanisms and not just the gate:** the gate covers a fully complete snapshot.
+It does not cover a resume where one channel has work and the rest do not — the
+per-channel `write_manifest` inside the loop fires once per channel, and every call for
+an already-finished channel writes identical bytes. The byte-compare is three lines and
+closes the class rather than the instance.
+
+**Alternatives rejected:** refusing to run at all against a finished manifest is the
+strongest statement, but adding a channel later would then need a flag, and ADR-058
+already argued that a flag hands judgement back to the person who got it wrong. It also
+turns a harmless command into an error. Keeping the write and accepting the diff was
+rejected because the mid-run `finished_at: null` window is a correctness problem, not
+cosmetics. A second `completed_at` field beside `finished_at` records both facts and
+lies about neither, but `stops` already answers completeness, and the new field would
+rewrite all 164 records the first time anything wrote.
+
+**What is deliberately left alone:** `duration_ms: null` on a replayed page record. Those
+pages have no measured duration, so the key is correct, and a partial resume writing it
+is a real write. `write_lock` keeps writing unconditionally: a heartbeat that skips an
+identical write would stop proving liveness, and the marker is git-ignored (ADR-058).
+
+**Measured while deciding this, read-only on the committed snapshot:** `posts.jsonl`
+re-derives byte-identical from `raw/` — 2,751,049 bytes, same sha256 — with zero archive
+problems, and all 14 channels carry `window_edge`. So the drift was confined to
+`manifest.json`, and the replay this gate now skips was provably producing nothing new.
+
+*(Accepted 2026-09-28, from the phase 2 entry in `## Discovered`. Refines ADR-054 and
+ADR-058, and corrects a field ADR-057 made visible.)*
+
 ---
 
 ## Scope and legal
