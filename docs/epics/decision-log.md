@@ -727,6 +727,42 @@ step is the design that just failed.
 
 *(Accepted 2026-09-28, from the phase 0 entry in `## Discovered`.)*
 
+### ADR-060 — A tolerated silent fetch logs at warning, a tolerated slow one at info · accepted
+`record_no_response` emits `silent_fetch_tolerated` — host, consecutive count, threshold
+and the error text — every time it counts a failure without opening the breaker. The
+level is **warning**, one step above the `slow_fetch_tolerated` line of ADR-057.
+
+**Why a line at all:** the breaker's decision was invisible. The failure itself was not.
+A sweep writes a `fetch_log` row carrying the error text, and both CLI commands print it.
+But nothing said how close the host had come to opening. Under ADR-050 the first two
+failures of a silent spell produce no signal and no backoff, so a spell that ends at two
+reads exactly like two unrelated timeouts. Inside one sweep they are not unrelated: all
+14 channels share the host `t.me`, so three channels failing in a row is three
+consecutive failures.
+
+**Why warning, against the symmetry the entry asked for:** the two tolerated paths do not
+cost the same. A tolerated slow page is returned and the walk continues — nothing is
+lost. A silent fetch always raises `FetchFailed`, and both callers end that channel's
+walk on it, so a tolerated silent fetch has already cost the rest of a channel by the
+time it is logged. Logging both at info claims they cost the same, which is the one thing
+a reader must not believe while a run comes back short. Warning also keeps the line
+visible under `LOG_LEVEL=WARNING`, where the slow line correctly disappears.
+
+**Alternatives rejected:** routing both through one `_tolerated` helper would take a
+level argument and both field sets, hiding the exact difference this decision is about.
+Raising the slow line to warning restores symmetry by making a free event loud, and a
+warning that fires on a healthy crawl is a warning nobody reads. Writing
+`ThrottleSignal.NO_RESPONSE` on the tolerated fetch would break ADR-050's invariant —
+that a signal in `fetch_log` means the breaker opened.
+
+**What the tests now hold:** the first tests in this repo that assert log output, through
+`structlog.testing.capture_logs`. They cover ADR-057's `slow_fetch_tolerated` as well,
+which nothing proved existed. The drift this entry found was one line missing from one of
+two neighbouring methods, and only a test on both prevents the next one.
+
+*(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`. Refines ADR-050,
+follows ADR-057.)*
+
 ---
 
 ## Evaluation

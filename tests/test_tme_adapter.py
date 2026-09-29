@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from structlog.testing import capture_logs
 
 from meshbowl.sources.base import SourceAdapter
 from meshbowl.sources.throttle import (
@@ -334,6 +335,28 @@ async def test_a_request_that_never_answers_raises_with_its_outcome() -> None:
     assert outcome.posts_parsed == 0
     assert outcome.url == "https://t.me/s/exploitex"
     assert outcome.error is not None and "ConnectTimeout" in outcome.error
+
+
+async def test_the_tolerated_silent_fetch_logs_the_error_the_adapter_saw() -> None:
+    """One string feeds both the outcome and the log line, so they cannot disagree."""
+
+    def explode(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("no route", request=request)
+
+    adapter = build(Recorder())
+    adapter._client = make_client(transport=httpx.MockTransport(explode))
+    async with adapter:
+        with capture_logs() as logs:
+            with pytest.raises(FetchFailed) as raised:
+                await adapter.fetch_page("exploitex")
+
+    tolerated = [line for line in logs if line["event"] == "silent_fetch_tolerated"]
+    assert len(tolerated) == 1
+    assert tolerated[0]["log_level"] == "warning"
+    assert tolerated[0]["host"] == "t.me"
+    assert tolerated[0]["consecutive_fails"] == 1
+    assert tolerated[0]["error"] == raised.value.outcome.error
+    assert "ConnectTimeout: no route" == tolerated[0]["error"]
 
 
 async def test_the_daily_budget_stops_a_runaway_loop() -> None:

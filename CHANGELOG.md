@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-09-29 — A tolerated silent fetch says so, at warning
+
+`record_no_response` counted the first two failures of a silent spell and said
+nothing. Under ADR-050 those two produce no throttle signal and no backoff, so a
+spell that ended at two looked exactly like two unrelated timeouts. Inside one sweep
+they are not unrelated: all 14 channels share the host `t.me`, so three channels
+failing in a row is three consecutive failures on one host. It now logs
+`silent_fetch_tolerated` with the host, the consecutive count, the threshold and the
+error text the adapter saw (ADR-060).
+
+The level is **warning**, one step above the `slow_fetch_tolerated` line of ADR-057,
+and the asymmetry is the point. A tolerated slow page is returned and the walk
+continues — nothing is lost. A silent fetch always raises `FetchFailed`, and both
+callers end that channel's walk on it, so by the time the line is logged a channel is
+already short. Logging both at info would claim they cost the same. Warning also
+keeps the silent line visible under `LOG_LEVEL=WARNING`, where the slow one correctly
+disappears.
+
+The adapter builds the error string once and hands the same one to both the log line
+and `FetchOutcome.error`, so the two cannot disagree about what the host did.
+
+Nothing else moved. The fetch that trips still logs `circuit_breaker_open` and only
+that, and still sets `ThrottleSignal.NO_RESPONSE` — a signal in `fetch_log` continues
+to mean the breaker opened (ADR-050).
+
+The tolerated slow line of ADR-057 was never covered by a test, which is how the
+silent one stayed missing for a whole phase. Both are asserted now, including their
+levels and fields. Deleting either one fails a test that names the event.
+
+217 tests pass, up from 212. `mypy src/meshbowl` exits 0.
+
 ## 2026-09-29 — The check list names the commands, not a test count
 
 The `## Checks` block in the project `CLAUDE.md` carried `# 142 tests as of

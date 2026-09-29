@@ -12,6 +12,38 @@
   **Done when:** no line in `CLAUDE.md` states a test count, both check commands are
   unchanged, and `uv run pytest` and `uv run mypy src/meshbowl` both still pass.
 
+- [x] **[phase 1]** A tolerated silent fetch says so, at warning (ADR-060).
+  Design: `docs/epics/throttle-detection.md`, section "What a tolerated fetch says".
+  - `sources/throttle.py`, `record_no_response`: new keyword-only `error: str | None
+    = None`, mirroring how `record_slow_response` takes `duration_ms` and `median_ms`
+  - below the threshold, log `silent_fetch_tolerated` at **warning** with `host`,
+    `consecutive_fails`, `threshold` and `error`, then return `None`. Field names
+    mirror the slow path's `consecutive_slow` / `threshold`
+  - a comment in each of the two methods names the other and the level split, so the
+    asymmetry reads as deliberate at the call site, not only in the ADR
+  - no shared `_tolerated` helper: it would take a level argument plus both field
+    sets, which hides the difference ADR-060 is about
+  - the tripping fetch still logs `circuit_breaker_open` only, and still sets
+    `ThrottleSignal.NO_RESPONSE`. The ADR-050 invariant does not move: a signal in
+    `fetch_log` means the breaker opened
+  - `sources/tme_web.py:518`: pass `error=f"{type(exc).__name__}: {exc}"` — the same
+    string already built for `FetchOutcome.error`, so the two cannot disagree
+  - no new config key, no change to `breaker.fail_threshold`
+  - tests in `tests/test_throttle.py`, using `structlog.testing.capture_logs` — the
+    first log assertions in this repo:
+    - the first two silent fetches each log `silent_fetch_tolerated` at warning, and
+      the count rises 1 then 2 with the threshold alongside
+    - the error text reaches the line
+    - the third silent fetch logs `circuit_breaker_open` and no tolerated line
+    - **backfill for ADR-057**: a tolerated slow fetch logs `slow_fetch_tolerated` at
+      info, with its count, `duration_ms` and `median_ms`. Nothing proved this line
+      existed, which is how the silent one stayed missing
+  - test in `tests/test_tme_adapter.py`: a silent fetch's tolerated line carries the
+    exception text the adapter saw
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, and deleting either tolerated log line makes a test fail
+  naming the event.
+
 - [x] **[phase 2]** One capture owns a snapshot, and says so in a heartbeat (ADR-058).
   Design: `docs/epics/frozen-corpus.md`, section "One writer at a time".
   - `pipeline/corpus.py`: a `CaptureLock` dataclass — `host`, `pid`, `started_at`,
@@ -213,12 +245,6 @@
   metrics worker, and two such processes would be two requests per interval at
   the source — the per-channel-parallelism mistake ADR-029 was written to
   prevent, arrived at from the process side instead.
-
-- [phase 1] A tolerated silent fetch leaves no trace. `record_no_response`
-  increments its counter and returns, with no log line, so the first two
-  failures of a silent spell are invisible unless a third follows. ADR-057 gave
-  `record_slow_response` a `slow_fetch_tolerated` line for exactly this reason;
-  the older signal never got one. Noticed while writing the two side by side.
 
 - [phase 2] The corpus is roughly half the size every estimate assumed. The real
   14-day capture of all 14 channels is 164 pages and 1,839 posts, against ADR-040's

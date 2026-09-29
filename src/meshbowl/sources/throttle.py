@@ -389,15 +389,29 @@ class CircuitBreaker:
         self._alert(host, signal, trips, delay)
         return delay
 
-    async def record_no_response(self, host: str) -> float | None:
+    async def record_no_response(self, host: str, *, error: str | None = None) -> float | None:
         """Count a fetch that produced no response. Returns the backoff if it tripped.
 
         ``None`` means the failure was tolerated and the breaker is still closed.
         The count is consecutive: :meth:`record_success` clears it, so scattered
         transient timeouts never accumulate into a trip (ADR-050).
+
+        ``error`` is carried only so the tolerated fetch logs what the host did.
+
+        The tolerated line is **warning**, one level above the ``info`` of
+        :meth:`record_slow_response`, and the asymmetry is deliberate (ADR-060): a
+        tolerated slow page is returned and the walk continues, while a silent fetch
+        always raises ``FetchFailed`` and has already cost the rest of a channel.
         """
         fails = await self._store.incr(self._fails_key(host), ttl_s=24 * 3600)
         if fails < self.limits.breaker_fail_threshold:
+            structlog.get_logger(__name__).warning(
+                "silent_fetch_tolerated",
+                host=host,
+                consecutive_fails=fails,
+                threshold=self.limits.breaker_fail_threshold,
+                error=error,
+            )
             return None
         await self._store.delete(self._fails_key(host))
         return await self.trip(host, ThrottleSignal.NO_RESPONSE)
@@ -416,6 +430,10 @@ class CircuitBreaker:
         ``duration_ms`` and ``median_ms`` are carried only so the tolerated fetch logs
         what it was measured against. Two stalls that open nothing would otherwise
         leave no trace at all.
+
+        The tolerated line is **info**, one level below the ``warning`` of
+        :meth:`record_no_response`, and the asymmetry is deliberate (ADR-060): this
+        page is returned and the walk continues, so nothing has been lost yet.
         """
         slow = await self._store.incr(self._slow_key(host), ttl_s=24 * 3600)
         if slow < self.limits.slow_consecutive:

@@ -515,7 +515,10 @@ class TmeWebAdapter:
             # only place that classifies a fetch, so silence had no backoff at all
             # (ADR-050). The signal is set only when the breaker actually trips:
             # a ``fetch_log`` row carrying a signal must still mean it opened.
-            tripped = await self._breaker.record_no_response(host)
+            error = f"{type(exc).__name__}: {exc}"
+            # One string for both the tolerated log line and the outcome, so the
+            # two can never disagree about what the host did (ADR-060).
+            tripped = await self._breaker.record_no_response(host, error=error)
             outcome = FetchOutcome(
                 url=url,
                 status_code=None,
@@ -523,7 +526,7 @@ class TmeWebAdapter:
                 duration_ms=self._elapsed_ms(started),
                 posts_parsed=0,
                 throttle_signal=None if tripped is None else ThrottleSignal.NO_RESPONSE,
-                error=f"{type(exc).__name__}: {exc}",
+                error=error,
             )
             raise FetchFailed(outcome) from exc
 

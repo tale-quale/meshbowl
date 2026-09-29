@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from structlog.testing import capture_logs
 
 from meshbowl.sources.base import FetchOutcome
 from meshbowl.sources.throttle import (
@@ -443,6 +444,66 @@ def test_tolerated_slow_pages_still_stay_out_of_the_baseline() -> None:
     for _ in range(3):
         assert detector.classify(outcome(duration_ms=3_500)) == ThrottleSignal.SLOW_RESPONSE
     assert detector.median_ms == 1_000
+
+
+# --------------------------------------------------------- what a tolerated fetch says
+
+
+async def test_the_first_two_silent_fetches_say_how_close_the_breaker_is() -> None:
+    """ADR-060: below the threshold there is no signal and no backoff, so without
+    this line a spell that ends at two reads like two unrelated timeouts."""
+    cb = breaker(FakeClock())
+
+    with capture_logs() as logs:
+        await cb.record_no_response("t.me", error="ReadTimeout: timed out")
+        await cb.record_no_response("t.me", error="ReadTimeout: timed out")
+
+    tolerated = [line for line in logs if line["event"] == "silent_fetch_tolerated"]
+    assert [line["log_level"] for line in tolerated] == ["warning", "warning"]
+    assert [line["consecutive_fails"] for line in tolerated] == [1, 2]
+    assert [line["threshold"] for line in tolerated] == [3, 3]
+    assert [line["host"] for line in tolerated] == ["t.me", "t.me"]
+
+
+async def test_the_tolerated_silent_line_carries_the_error_text() -> None:
+    cb = breaker(FakeClock())
+
+    with capture_logs() as logs:
+        await cb.record_no_response("t.me", error="ConnectTimeout: t.me timed out")
+
+    assert logs[0]["event"] == "silent_fetch_tolerated"
+    assert logs[0]["error"] == "ConnectTimeout: t.me timed out"
+
+
+async def test_the_silent_fetch_that_trips_logs_the_breaker_and_not_tolerance() -> None:
+    """One event per fetch. A tolerated line beside ``circuit_breaker_open`` would
+    say the breaker stayed closed on the fetch that opened it."""
+    cb = breaker(FakeClock())
+    await cb.record_no_response("t.me", error="ReadTimeout: timed out")
+    await cb.record_no_response("t.me", error="ReadTimeout: timed out")
+
+    with capture_logs() as logs:
+        await cb.record_no_response("t.me", error="ReadTimeout: timed out")
+
+    events = [line["event"] for line in logs]
+    assert events == ["circuit_breaker_open"]
+    assert logs[0]["signal"] == ThrottleSignal.NO_RESPONSE
+
+
+async def test_a_tolerated_slow_fetch_says_what_it_was_measured_against() -> None:
+    """Backfill for ADR-057: nothing proved this line existed, which is how the
+    silent one stayed missing until ADR-060."""
+    cb = breaker(FakeClock())
+
+    with capture_logs() as logs:
+        await cb.record_slow_response("t.me", duration_ms=3_500, median_ms=1_117.0)
+
+    assert logs[0]["event"] == "slow_fetch_tolerated"
+    assert logs[0]["log_level"] == "info"
+    assert logs[0]["consecutive_slow"] == 1
+    assert logs[0]["threshold"] == 3
+    assert logs[0]["duration_ms"] == 3_500
+    assert logs[0]["median_ms"] == pytest.approx(1_117.0)
 
 
 # ------------------------------------------------------------------------------ config

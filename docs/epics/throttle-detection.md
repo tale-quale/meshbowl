@@ -2,7 +2,7 @@
 
 Phase 1. How we notice that the source is pushing back, and what we do about it.
 
-Decisions and their reasoning live in `decision-log.md` (ADR-029, ADR-050, ADR-057).
+Decisions and their reasoning live in `decision-log.md` (ADR-029, ADR-050, ADR-057, ADR-060).
 This file is the design.
 
 ---
@@ -96,6 +96,32 @@ What names the tolerated fetches instead is `duration_ms`, stored beside every f
 
 ---
 
+## What a tolerated fetch says
+
+Both symptom signals tolerate their first two occurrences, so both have a path where
+the breaker counts and nothing else happens. Each logs that path, and they log it at
+different levels on purpose (ADR-060).
+
+| method | event | level |
+|---|---|---|
+| `record_slow_response` | `slow_fetch_tolerated` | info |
+| `record_no_response` | `silent_fetch_tolerated` | warning |
+
+Both lines carry the host, the consecutive count and the threshold, so the line says
+how close the breaker is. The slow one adds `duration_ms` and the median it was
+measured against. The silent one adds the error text.
+
+The levels differ because the costs differ. A tolerated slow page is returned and the
+walk continues; nothing is lost. A silent fetch always raises `FetchFailed`, and both
+callers end that channel's walk on it, so a tolerated silent fetch has already cost
+the rest of a channel. It is the line worth keeping under `LOG_LEVEL=WARNING`.
+
+Neither line sets a `throttle_signal`. Under ADR-050 that field means the breaker
+opened, and on these fetches it did not. The fetch that does open it logs
+`circuit_breaker_open` instead, never a tolerated line.
+
+---
+
 ## Where the evidence lives
 
 A live sweep writes `fetch_log`, which carries `duration_ms` already. A capture
@@ -155,3 +181,7 @@ live crawl. The cases that matter:
   median out from under the detector
 - the tolerated fetches carry no `throttle_signal` and a real `duration_ms`
 - a 429 still trips on the first one, so the split above is real
+- both tolerated paths log, and the level is part of the assertion: the silent one at
+  warning, the slow one at info, each carrying its consecutive count and threshold.
+  Asserted with `structlog.testing.capture_logs`
+- the fetch that trips logs `circuit_breaker_open` and no tolerated line
