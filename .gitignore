@@ -18,6 +18,13 @@ eval/runs/*.json
 models/
 *.log
 
+# Frozen-corpus raw HTML (ADR-052). It does not delta-compress between versions,
+# so a snapshot would cost its full size in git history forever. `posts.jsonl` and
+# `manifest.json` beside it are committed; `corpus verify` runs where the capture
+# ran. The one exception is the tiny snapshot the `load` and `verify` tests use.
+eval/corpus/*/raw/**
+!eval/corpus/fixture_*/raw/**
+
 # OS / editors
 .DS_Store
 Thumbs.db

@@ -25,7 +25,7 @@ Make one channel's posts land in the database, correctly.
 **Done when:** all 14 channels parse from fixtures with zero exceptions, the two
 alias pairs resolve to one channel each, and a live sweep stores posts.
 
-## Phase 2 — Frozen corpus · next
+## Phase 2 — Frozen corpus · done
 
 Capture 14 days across all 14 channels at 1 req/5s — measured at ~485 pages and
 ~40 minutes. Design in `docs/epics/frozen-corpus.md`.
@@ -39,7 +39,7 @@ taste, so it comes before the first LLM stage — not after.
 
 **Done when:** `eval/corpus/<id>/` replays to identical normalized posts twice.
 
-## Phase 3 — Canonicalizer and the LLM layer
+## Phase 3 — Canonicalizer and the LLM layer · next
 
 - `LLMProvider` interface, OpenRouter implementation, pinned model and provider
 - Content-addressed LLM cache — the thing that makes replay free

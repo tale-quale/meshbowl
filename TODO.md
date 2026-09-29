@@ -2,7 +2,7 @@
 
 ## Now
 
-- [ ] **[phase 2]** Snapshot files and the `corpus capture` command (ADR-036,
+- [x] **[phase 2]** Snapshot files and the `corpus capture` command (ADR-036,
   ADR-052, ADR-054, ADR-055). Design: `docs/epics/frozen-corpus.md`.
   - new `src/meshbowl/pipeline/corpus.py`: snapshot paths, the manifest model, and
     `write_posts_jsonl` / `read_posts_jsonl`
@@ -34,7 +34,7 @@
   src/meshbowl` exits 0, and `corpus capture` against the mocked transport produces a
   snapshot directory whose `manifest.json` sha256 values match the files on disk.
 
-- [ ] **[phase 2]** Resume an interrupted capture (ADR-054).
+- [x] **[phase 2]** Resume an interrupted capture (ADR-054).
   - re-running `corpus capture` on an existing snapshot id reads `manifest.json`,
     skips every `(channel, cursor)` pair already recorded, and continues each channel
     from the lowest cursor it reached
@@ -47,7 +47,7 @@
   **Done when:** `uv run pytest` is green with those tests live and `uv run mypy
   src/meshbowl` exits 0.
 
-- [ ] **[phase 2]** `corpus load` and `corpus verify` (ADR-039, ADR-053).
+- [x] **[phase 2]** `corpus load` and `corpus verify` (ADR-039, ADR-053).
   - `corpus load <id> [--schema NAME]` reads `posts.jsonl` and inserts its posts
     through the existing `upsert_posts`, so `content_sha256`, `is_ad` and `erid` are
     computed by the same code a live sweep uses. No network. `--schema` targets a
@@ -68,7 +68,7 @@
   src/meshbowl` exits 0, and `corpus verify` on the fixture snapshot exits 0 twice in
   a row.
 
-- [ ] **[phase 2]** Capture the real 14-day snapshot and commit it.
+- [x] **[phase 2]** Capture the real 14-day snapshot and commit it.
   - run `corpus capture` against the live source at 1 req/5s, resuming if it stops
   - commit `posts.jsonl` and `manifest.json` only
   - record in `CHANGELOG.md` the actual pages, posts, duration and raw size against
@@ -78,6 +78,39 @@
   `corpus load <id>` into a scratch schema stores every post in `posts.jsonl`.
 
 ## Discovered
+
+- [phase 2] The corpus is roughly half the size every estimate assumed. The real
+  14-day capture of all 14 channels is 164 pages and 1,839 posts, against ADR-040's
+  2,800-4,500 and `frozen-corpus.md`'s 230-485 pages. Raw HTML is 3.8 MB gzipped
+  (20.2 MB plain), against ADR-052's measured 5-10.5 MB. `posts.jsonl` is 2.75 MB.
+  Crawling took 164 requests, about 14 minutes at 1 req/5s, inside a 20-minute wall
+  clock that included two breaker waits.
+  The cause is `posts_per_day` in `configs/channels.yaml`: every one of the 14 is
+  high, by 1.2x to 3.7x, median about 2.2x. Observed 131 posts/day across the
+  corpus against the 200-320 ADR-040 assumed. Channels post in daytime bursts, so a
+  rate extrapolated from one page's time span overstates the daily total.
+  This touches ADR-040 (labeling volume and the ~$0.35 canonicalization estimate),
+  ADR-052 (the size argument for keeping raw HTML out of git) and ADR-013 (what 14
+  channels can support as a coverage signal).
+
+- [phase 2] Two `corpus capture` processes on one snapshot id corrupt it silently.
+  Each holds its own in-memory manifest and writes the whole file atomically, so
+  the last writer wins and the other's journal entries are lost, while both have
+  already written their raw files. Observed on 2026-09-28: a stopped capture's
+  child process kept running while a second was started, and three `remedia` pages
+  ended with a stored sha256 that did not match the file beside it. `corpus verify`
+  caught all three. Repaired by deleting those files and re-running, which
+  re-fetched them. Nothing in the snapshot directory marks a capture as in progress.
+
+- [phase 1] `slow_response` trips the breaker during a backfill crawl at 1
+  req/5s. The first real corpus capture stopped after 35 requests, ~3 minutes in,
+  on `slow_response` with `consecutive_trips=1` — not on a 429, a 403 or an empty
+  page. The detector compares one fetch against 3x the rolling median of the last
+  50 healthy fetches (ADR-029, `configs/scraping.yaml` `detection.slow_factor`),
+  and at a 5-second spacing a single slow page is enough. Observed on
+  `whackdoor` page 7 of the 2026-09-14_2026-09-27 capture. `manifest.json` has no
+  `duration_ms` field, and capture writes no `fetch_log` by design (ADR-053), so
+  the actual response times of that run were not recorded anywhere.
 
 - [phase 0] `alembic check` reports one drift: migration `0001` creates an HNSW
   index `ix_news_embedding_hnsw` on `news.embedding` that `db/models.py` does not

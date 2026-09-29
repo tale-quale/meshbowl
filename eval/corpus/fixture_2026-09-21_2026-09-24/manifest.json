@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "window": {
+    "from": "2026-09-21",
+    "to": "2026-09-24"
+  },
+  "channels": [
+    "exploitex",
+    "neuroset_vidit"
+  ],
+  "started_at": "2026-09-24T19:30:00Z",
+  "finished_at": "2026-09-24T19:30:00Z",
+  "adapter": "tme_web",
+  "rate_per_s": 0.2,
+  "stops": {
+    "exploitex": "budget_exhausted:2",
+    "neuroset_vidit": "budget_exhausted:2"
+  },
+  "pages": [
+    {
+      "channel": "exploitex",
+      "url": "https://t.me/s/exploitex",
+      "cursor": null,
+      "fetched_at": "2026-09-24T19:30:00Z",
+      "status_code": 200,
+      "bytes": 81578,
+      "sha256": "19798a996ee9f7a4b5f294d93d03bde0db4275e68e550c606f47fd665d69d229",
+      "parser_version": 1,
+      "posts_parsed": 7,
+      "oldest_post_at": "2026-09-24T10:56:32Z",
+      "newest_post_at": "2026-09-24T15:14:49Z",
+      "throttle_signal": null
+    },
+    {
+      "channel": "neuroset_vidit",
+      "url": "https://t.me/s/neuroset_vidit",
+      "cursor": null,
+      "fetched_at": "2026-09-24T19:30:00Z",
+      "status_code": 200,
+      "bytes": 121968,
+      "sha256": "7b40d5e07378a1832dc51cf93a2aefde78b2a55fcd9347c0557d323e8b7b64b9",
+      "parser_version": 1,
+      "posts_parsed": 16,
+      "oldest_post_at": "2026-09-19T16:43:57Z",
+      "newest_post_at": "2026-09-24T18:59:06Z",
+      "throttle_signal": null
+    }
+  ]
+}

@@ -1,5 +1,168 @@
 # Changelog
 
+## 2026-09-28 — The frozen corpus exists
+
+`eval/corpus/2026-09-14_2026-09-27/` holds 14 days of all 14 channels. It replays
+to identical normalized posts twice, so phases 3 to 6 now have something to be
+measured against. `posts.jsonl` and `manifest.json` are committed; `raw/` is not
+(ADR-052).
+
+| | estimate | actual |
+|---|---|---|
+| pages | 230-485 | **164** |
+| posts | 2,800-4,500 | **1,839** |
+| crawl time | 20-40 min | **~14 min** (164 requests at 1 req/5s) |
+| raw HTML, gzipped | 5-10.5 MB | **3.8 MB** (20.2 MB plain) |
+| `posts.jsonl` | ~4,500 lines | **1,839 lines, 2.75 MB** |
+
+Every channel stopped at `window_edge`, so the window is covered on all 14. Wall
+clock was 20 minutes including two circuit-breaker waits. `corpus verify` exits 0
+twice in a row; `corpus load` into a scratch schema stores all 1,839 posts across
+14 channels, with 85 paid posts and 60 forwards, no null `content_sha256` — and
+zero `fetch_log` rows, which is ADR-053 holding in practice.
+
+**The corpus is about half the size every estimate assumed**, because
+`posts_per_day` in `configs/channels.yaml` is high for all 14 channels, by 1.2x to
+3.7x. Channels post in daytime bursts, so a rate extrapolated from one page's time
+span overstates the daily total. Recorded in `## Discovered`: it touches ADR-040's
+labeling volume and cost estimate, ADR-052's size argument, and ADR-013.
+
+Two problems the live run exposed, both now closed:
+
+- the circuit breaker tripped twice on `slow_response`, not on a 429 or a 403.
+  Resume handled both — the finished channels replayed from disk with no requests
+- a page's stored throttle signal used to stop the replay at that page, so a
+  throttled channel could never be finished. Fixed and covered by tests before the
+  capture was restarted
+
+## 2026-09-28 — A snapshot can be checked and reloaded
+
+The two commands that make a frozen corpus usable rather than merely stored.
+
+`meshbowl corpus verify <id>` re-parses every file under `raw/` and compares the
+result to the committed `posts.jsonl`, byte for byte. It also hashes each raw file
+against the manifest. Non-zero exit on any mismatch. The two checks are separate
+because they fail differently: the hash catches a damaged archive, the byte
+comparison catches an edited corpus or a parser that no longer produces what it
+produced.
+
+`meshbowl corpus load <id> [--schema NAME]` reads `posts.jsonl` into the database
+through the live sweep's own `upsert_posts`, so `content_sha256`, `is_ad` and
+`erid` come from one writer, not two (ADR-053). No network. Channels the snapshot
+names are created through `resolve_channel`, so the identity rules are the same
+ones a sweep applies. `--schema` targets the scratch schema ADR-039 needs for
+phase 7, creating it and its tables on first use.
+
+**Capture and verify now share their derivation.** `posts.jsonl` is built from the
+manifest and `raw/`, by the same function in both commands, so what capture writes
+is by construction what verify expects. That also fixed a defect found while
+building the fixture: a capture of only some channels used to overwrite
+`posts.jsonl` with just those channels' posts.
+
+`eval/corpus/fixture_2026-09-21_2026-09-24/` is committed, `raw/` included — the
+one exception to the ADR-052 ignore rule. It is a real capture over two of the 16
+parser fixtures, `exploitex` and `neuroset_vidit`, with the daily budget set to
+one request per channel. 2 pages, 19 posts. The window drops four
+`neuroset_vidit` posts that precede it, so the filter is exercised rather than
+assumed, and `exploitex` carries one paid post, so `is_ad` and `erid` are too.
+
+12 new tests: verify passes on the fixture twice in a row and fails on a flipped
+byte, an edited `posts.jsonl` and a deleted archive file; a fresh capture passes
+its own verify; load fills the derived columns from the same code a sweep uses,
+creates the channels it names, and is idempotent — a second load updates 19 rows,
+inserts none, and leaves `first_seen_at` alone; and a scratch-schema load leaves
+the default schema empty.
+
+## 2026-09-28 — An interrupted capture picks up where it stopped
+
+Re-running `meshbowl corpus capture` on an existing snapshot id finishes it
+instead of starting over (ADR-054). A breaker trip at minute 35 now costs the
+three minutes left, not the whole 40.
+
+Resume is a replay, not a bookmark. Each channel is walked from its newest page
+exactly as on a first run, except that a `(channel, cursor)` pair the manifest
+already records is answered from `raw/` instead of from the network. So the walk
+follows the same chain of cursors, stops in the same place, and rebuilds
+`posts.jsonl` whole — a resumed snapshot is not a second-class one.
+
+Storing "where each channel got to" was the obvious alternative and is worse: the
+manifest would then carry a cursor the source produced but nothing verified, and
+`posts.jsonl` would have to be stitched from two runs.
+
+- only a page that came back 200 is replayed. A recorded 403, 429 or 500 is a
+  cursor that was never successfully read, so it is asked for again — otherwise
+  one bad response would freeze that channel for good
+- a replayed page never stops the walk on the throttle signal stored beside it.
+  That signal describes the fetch, not the page: honouring it on replay pinned a
+  channel to the page where the breaker once tripped, so no later run could get
+  past it. The first real capture hit exactly this on `whackdoor`. The structural
+  stops still hold — a page with no cursor to follow, or one that repeats, ends
+  the channel whether or not a signal was recorded
+- a re-fetched cursor replaces its journal entry in place instead of appending a
+  second one, so the journal stays one entry per cursor and in walk order. That
+  order decides which copy of a twice-seen post wins
+- a run in progress clears `finished_at`, so a crash leaves a manifest that says
+  it is unfinished rather than one that looks complete
+- a journal entry whose `raw/` file is gone is dropped and the page fetched again.
+  The archive is git-ignored, so it can be absent or partial, and failing the
+  whole run over it would be the wrong answer
+- resuming a snapshot directory that holds a different window is refused before
+  any request goes out
+- the per-channel summary now separates pages fetched from pages replayed
+
+Eight new tests: an interrupted capture and its resume request no URL twice and
+produce the same manifest and the same `posts.jsonl` as an uninterrupted run; a
+finished snapshot re-run issues zero requests; a deleted archive file is fetched
+again; a run killed between pages leaves a readable journal whose hashes still
+match the files; and a rename that fails mid-write leaves the previous manifest
+whole rather than a truncated one. A channel throttled mid-walk finishes on the
+next run, and a channel whose pages repeat still stops.
+
+## 2026-09-28 — A window can be captured to disk
+
+`meshbowl corpus capture` crawls a date window into `eval/corpus/<id>/` and writes
+files only — no `posts` row, no `fetch_log`, not even a session (ADR-053). This is
+the first half of the frozen corpus; `load` and `verify` follow.
+
+- `pipeline/corpus.py` — the window, the snapshot paths, the manifest model, and
+  `posts.jsonl` serialization. Capture walks one channel at a time through the
+  existing adapter, so the one global token bucket, the circuit breaker and the
+  daily budget apply unchanged
+- `sources/tme_web.py` — `fetch()` returns the parsed page *and* the response body.
+  `fetch_page()` still returns just the page, so the `SourceAdapter` contract is
+  untouched; the archive needs the bytes because ADR-036 stores what was fetched
+- `cli.py` — `corpus capture [--from DATE] [--to DATE] [--channel USERNAME]...`,
+  defaulting to the 14 complete UTC days before today, at the backfill rate
+- `.gitignore` — `eval/corpus/*/raw/**` (ADR-052), with `fixture_*` snapshots
+  excluded from the ignore for the `load` and `verify` tests to come
+
+The manifest is the journal, not a summary: every page is appended and flushed
+through a temp file plus an atomic rename before the next request goes out, so a
+run killed halfway leaves the previous valid manifest (ADR-054).
+
+Aliases are collapsed *before* fetching, from `configs/channels.yaml` rather than
+from the database, so `zadrot` and `d_code` are never captured beside `remedia`
+and `kod_ru`. The live sweep can resolve identity from the page it fetched; a
+capture doing the same would already have spent the requests.
+
+**One rule the fixtures forced.** `posts.jsonl` keeps one line per
+`(canonical_username, msg_id)`, the later reading winning. The same post arrives
+twice for ordinary reasons — consecutive pages overlap, and the `zadrot` and
+`remedia` fixtures are the same 20 messages fetched seconds apart. The copies are
+not identical, because views move between fetches, so writing both would have made
+the byte comparison depend on the order they arrived in.
+
+The window is filtered in the derivation, never in the archive (ADR-055): `raw/`
+keeps the straddling page whole, `posts.jsonl` keeps only the posts inside the
+window.
+
+30 new tests over a synthetic five-page channel and the 16 fixtures: the walk stops
+at the window edge and not on the page that straddles it, only in-window posts
+reach `posts.jsonl`, the same posts serialize to the same bytes, the manifest's
+sha256 values match the files on disk, an alias is never fetched beside its
+canonical name, a repeated page and a stuck cursor each stop that channel, and a
+spent budget stops the run with a resumable journal.
+
 ## 2026-09-28 — Stored links are the links Telegram published
 
 `t.me/s` writes query separators as `&amp;amp;`. The HTML parser decodes that

@@ -10,13 +10,28 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import re
 import sys
+from datetime import UTC, date, datetime
 
 import structlog
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.config import get_settings
+from meshbowl.db.base import Base
+from meshbowl.db.models import Channel  # noqa: F401  (import registers all tables)
 from meshbowl.db.session import dispose_engine, session_scope
 from meshbowl.pipeline.collector import Collector, SweepReport, seed_channels
+from meshbowl.pipeline.corpus import (
+    CORPUS_ROOT,
+    Capture,
+    CaptureReport,
+    Snapshot,
+    Window,
+    load_snapshot,
+    verify_snapshot,
+)
 from meshbowl.sources.throttle import (
     CircuitBreaker,
     RedisBreakerStore,
@@ -98,6 +113,134 @@ def _print_sweep(report: SweepReport) -> None:
     )
 
 
+# ----------------------------------------------------------------------------- corpus
+
+
+def capture_window(window_from: date | None, window_to: date | None) -> Window:
+    """The window to capture, defaulting to the 14 complete UTC days before today.
+
+    A half-given range is filled from the default length rather than rejected:
+    ``--from`` alone means "14 days starting there", ``--to`` alone means "the 14
+    days ending there".
+    """
+    default = Window.trailing(datetime.now(UTC).date())
+    length = default.end - default.start
+    if window_from is not None and window_to is not None:
+        return Window(window_from, window_to)
+    if window_from is not None:
+        return Window(window_from, window_from + length)
+    if window_to is not None:
+        return Window(window_to - length, window_to)
+    return default
+
+
+async def cmd_corpus_capture(
+    window_from: date | None, window_to: date | None, channels: list[str] | None
+) -> int:
+    """Crawl the window into ``eval/corpus/<id>/``. Writes no database row (ADR-053)."""
+    limits = ScrapeLimits.load()
+    window = capture_window(window_from, window_to)
+    snapshot = Snapshot.for_window(window)
+    adapter = build_adapter(limits, backfill=True)
+    try:
+        capture = Capture(adapter, snapshot, window, rate_per_s=limits.backfill_per_s)
+        report = await capture.run(channels or None)
+    finally:
+        await adapter.aclose()
+    _print_capture(report, snapshot)
+    return 1 if report.incomplete else 0
+
+
+def _print_capture(report: CaptureReport, snapshot: Snapshot) -> None:
+    for result in report.channels:
+        name = result.canonical or result.username
+        source = f"{result.pages} page(s)"
+        replayed = result.pages - result.fetched
+        if replayed:
+            source += f" ({result.fetched} fetched, {replayed} replayed)"
+        print(
+            f"{name}: {source}, {result.posts_seen} posts seen, "
+            f"{result.posts_in_window} in window  [{result.stop}]"
+        )
+    print(
+        f"\n{snapshot.id}: {len(report.channels)} channels, {report.pages} pages, "
+        f"{report.fetched} requests, {report.posts_written} posts, "
+        f"{report.bytes / 1_000_000:.1f} MB raw"
+    )
+    if report.complete and report.fetched == 0:
+        print("snapshot complete; nothing left to capture")
+    elif report.incomplete:
+        names = ", ".join(result.username for result in report.incomplete)
+        print(f"incomplete: {names} — re-run to resume")
+    print(f"written to {snapshot.root}")
+
+
+def open_snapshot(snapshot_id: str) -> Snapshot:
+    snapshot = Snapshot(CORPUS_ROOT / snapshot_id)
+    if not snapshot.manifest_path.exists():
+        raise SystemExit(f"no snapshot at {snapshot.root}")
+    return snapshot
+
+
+SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+async def prepare_schema(session: AsyncSession, name: str) -> None:
+    """Point this session at a scratch schema, creating it and its tables.
+
+    ADR-039 replays the pipeline into a throwaway schema so a run cannot disturb
+    the working database. The name is interpolated into DDL, which no parameter
+    binding can do, so it is constrained to a plain identifier first.
+    """
+    if not SCHEMA_NAME.match(name):
+        raise SystemExit(f"not a schema name: {name!r}")
+    await session.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{name}"'))
+    # ``public`` stays on the path for the ``vector`` type; the scratch schema
+    # comes first, so every unqualified name resolves there.
+    await session.execute(text(f'SET search_path TO "{name}", public'))
+
+    # ``create_all``'s own "does it exist?" check reads the whole search path, so
+    # it would find the tables in ``public`` and create nothing here. The check
+    # has to be against this schema alone.
+    present = await session.execute(
+        text(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = :schema AND table_name = 'posts'"
+        ),
+        {"schema": name},
+    )
+    if present.scalar() is None:
+        connection = await session.connection()
+        await connection.run_sync(lambda sync: Base.metadata.create_all(sync, checkfirst=False))
+
+
+async def cmd_corpus_load(snapshot_id: str, schema: str | None) -> int:
+    """Read ``posts.jsonl`` into the database through ``upsert_posts``. No network."""
+    snapshot = open_snapshot(snapshot_id)
+    async with session_scope() as session:
+        if schema:
+            await prepare_schema(session, schema)
+        report = await load_snapshot(session, snapshot)
+    target = schema or get_settings().postgres_db
+    print(
+        f"{report.snapshot_id} -> {target}: {report.channels} channels, "
+        f"{report.posts} posts (+{report.inserted} new, ~{report.updated} updated)"
+    )
+    return 0
+
+
+async def cmd_corpus_verify(snapshot_id: str) -> int:
+    """Re-derive the snapshot from its stored bytes and compare (ADR-036)."""
+    report = verify_snapshot(open_snapshot(snapshot_id))
+    for problem in report.problems:
+        print(f"  {problem}")
+    if not report.posts_jsonl_matches:
+        print("  posts.jsonl does not match what raw/ re-parses to")
+    status = "ok" if report.ok else "FAILED"
+    print(f"{report.snapshot_id}: {report.pages} pages, {report.posts} posts  [{status}]")
+    return 0 if report.ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshbowl")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -111,6 +254,47 @@ def build_parser() -> argparse.ArgumentParser:
         "--backfill", action="store_true", help="use the slower overnight rate (ADR-029)"
     )
 
+    corpus = commands.add_parser("corpus", help="frozen corpus snapshots (phase 2)")
+    corpus_commands = corpus.add_subparsers(dest="corpus_command", required=True)
+    capture = corpus_commands.add_parser(
+        "capture", help="crawl a window into eval/corpus/<id>/, writing files only"
+    )
+    capture.add_argument(
+        "--from",
+        dest="window_from",
+        type=date.fromisoformat,
+        metavar="DATE",
+        help="first UTC day of the window (default: 14 complete days before today)",
+    )
+    capture.add_argument(
+        "--to",
+        dest="window_to",
+        type=date.fromisoformat,
+        metavar="DATE",
+        help="last UTC day of the window, inclusive",
+    )
+    capture.add_argument(
+        "--channel",
+        action="append",
+        dest="channels",
+        metavar="USERNAME",
+        help="capture only this channel; repeatable. Aliases resolve to the canonical name",
+    )
+
+    load = corpus_commands.add_parser(
+        "load", help="insert a snapshot's posts.jsonl into a database; no network"
+    )
+    load.add_argument("snapshot_id", metavar="ID", help="snapshot directory under eval/corpus/")
+    load.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="load into this scratch schema instead of the configured database (ADR-039)",
+    )
+
+    verify = corpus_commands.add_parser(
+        "verify", help="re-parse raw/ and compare it to the committed posts.jsonl"
+    )
+    verify.add_argument("snapshot_id", metavar="ID", help="snapshot directory under eval/corpus/")
     return parser
 
 
@@ -122,6 +306,14 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.command == "seed-channels":
                 return await cmd_seed_channels()
+            if args.command == "corpus":
+                if args.corpus_command == "capture":
+                    return await cmd_corpus_capture(
+                        args.window_from, args.window_to, args.channels
+                    )
+                if args.corpus_command == "load":
+                    return await cmd_corpus_load(args.snapshot_id, args.schema)
+                return await cmd_corpus_verify(args.snapshot_id)
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:
             await dispose_engine()

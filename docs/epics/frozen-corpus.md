@@ -1,0 +1,229 @@
+# Frozen corpus
+
+Phase 2. The measuring stick every later phase is judged against.
+
+Decisions and their reasoning live in `decision-log.md` (ADR-036, ADR-039, ADR-040,
+ADR-052 to ADR-055). This file is the design.
+
+---
+
+## Why this exists
+
+Phases 3 to 6 each add something whose quality is a judgement call: an LLM prompt, a
+clustering threshold, a ranking formula, a digest style. Each change needs an answer
+to "is this better than what we had?"
+
+That answer is impossible while the input moves. Telegram changes every minute — new
+posts arrive, view counts climb, authors edit, channels delete. Measured against a
+live crawl, every number confounds the change you made with the news that happened.
+
+So one 14-day window is captured once and never touched again. Everything after
+phase 2 runs against those bytes.
+
+This is the same idea as the 16 parser fixtures, at a different scale and for a
+different purpose. The fixtures prove the parser is *correct*. The corpus measures
+whether the digests are *good*.
+
+---
+
+## What a snapshot is
+
+A directory, written once, then frozen:
+
+```
+eval/corpus/2026-10-01_2026-10-14/
+    raw/<channel>/<cursor>.html.gz     exact page bytes, git-ignored
+    posts.jsonl                        one parsed post per line, committed
+    manifest.json                      provenance and resume state, committed
+```
+
+`raw/` is authoritative. `posts.jsonl` is derived from it and can always be rebuilt.
+It is committed anyway, because it is small, it diffs readably, and it saves
+re-parsing 485 pages on every run.
+
+The snapshot id is the window it covers, so the name says what is inside it.
+
+### Not to be confused with
+
+"Snapshot" also names the engagement sampling of ADR-008 and ADR-030 — reading a
+post's views and reactions at +1h, +6h, +24h and +72h into `post_metrics`. That is
+phase 5 and unrelated to this document. Where both appear, this one is the *corpus*
+snapshot.
+
+---
+
+## Commands
+
+Three, all under `meshbowl corpus`.
+
+### `capture`
+
+```
+meshbowl corpus capture [--from DATE] [--to DATE] [--channel USERNAME]...
+```
+
+Crawls the window and writes files. **Touches no database table, not even
+`fetch_log`** — the manifest records the same facts for a run that is file-only by
+design.
+
+Defaults to the 14 complete UTC days before today. Uses the backfill rate already in
+`configs/scraping.yaml` (1 req/5s), the one global token bucket, the circuit breaker
+and the daily budget, exactly as the live sweep does.
+
+### `load`
+
+```
+meshbowl corpus load <id> [--schema NAME]
+```
+
+Reads `posts.jsonl` and inserts its posts. No network. Runs in seconds, as often as
+you like.
+
+It reuses `upsert_posts`, so `content_sha256`, `is_ad` and `erid` are computed by the
+same code that computes them for a live sweep. A second writer would be a second set
+of answers.
+
+`--schema` targets the scratch schema ADR-039 needs for phase 7. The default is the
+configured database.
+
+### `verify`
+
+```
+meshbowl corpus verify <id>
+```
+
+Re-parses every file in `raw/` and compares the result to the committed
+`posts.jsonl`, byte for byte. This is the phase-2 acceptance test made runnable.
+
+It needs `raw/`, which is git-ignored, so it runs where the capture ran — not from a
+fresh clone. That is the cost of ADR-052, accepted knowingly.
+
+---
+
+## How capture walks
+
+Per channel, oldest-first is impossible: `t.me/s` only walks backwards. So:
+
+1. Fetch the newest page.
+2. Save the exact bytes to `raw/<channel>/<cursor>.html.gz`.
+3. Append the page's record to the manifest and fsync it.
+4. Take `next_before` — the lowest observed message id (ADR-031), never an assumed
+   page size — and fetch again.
+5. Stop when the page's newest post is older than the window start, or when the
+   cursor stops moving, or when the adapter reports a throttle signal.
+
+Channels are done one after another. There is no benefit to interleaving them: a
+single global bucket paces every request anyway.
+
+### The window edge
+
+The last page of a channel straddles the boundary. It holds posts inside the window
+and posts before it.
+
+- `raw/` keeps the **whole page**. It is what was fetched, and ADR-036's whole point
+  is that the stored bytes are the bytes.
+- `posts.jsonl` keeps **only posts inside the window**. It is the normalized corpus,
+  and a corpus with ragged edges is not a fixed measuring stick.
+
+So `verify` re-parses whole pages and then applies the same window filter before
+comparing. The filter is part of the derivation, not part of the capture.
+
+---
+
+## Resume
+
+485 requests over 40 minutes will sometimes not finish. The breaker trips, the laptop
+sleeps, the network drops.
+
+The manifest is the journal. Every fetched page is appended to it and flushed before
+the next request goes out. Re-running `capture` on an existing snapshot id reads the
+manifest, skips the `(channel, cursor)` pairs already recorded, and continues from
+the lowest cursor each channel reached.
+
+Written with a temp file and an atomic rename, so a process killed mid-write leaves
+the previous valid manifest rather than a truncated one.
+
+Without this, a trip at minute 35 costs the whole run — and the retry would capture
+*different* pages, because the pages moved while you waited.
+
+---
+
+## File formats
+
+### `posts.jsonl`
+
+One post per line. Sorted by canonical channel, then message id. JSON with sorted
+keys, `separators=(",", ":")`, `ensure_ascii=False`, timestamps as ISO-8601 UTC.
+
+Every one of those is load-bearing: without them "identical twice" is untestable,
+because Python dict order and float formatting would drift.
+
+Fields are `RawPost` in full — **including `views` and `reactions`**, which the
+`posts` table has nowhere to put. They exist in the captured HTML, phase 5 needs
+them, and a snapshot that drops them loses them permanently.
+
+### `manifest.json`
+
+Per page: URL, cursor, fetch time, HTTP status, byte count, sha256 of the stored
+`.gz`, parser version.
+
+Per run: the window, the channel list, start and end time, the adapter name, and the
+rate used.
+
+The per-file sha256 is what lets you check a local `raw/` still matches the
+`posts.jsonl` that was committed beside it — necessary precisely because `raw/` does
+not travel through git.
+
+---
+
+## Errors and edge cases
+
+| Situation | Behaviour |
+|---|---|
+| Circuit breaker opens | Capture stops cleanly, manifest is complete up to that page, resume later |
+| Daily budget exhausted | Same |
+| A channel serves fewer than 14 days of history | Capture that channel's whole history and record the true first date in the manifest |
+| A page repeats (cursor stuck) | Stop that channel, record the signal — this is ADR-029's soft-block shape |
+| A page parses to zero posts | Same: soft block, not an empty channel |
+| An alias username is passed | Fetched under its canonical name; `zadrot` and `d_code` are never captured twice |
+| Re-running a finished capture | No requests. Reports the snapshot is complete |
+
+---
+
+## Testing
+
+| What | How |
+|---|---|
+| Capture walks and stops at the window edge | Mocked transport over the 16 existing fixtures, with a fake clock |
+| Resume skips completed pages | Interrupt after N pages, re-run, assert no repeated request |
+| Window filter | A page straddling the boundary yields only the posts inside it |
+| `posts.jsonl` is deterministic | Serialize the same posts twice, compare bytes |
+| `verify` catches corruption | Flip a byte in a stored `.gz`, assert verify fails |
+| `load` fills the derived columns | Load a tiny snapshot, assert `content_sha256` matches what `upsert_posts` computes |
+
+A tiny snapshot — two channels, a handful of posts, with its `raw/` committed as an
+exception — is checked in as the fixture for `load` and `verify`.
+
+---
+
+## Measured expectations
+
+From the 16 fixtures, so estimates rather than observations:
+
+| | |
+|---|---|
+| Posts per day across 14 channels | 324 |
+| Pages for 14 days | 230 to 485 |
+| Duration at 1 req/5s | 20 to 40 min |
+| Raw HTML, gzipped | 5 to 10.5 MB |
+| `posts.jsonl` | roughly 4,500 lines |
+
+ADR-036 estimated ~4 MB. The gap is why ADR-052 exists.
+
+---
+
+## Out of scope
+
+No LLM, no embeddings, no clustering, no ranking. No engagement snapshots at
++1h/+6h/+24h/+72h — that is phase 5, and the `## Discovered` entry recording the loss
+stays open until then.

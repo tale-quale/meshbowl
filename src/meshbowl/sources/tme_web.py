@@ -42,7 +42,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
@@ -400,6 +400,21 @@ def parse_channel_page(
 BASE_URL = "https://t.me"
 
 
+@dataclass(frozen=True, slots=True)
+class FetchedPage:
+    """A parsed page together with the exact bytes it was parsed from.
+
+    ``fetch_page`` hands back only the parsed page, because that is all the
+    collector needs and all the :class:`SourceAdapter` contract promises. The
+    frozen corpus needs the bytes as well — ADR-036 stores what was fetched, not
+    a re-rendering of it — so the capture walk uses :meth:`TmeWebAdapter.fetch`
+    instead and the archive holds the response body verbatim.
+    """
+
+    page: ChannelPage
+    body: bytes
+
+
 def make_client(
     limits: ScrapeLimits | None = None,
     *,
@@ -471,7 +486,11 @@ class TmeWebAdapter:
         return f"{BASE_URL}{path}?before={before}" if before else f"{BASE_URL}{path}"
 
     async def fetch_page(self, username: str, before: int | None = None) -> ChannelPage:
-        """Fetch one page, paced and guarded.
+        """Fetch one page, paced and guarded. See :meth:`fetch`."""
+        return (await self.fetch(username, before)).page
+
+    async def fetch(self, username: str, before: int | None = None) -> FetchedPage:
+        """Fetch one page, paced and guarded, keeping the response body.
 
         Raises :class:`~meshbowl.sources.throttle.CircuitOpen` or
         :class:`~meshbowl.sources.throttle.BudgetExhausted` before sending
@@ -524,7 +543,8 @@ class TmeWebAdapter:
                 size_bytes=len(response.content),
             )
 
-        return await self._guard(host, requested, page, before)
+        page = await self._guard(host, requested, page, before)
+        return FetchedPage(page=page, body=response.content)
 
     async def _guard(
         self, host: str, requested: str, page: ChannelPage, before: int | None

@@ -726,6 +726,87 @@ a parser change; it would not catch Telegram renaming the class.
 
 *(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`.)*
 
+### ADR-052 — Raw corpus HTML is kept on disk, not in git · accepted
+`eval/corpus/<id>/raw/` is git-ignored. `posts.jsonl` and `manifest.json` are
+committed. `manifest.json` carries a sha256 per raw file, so a local `raw/` can be
+checked against the `posts.jsonl` committed beside it.
+
+**Why:** git history is permanent, and gzipped HTML does not delta-compress between
+versions, so a snapshot costs its full size forever even after it is deleted from the
+working tree. Measured from the 16 fixtures, one 14-day snapshot of 14 channels is
+5-10.5 MB, not the ~4 MB ADR-036 assumed. Phase 9 grows the corpus toward ~40
+channels (ADR-013), where a snapshot is 15-30 MB. Two to four snapshots over the
+project's life is 20-60 MB of permanent history.
+
+**What it costs:** a fresh clone can no longer replay a parser change. That capability
+is kept where it is actually used — on the machine that ran the capture, and on the
+server. `corpus verify` therefore runs only where `raw/` exists.
+
+**Rejected:** committing everything (pays for insurance in every clone, forever);
+database-only freezing (the raw bytes are not in the database at all, only a hash in
+`posts.raw_html_sha256`, so a parser change could never be replayed — the thing that
+made the `&amp;` link fix, the forward count fix and the `data-view` fix provable).
+
+*(Accepted 2026-09-28. Partly supersedes ADR-036.)*
+
+### ADR-053 — Capture writes files; a separate command loads the database · accepted
+`meshbowl corpus capture` writes only to `eval/corpus/<id>/` and touches no database
+table, not even `fetch_log`. `meshbowl corpus load <id>` reads `posts.jsonl` and
+inserts posts, with an optional target schema. Load reuses `upsert_posts`, so
+`content_sha256`, `is_ad` and `erid` come from the same code as a live sweep.
+
+**Why:** ADR-039 already requires loading a snapshot into a scratch schema for the
+eval runner, so the loader is not optional. Writing posts during the crawl would not
+replace it — it would add a second writer to the same table, and two writers must
+then agree forever.
+
+**What it buys in practice:** the database is emptied often during phases 3-6 —
+schema changes, bad migrations, a canonicalizer run that wrote nonsense. Reloading a
+snapshot takes seconds and no network. Re-crawling takes 40 minutes and returns
+*different* data, because posts were edited and deleted in the meantime, which
+silently changes the measuring stick.
+
+It also decouples the fragile part. Capture makes ~485 network requests and can stop
+half way; a failure then leaves a resumable folder and an untouched database.
+
+*(Accepted 2026-09-28, with ADR-039's scratch schema reconfirmed.)*
+
+### ADR-054 — The manifest is the resume journal · accepted
+Every fetched page is appended to `manifest.json` and flushed before the next request
+is sent, written through a temp file and an atomic rename. Re-running `capture` on an
+existing snapshot id skips the `(channel, cursor)` pairs already recorded and
+continues from the lowest cursor each channel reached.
+
+**Why:** 485 requests over ~40 minutes will sometimes not finish — the breaker trips
+(ADR-029, ADR-050), the laptop sleeps, the network drops. Without resume a failure at
+minute 35 costs the whole run, and the retry captures *different* pages because the
+source moved while you waited. A separate journal file was rejected: the manifest
+already records exactly the fields resume needs.
+
+*(Accepted 2026-09-28.)*
+
+### ADR-055 — The window is filtered in the normalized file, not in the stored bytes · accepted
+A channel's last page straddles the window boundary. `raw/` keeps the whole page as
+fetched; `posts.jsonl` keeps only the posts inside the window. `corpus verify`
+re-parses whole pages and applies the same filter before comparing.
+
+`posts.jsonl` holds `RawPost` in full, **including `views` and `reactions`**, which
+the `posts` table has no column for. They are present in the captured HTML and phase
+5 needs them, so dropping them here would lose them permanently.
+
+Serialization is sorted by canonical channel then message id, with sorted JSON keys,
+`separators=(",", ":")`, `ensure_ascii=False` and ISO-8601 UTC timestamps. Each of
+those is required for the phase-2 acceptance test — without them Python dict order
+and float formatting make "identical twice" untestable.
+
+**Why filter the derivation rather than the capture:** ADR-036's point is that stored
+bytes are the bytes that were fetched. Trimming a page before storing it would make
+the archive a rendering of our intent rather than a record of the source. A corpus
+with ragged edges, meanwhile, is not a fixed measuring stick — so the filter belongs
+between the two.
+
+*(Accepted 2026-09-28.)*
+
 ---
 
 ## Scope and legal
