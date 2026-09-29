@@ -10,12 +10,9 @@
   "subs": "2.05M",
   "title": "Эксплойт",
   "views_n": 7,
-  "reactions_blk": 0,
+  "reactions_blk": 7,
   "reaction_items": 55,
-  "fwd": 0,
-  "replies": 1,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "black_triangle_tg",
@@ -28,12 +25,9 @@
   "subs": "63.9K",
   "title": "Чёрный Треугольник",
   "views_n": 20,
-  "reactions_blk": 0,
+  "reactions_blk": 20,
   "reaction_items": 115,
-  "fwd": 0,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "yandex",
@@ -46,12 +40,9 @@
   "subs": "581K",
   "title": "Яндекс",
   "views_n": 9,
-  "reactions_blk": 0,
+  "reactions_blk": 9,
   "reaction_items": 56,
-  "fwd": 4,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 2
  },
  {
   "channel": "whackdoor",
@@ -64,12 +55,9 @@
   "subs": "1.59M",
   "title": "Бэкдор",
   "views_n": 13,
-  "reactions_blk": 0,
+  "reactions_blk": 13,
   "reaction_items": 70,
-  "fwd": 2,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 1
  },
  {
   "channel": "provod",
@@ -82,12 +70,9 @@
   "subs": "1.47M",
   "title": "Провод",
   "views_n": 9,
-  "reactions_blk": 0,
+  "reactions_blk": 9,
   "reaction_items": 44,
-  "fwd": 0,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "remedia",
@@ -100,12 +85,9 @@
   "subs": "699K",
   "title": "Рестарт",
   "views_n": 15,
-  "reactions_blk": 0,
+  "reactions_blk": 15,
   "reaction_items": 92,
-  "fwd": 0,
-  "replies": 1,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "zadrot",
@@ -118,12 +100,9 @@
   "subs": "699K",
   "title": "Рестарт",
   "views_n": 15,
-  "reactions_blk": 0,
+  "reactions_blk": 15,
   "reaction_items": 92,
-  "fwd": 0,
-  "replies": 1,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "neuraldvig",
@@ -136,12 +115,9 @@
   "subs": "295K",
   "title": "Нейродвиж",
   "views_n": 15,
-  "reactions_blk": 0,
+  "reactions_blk": 15,
   "reaction_items": 92,
-  "fwd": 2,
-  "replies": 1,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 1
  },
  {
   "channel": "bugfeature",
@@ -154,12 +130,9 @@
   "subs": "572K",
   "title": "Не баг, а фича",
   "views_n": 17,
-  "reactions_blk": 0,
+  "reactions_blk": 17,
   "reaction_items": 99,
-  "fwd": 0,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "concertzaal",
@@ -172,12 +145,9 @@
   "subs": "835K",
   "title": "concertzaal",
   "views_n": 12,
-  "reactions_blk": 0,
+  "reactions_blk": 12,
   "reaction_items": 36,
-  "fwd": 0,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "neuroset_vidit",
@@ -190,12 +160,9 @@
   "subs": "128K",
   "title": "Нейросеть видит",
   "views_n": 16,
-  "reactions_blk": 0,
+  "reactions_blk": 15,
   "reaction_items": 50,
-  "fwd": 0,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "technomotel",
@@ -208,12 +175,9 @@
   "subs": "2.83M",
   "title": "Техномотель",
   "views_n": 5,
-  "reactions_blk": 0,
+  "reactions_blk": 5,
   "reaction_items": 28,
-  "fwd": 0,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "iPumpBrain",
@@ -226,12 +190,9 @@
   "subs": "183K",
   "title": "Прокачай Мозг: Айти, Тренды, Технологии",
   "views_n": 11,
-  "reactions_blk": 0,
+  "reactions_blk": 10,
   "reaction_items": 35,
-  "fwd": 0,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "kod_ru",
@@ -244,12 +205,9 @@
   "subs": "406K",
   "title": "Код.ру",
   "views_n": 20,
-  "reactions_blk": 0,
+  "reactions_blk": 20,
   "reaction_items": 68,
-  "fwd": 0,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "d_code",
@@ -262,12 +220,9 @@
   "subs": "406K",
   "title": "Код.ру",
   "views_n": 20,
-  "reactions_blk": 0,
+  "reactions_blk": 20,
   "reaction_items": 68,
-  "fwd": 0,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 0
  },
  {
   "channel": "cyberpolice_rus",
@@ -280,11 +235,8 @@
   "subs": "83.6K",
   "title": "Вестник Киберполиции России",
   "views_n": 10,
-  "reactions_blk": 0,
+  "reactions_blk": 10,
   "reaction_items": 49,
-  "fwd": 8,
-  "replies": 0,
-  "before_link": true,
-  "is_preview_disabled": false
+  "fwd": 4
  }
 ]

@@ -1,0 +1,48 @@
+# Polite scraping (ADR-029). One global token bucket, not per-channel parallelism:
+# a full sweep of 14 channels takes ~45s at the sweep rate, which is well inside
+# the 30-minute cadence of ADR-030.
+#
+# The relationship with the source is cooperative on purpose. No UA rotation, no
+# proxy pool: those are evasion posture, and the wrong thing to build here.
+
+version: 1
+
+# Requests per second, globally, across every channel and every worker in the
+# process. `backfill` is the overnight one-shot rate from ADR-029 (1 req/5s).
+rate:
+  sweep_per_s: 0.3
+  backfill_per_s: 0.2
+  burst: 1
+
+# A bug that loops must not be able to hammer the source, so the budget is a hard
+# stop rather than a warning. 14 channels swept every 30 min is ~672 requests/day;
+# the metrics worker and pagination take the realistic total to a few thousand.
+budget:
+  daily_requests: 5000
+
+# Exponential backoff with jitter, per host, held in Redis so a restart does not
+# forget an open breaker.
+# `fail_threshold` is how many consecutive fetches may produce no response at all
+# -- timeout, reset, DNS failure -- before the breaker trips (ADR-050). Three, so
+# a single transient timeout costs nothing and a genuinely silent host costs two
+# extra requests.
+breaker:
+  base_seconds: 60
+  max_seconds: 1800
+  jitter: 0.25
+  fail_threshold: 3
+
+# Throttle detection thresholds (ADR-029). `slow_factor` is applied to the rolling
+# median response time; `median_min_samples` stops a cold start from tripping on
+# the first slow fetch.
+detection:
+  slow_factor: 3.0
+  median_window: 50
+  median_min_samples: 10
+
+http:
+  timeout_seconds: 20
+  user_agent: >-
+    Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)
+    Chrome/140.0.0.0 Safari/537.36
+  accept_language: ru,ru-RU;q=0.9,en;q=0.8

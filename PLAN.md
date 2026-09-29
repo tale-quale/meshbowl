@@ -4,7 +4,7 @@ A Telegram bot that answers "top AI news this week" with a finished digest: a sh
 review of what happened, with links to the original posts. One curated corpus,
 cross-channel ranking, one digest for everyone — an editorial desk without an editor.
 
-Decisions and their reasons live in `docs/decisions.md`. This file is the roadmap only.
+Decisions and their reasons live in `docs/epics/decision-log.md`. This file is the roadmap only.
 
 ---
 
@@ -13,7 +13,7 @@ Decisions and their reasons live in `docs/decisions.md`. This file is the roadma
 Repo skeleton, docker-compose (postgres+pgvector, redis, app), full schema as a
 migration, the `SourceAdapter` contract, decision log.
 
-## Phase 1 — Source · next
+## Phase 1 — Source · done
 
 Make one channel's posts land in the database, correctly.
 
@@ -25,10 +25,14 @@ Make one channel's posts land in the database, correctly.
 **Done when:** all 14 channels parse from fixtures with zero exceptions, the two
 alias pairs resolve to one channel each, and a live sweep stores posts.
 
-## Phase 2 — Frozen corpus
+## Phase 2 — Frozen corpus · next
 
-Capture 14 days across all 14 channels, overnight at 1 req/5s. Raw HTML plus
-normalized JSONL plus manifest, committed.
+Capture 14 days across all 14 channels at 1 req/5s — measured at ~485 pages and
+~40 minutes. Design in `docs/epics/frozen-corpus.md`.
+
+Three commands: `corpus capture` writes files only, `corpus load` puts a snapshot
+into a database, `corpus verify` re-parses the stored bytes. Raw HTML stays out of
+git; `posts.jsonl` and `manifest.json` are committed (ADR-052, ADR-053).
 
 Everything after this point is measured against this snapshot rather than against
 taste, so it comes before the first LLM stage — not after.

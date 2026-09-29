@@ -19,4 +19,4 @@ and to reverse it:
     Stop-Service postgresql-x64-17       # admin shell
     docker compose start postgres
 
-Full reasoning: ADR-044 in docs/decisions.md
+Full reasoning: ADR-044 in docs/epics/decision-log.md

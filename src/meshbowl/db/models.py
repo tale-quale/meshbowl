@@ -13,6 +13,7 @@ Conventions
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
@@ -160,7 +161,7 @@ class Post(Base):
     text: Mapped[str | None] = mapped_column(Text)
     text_len: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     has_media: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    media_kinds: Mapped[dict | None] = mapped_column(JSONB)
+    media_kinds: Mapped[dict[str, int] | None] = mapped_column(JSONB)
 
     # Forwards carry the origin channel *and* message id, which makes both the
     # attribution rule (ADR-011) and hard dedup (ADR-015) exact rather than inferred.
@@ -172,9 +173,13 @@ class Post(Base):
     is_ad: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     erid: Mapped[str | None] = mapped_column(String(64))
 
-    links: Mapped[list | None] = mapped_column(JSONB)
+    links: Mapped[list[str] | None] = mapped_column(JSONB)
     source_adapter: Mapped[str] = mapped_column(String(32), nullable=False, default="tme_web")
     raw_html_sha256: Mapped[str | None] = mapped_column(String(64))
+    # sha256 over the parsed fields the canonicalizer reads. Unlike
+    # ``raw_html_sha256`` it ignores views and reactions, so it moves only when the
+    # content moves — which is what re-queues an edited post (ADR-048).
+    content_sha256: Mapped[str | None] = mapped_column(String(64))
     parser_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     canonicalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -205,7 +210,9 @@ class PostMetric(Base):
 
     views: Mapped[int | None] = mapped_column(Integer)
     views_is_rounded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    reactions: Mapped[dict | None] = mapped_column(JSONB)
+    # Shape is phase 5's call: whether the ADR-010 rounding flag belongs inside
+    # the payload is decided when the snapshot worker writes this table.
+    reactions: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     reactions_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     reactions_weighted: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
 
@@ -394,7 +401,7 @@ class Entity(Base, TimestampMixin):
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     name_normalized: Mapped[str] = mapped_column(Text, nullable=False)
-    aliases: Mapped[list | None] = mapped_column(JSONB)
+    aliases: Mapped[list[str] | None] = mapped_column(JSONB)
 
     __table_args__ = (
         UniqueConstraint("kind", "name_normalized", name="uq_entities_kind_name"),
@@ -491,7 +498,7 @@ class Topic(Base, TimestampMixin):
     lang: Mapped[str] = mapped_column(String(8), nullable=False, default="ru")
     # e.g. {"domain": ["ai"], "industry": ["medicine"]} -- the filter path of query
     # resolution. The vector path always runs alongside it (ADR-024).
-    facet_filter: Mapped[dict | None] = mapped_column(JSONB)
+    facet_filter: Mapped[dict[str, list[str]] | None] = mapped_column(JSONB)
     min_confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
     is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
@@ -521,14 +528,16 @@ class Digest(Base):
     period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
-    skeleton: Mapped[dict | None] = mapped_column(JSONB)
+    # Shape is phase 6's call: the editor that produces it does not exist yet.
+    skeleton: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     rendered_text: Mapped[str | None] = mapped_column(Text)
     rendered_chars: Mapped[int | None] = mapped_column(Integer)
 
     model_editor: Mapped[str | None] = mapped_column(String(96))
     model_renderer: Mapped[str | None] = mapped_column(String(96))
     config_sha256: Mapped[str | None] = mapped_column(String(64))
-    validator_report: Mapped[dict | None] = mapped_column(JSONB)
+    # Shape is phase 6's call: the validator that produces it does not exist yet.
+    validator_report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -12,7 +12,7 @@ language-aware, but v1 is one language and one vertical.
 
 - `PLAN.md` — the roadmap
 - `TODO.md` — what is ready to execute now
-- `docs/decisions.md` — every decision and why, so we do not re-litigate them
+- `docs/epics/decision-log.md` — every decision and why, so we do not re-litigate them
 
 ## Development
 
@@ -22,7 +22,19 @@ cp .env.example .env        # then fill in; .env is gitignored and stays that wa
 docker compose up -d postgres redis
 uv run alembic upgrade head # create the schema
 uv run pytest
+uv run mypy src/meshbowl    # strict; both green before a task is done
 ```
+
+Then crawl:
+
+```bash
+uv run python -m meshbowl.cli seed-channels   # 14 channels + 2 aliases from configs
+uv run python -m meshbowl.cli sweep           # newest page of every channel, ~45s
+```
+
+`sweep` takes `--channel <username>` to limit it, `--pages N` to walk further back,
+and `--backfill` for the slower overnight rate. Database tests create and use a
+separate `meshbowl_test` database, so they never touch the crawled corpus.
 
 Requires Docker (Desktop with the WSL2 backend on Windows). The compose file is the
 same one the Debian server runs, so dev and prod stay on one path.
@@ -41,7 +53,8 @@ src/meshbowl/
   sources/         SourceAdapter contract; t.me/s scraper
   pipeline/        collector, canonicalizer, embedder, clusterer, ranker, editor
   llm/             provider interface, OpenRouter, the replay cache
-configs/           facet vocabulary, ranking weights, model pinning, channels
+configs/           facet vocabulary, ranking weights, model pinning, channels,
+                   scraping rates and budget
 eval/              frozen corpus, gold labels, runs
 tests/fixtures/    saved t.me/s pages -- the parser's regression suite
 ```

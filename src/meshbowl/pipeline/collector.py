@@ -1,0 +1,526 @@
+"""Collector: sweep a channel, upsert its posts, log every fetch.
+
+Three jobs, and the order they happen in is the interesting part.
+
+**Identity before storage.** A page is fetched by the *requested* username but
+belongs to the *canonical* one, and only the page can say which (ADR-022). So the
+channel row is resolved from the parsed page, never from the seed config or the
+request: ``/s/zadrot`` and ``/s/remedia`` both land on one ``channels`` row, and
+the requested name is filed in ``channel_aliases``.
+
+**Upsert, not insert.** A 30-minute sweep re-reads posts it has already stored
+(ADR-030), and a post can be edited between sweeps. The unique key is
+``(channel_id, msg_id)``; ``first_seen_at`` is written once and never touched
+again, because it is evidence about when *we* saw the post and a later sweep is
+not new evidence.
+
+**Every fetch is logged, including the ones that failed.** Throttle detection
+reads ``fetch_log`` (ADR-029), so a fetch that leaves no row is a fetch that can
+neither be diagnosed nor counted — which is why a transport error still produces a
+row before the exception propagates.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import cast
+
+import structlog
+import yaml
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from meshbowl.db.models import Channel, ChannelAlias, FetchLog, Post
+from meshbowl.sources.base import ChannelPage, FetchOutcome, RawPost
+from meshbowl.sources.throttle import BudgetExhausted, CircuitOpen
+from meshbowl.sources.tme_web import (
+    ADAPTER_NAME,
+    PARSER_VERSION,
+    FetchFailed,
+    TmeWebAdapter,
+    normalize_username,
+)
+
+CHANNELS_CONFIG = Path(__file__).resolve().parents[3] / "configs" / "channels.yaml"
+
+log = structlog.get_logger(__name__)
+
+
+# ------------------------------------------------------------------------------- seed
+
+
+@dataclass(frozen=True, slots=True)
+class SeedChannel:
+    """One entry from ``configs/channels.yaml``."""
+
+    username: str
+    title: str | None = None
+    lang: str = "ru"
+    aliases: tuple[str, ...] = ()
+
+
+def load_seed_channels(path: Path | None = None) -> tuple[SeedChannel, ...]:
+    raw = yaml.safe_load((path or CHANNELS_CONFIG).read_text(encoding="utf-8"))
+    lang = str(raw.get("lang", "ru"))
+    return tuple(
+        SeedChannel(
+            username=normalize_username(entry["username"]),
+            title=entry.get("title"),
+            lang=lang,
+            aliases=tuple(normalize_username(alias) for alias in entry.get("aliases", ())),
+        )
+        for entry in raw.get("channels", ())
+    )
+
+
+@dataclass(slots=True)
+class SeedReport:
+    channels_created: int = 0
+    channels_existing: int = 0
+    aliases_created: int = 0
+
+    @property
+    def channels(self) -> int:
+        return self.channels_created + self.channels_existing
+
+
+async def seed_channels(
+    session: AsyncSession, seeds: Sequence[SeedChannel] | None = None
+) -> SeedReport:
+    """Create the corpus rows the first sweep needs, idempotently.
+
+    The seed file is a starting list, not a source of truth: it supplies the
+    usernames to fetch and nothing the crawl can determine for itself. Titles and
+    subscriber counts are overwritten by the first page that carries them.
+    """
+    seeds = list(load_seed_channels() if seeds is None else seeds)
+    report = SeedReport()
+    for seed in seeds:
+        channel = await _channel_by_any_name(session, seed.username)
+        if channel is None:
+            channel = Channel(
+                username=seed.username,
+                title=seed.title,
+                lang=seed.lang,
+                first_seen_at=datetime.now(UTC),
+            )
+            session.add(channel)
+            await session.flush()
+            report.channels_created += 1
+        else:
+            report.channels_existing += 1
+        for alias in seed.aliases:
+            if await _add_alias(session, channel, alias):
+                report.aliases_created += 1
+    await session.flush()
+    return report
+
+
+# --------------------------------------------------------------------------- identity
+
+
+async def _channel_by_any_name(session: AsyncSession, username: str) -> Channel | None:
+    """Look a channel up by its canonical username or by any known alias."""
+    name = normalize_username(username)
+    channel = (
+        await session.execute(select(Channel).where(Channel.username == name))
+    ).scalar_one_or_none()
+    if channel is not None:
+        return channel
+    alias = (
+        await session.execute(select(ChannelAlias).where(ChannelAlias.username == name))
+    ).scalar_one_or_none()
+    if alias is None:
+        return None
+    return (
+        await session.execute(select(Channel).where(Channel.id == alias.channel_id))
+    ).scalar_one_or_none()
+
+
+async def _add_alias(session: AsyncSession, channel: Channel, username: str) -> bool:
+    """Record an alternate username. Returns whether a row was created."""
+    name = normalize_username(username)
+    if name == channel.username:
+        return False
+    existing = (
+        await session.execute(select(ChannelAlias).where(ChannelAlias.username == name))
+    ).scalar_one_or_none()
+    if existing is not None:
+        return False
+    session.add(ChannelAlias(channel_id=channel.id, username=name, created_at=datetime.now(UTC)))
+    await session.flush()
+    return True
+
+
+async def resolve_channel(session: AsyncSession, page: ChannelPage) -> Channel:
+    """Find or create the channel this page actually belongs to (ADR-022).
+
+    A page fetched under an alias must not create a second channel row: that would
+    duplicate every post and double the channel's weight in cross-channel
+    coverage. If the alias was seeded as a channel of its own — as ``zadrot`` and
+    ``d_code`` are in the seed file — the row is renamed to the canonical username
+    and the seeded name becomes an alias.
+    """
+    canonical = page.canonical_username
+    channel = await _channel_by_any_name(session, canonical)
+    if channel is None and page.is_alias:
+        channel = await _channel_by_any_name(session, page.requested_username)
+        if channel is not None:
+            log.info(
+                "channel_renamed_to_canonical",
+                seeded_as=channel.username,
+                canonical=canonical,
+            )
+            channel.username = canonical
+    if channel is None:
+        channel = Channel(
+            username=canonical,
+            title=page.title,
+            first_seen_at=datetime.now(UTC),
+        )
+        session.add(channel)
+        await session.flush()
+
+    if page.title:
+        channel.title = page.title
+    if page.subscribers is not None:
+        channel.subscribers = page.subscribers
+        channel.subscribers_is_rounded = page.subscribers_is_rounded
+    if page.is_alias:
+        await _add_alias(session, channel, page.requested_username)
+    await session.flush()
+    return channel
+
+
+# ------------------------------------------------------------------------------ posts
+
+
+@dataclass(slots=True)
+class UpsertReport:
+    seen: int = 0
+    inserted: int = 0
+    updated: int = 0
+
+
+# Russian law requires an ``erid`` token on a paid post, so ad detection is a
+# regex rather than a judgement (ADR-014). The token appears as ``erid:`` in body
+# text and as ``erid=`` in a link query string; 4 of the 8 in the seed fixtures
+# appear only in a link, so both are scanned (ADR-049).
+_ERID_RE = re.compile(r"erid\s*[:=]\s*([A-Za-z0-9_-]{6,64})", re.IGNORECASE)
+
+
+def find_erid(post: RawPost) -> str | None:
+    """The first ``erid`` token in the body text, else in a link. ``None`` if none.
+
+    Text wins over links because a post carrying both states its own token in the
+    body and merely passes a different one through to the advertiser's landing page.
+    """
+    for haystack in (post.text or "", *post.links):
+        match = _ERID_RE.search(haystack)
+        if match is not None:
+            return match.group(1)
+    return None
+
+
+def content_sha256(post: RawPost) -> str:
+    """Hash the parsed fields the canonicalizer reads (ADR-048).
+
+    Views and reactions are excluded on purpose: they move constantly and belong
+    to ``post_metrics``. Serialization is sorted and separator-fixed, so the same
+    content always produces the same digest.
+    """
+    payload = json.dumps(
+        {
+            "text": post.text,
+            "links": post.links,
+            "media_kinds": post.media_kinds,
+            "is_forward": post.is_forward,
+            "fwd_from_username": post.fwd_from_username,
+            "fwd_from_msg_id": post.fwd_from_msg_id,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _post_values(channel_id: int, post: RawPost, first_seen_at: datetime) -> dict[str, object]:
+    erid = find_erid(post)
+    return {
+        "channel_id": channel_id,
+        "msg_id": post.msg_id,
+        "url": post.url,
+        "published_at": post.published_at,
+        "edited_at": post.edited_at,
+        "first_seen_at": first_seen_at,
+        "text": post.text,
+        "text_len": post.text_len,
+        "has_media": post.has_media,
+        # Empty containers, never ``None``: SQLAlchemy writes a Python ``None``
+        # into a JSONB column as the JSON scalar ``null``, which is not SQL NULL —
+        # ``links IS NULL`` would then match nothing and ``jsonb_array_length``
+        # would fail on those rows. The parser always knows what it found, so an
+        # empty array is also the truer statement.
+        "media_kinds": post.media_kinds,
+        "is_forward": post.is_forward,
+        "fwd_from_username": post.fwd_from_username,
+        "fwd_from_msg_id": post.fwd_from_msg_id,
+        "links": post.links,
+        # Recomputed on every sweep, so a post still on the page picks up a pattern
+        # change without a backfill (ADR-049).
+        "is_ad": erid is not None,
+        "erid": erid,
+        "source_adapter": ADAPTER_NAME,
+        "raw_html_sha256": post.raw_sha256,
+        "content_sha256": content_sha256(post),
+        "parser_version": PARSER_VERSION,
+    }
+
+
+async def upsert_posts(
+    session: AsyncSession,
+    channel: Channel,
+    posts: Iterable[RawPost],
+    *,
+    now: datetime | None = None,
+) -> UpsertReport:
+    """Store a page of posts, updating the ones already there.
+
+    ``first_seen_at`` is deliberately excluded from the update: it records when the
+    crawler first saw the post, and re-reading it on the next sweep does not change
+    that. Nothing else in the row is protected, because a post can genuinely be
+    edited between sweeps.
+    """
+    rows = [_post_values(channel.id, post, now or datetime.now(UTC)) for post in posts]
+    report = UpsertReport(seen=len(rows))
+    if not rows:
+        return report
+
+    # The stored content hash rides along with the known-ids query rather than
+    # costing a second round trip (ADR-048).
+    known = {
+        msg_id: stored
+        for msg_id, stored in (
+            await session.execute(
+                select(Post.msg_id, Post.content_sha256).where(
+                    Post.channel_id == channel.id,
+                    Post.msg_id.in_([row["msg_id"] for row in rows]),
+                )
+            )
+        ).all()
+    }
+
+    def changed(row: dict[str, object]) -> bool:
+        """Did this post's content move since we stored it?
+
+        A NULL stored hash is a row written before ADR-048. It is filled in below,
+        but it says nothing about whether the content changed, so it must not
+        re-queue the post and re-canonicalize the whole corpus.
+        """
+        stored = known.get(cast(int, row["msg_id"]))
+        return stored is not None and stored != row["content_sha256"]
+
+    groups = [
+        ([row for row in rows if not changed(row)], False),
+        ([row for row in rows if changed(row)], True),
+    ]
+    protected = {"channel_id", "msg_id", "first_seen_at"}
+    for group, requeue in groups:
+        if not group:
+            continue
+        statement = insert(Post).values(group)
+        updates: dict[str, object] = {
+            column: statement.excluded[column] for column in group[0] if column not in protected
+        }
+        if requeue:
+            # Fresh text with a stale ``canonicalized_at`` would leave news items
+            # derived from the old text sitting in the database looking current.
+            updates["canonicalized_at"] = None
+        await session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[Post.channel_id, Post.msg_id], set_=updates
+            )
+        )
+
+    report.updated = len(known)
+    report.inserted = len(rows) - len(known)
+    return report
+
+
+async def log_fetch(
+    session: AsyncSession,
+    outcome: FetchOutcome,
+    *,
+    channel_id: int | None = None,
+    now: datetime | None = None,
+) -> None:
+    session.add(
+        FetchLog(
+            channel_id=channel_id,
+            url=outcome.url,
+            status_code=outcome.status_code,
+            bytes=outcome.bytes,
+            duration_ms=outcome.duration_ms,
+            posts_parsed=outcome.posts_parsed,
+            parser_version=PARSER_VERSION,
+            throttle_signal=outcome.throttle_signal,
+            error=outcome.error,
+            created_at=now or datetime.now(UTC),
+        )
+    )
+    await session.flush()
+
+
+async def highest_stored_msg_id(session: AsyncSession, channel_id: int) -> int | None:
+    return (
+        await session.execute(select(func.max(Post.msg_id)).where(Post.channel_id == channel_id))
+    ).scalar_one()
+
+
+# --------------------------------------------------------------------------- collector
+
+
+@dataclass(slots=True)
+class ChannelResult:
+    """What one channel's collection did, whether or not it got that far."""
+
+    requested: str
+    canonical: str | None = None
+    pages: int = 0
+    posts_seen: int = 0
+    inserted: int = 0
+    updated: int = 0
+    throttle_signals: list[str] = field(default_factory=list)
+    skipped: str | None = None
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.skipped is None and self.error is None
+
+
+@dataclass(slots=True)
+class SweepReport:
+    started_at: datetime
+    finished_at: datetime | None = None
+    channels: list[ChannelResult] = field(default_factory=list)
+
+    @property
+    def inserted(self) -> int:
+        return sum(result.inserted for result in self.channels)
+
+    @property
+    def updated(self) -> int:
+        return sum(result.updated for result in self.channels)
+
+    @property
+    def pages(self) -> int:
+        return sum(result.pages for result in self.channels)
+
+    @property
+    def failed(self) -> list[ChannelResult]:
+        return [result for result in self.channels if not result.ok]
+
+
+class Collector:
+    """Drives the adapter over a list of usernames and stores what comes back."""
+
+    def __init__(
+        self,
+        adapter: TmeWebAdapter,
+        session: AsyncSession,
+        *,
+        max_pages: int = 1,
+    ) -> None:
+        self._adapter = adapter
+        self._session = session
+        self.max_pages = max_pages
+
+    async def collect_channel(
+        self, username: str, *, max_pages: int | None = None
+    ) -> ChannelResult:
+        """Fetch a channel from its newest page backwards, storing as it goes.
+
+        Paging back stops as soon as the page reaches message ids we already have:
+        at a 30-minute cadence one page covers every channel in the corpus
+        (ADR-030), so extra pages are for a first contact or a backfill.
+        """
+        budget = self.max_pages if max_pages is None else max_pages
+        result = ChannelResult(requested=normalize_username(username))
+        before: int | None = None
+        channel: Channel | None = None
+        highest_known: int | None = None
+
+        while result.pages < budget:
+            try:
+                page = await self._adapter.fetch_page(result.requested, before)
+            except CircuitOpen as exc:
+                result.skipped = f"circuit_open:{exc.retry_after_s:.0f}s"
+                return result
+            except BudgetExhausted as exc:
+                result.skipped = f"budget_exhausted:{exc.spent}"
+                return result
+            except FetchFailed as exc:
+                await log_fetch(
+                    self._session,
+                    exc.outcome,
+                    channel_id=channel.id if channel is not None else None,
+                )
+                result.error = exc.outcome.error
+                return result
+
+            result.pages += 1
+            if channel is None:
+                channel = await resolve_channel(self._session, page)
+                result.canonical = channel.username
+                highest_known = await highest_stored_msg_id(self._session, channel.id)
+
+            stored = await upsert_posts(self._session, channel, page.posts)
+            result.posts_seen += stored.seen
+            result.inserted += stored.inserted
+            result.updated += stored.updated
+            await log_fetch(self._session, page.outcome, channel_id=channel.id)
+            if page.outcome.throttle_signal:
+                result.throttle_signals.append(page.outcome.throttle_signal)
+                return result
+
+            before = page.next_before
+            if before is None or (highest_known is not None and before <= highest_known):
+                return result
+        return result
+
+    async def sweep(
+        self, usernames: Sequence[str] | None = None, *, max_pages: int | None = None
+    ) -> SweepReport:
+        """Collect every active channel, one at a time, at the configured rate."""
+        report = SweepReport(started_at=datetime.now(UTC))
+        names = list(usernames) if usernames is not None else await self._active_usernames()
+        for name in names:
+            result = await self.collect_channel(name, max_pages=max_pages)
+            report.channels.append(result)
+            log.info(
+                "channel_collected",
+                requested=result.requested,
+                canonical=result.canonical,
+                pages=result.pages,
+                inserted=result.inserted,
+                updated=result.updated,
+                skipped=result.skipped,
+                error=result.error,
+            )
+        report.finished_at = datetime.now(UTC)
+        return report
+
+    async def _active_usernames(self) -> list[str]:
+        rows = await self._session.execute(
+            select(Channel.username).where(Channel.is_active).order_by(Channel.username)
+        )
+        return list(rows.scalars().all())

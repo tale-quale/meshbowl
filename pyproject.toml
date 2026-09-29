@@ -66,6 +66,9 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Test modules import helpers as `tests.conftest`, so the project root must be
+# importable; without this `uv run pytest` fails at collection.
+pythonpath = ["."]
 asyncio_mode = "auto"
 filterwarnings = ["error::DeprecationWarning"]
 

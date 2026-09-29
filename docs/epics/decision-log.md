@@ -144,6 +144,8 @@ are flagged and penalized in ranking, never dropped from storage.
 
 **Why:** a paid post can have excellent engagement and is not news.
 
+How the pipeline implements this: ADR-049.
+
 ---
 
 ## Deduplication and clustering
@@ -355,6 +357,8 @@ hammering the source. Corpus backfill runs once, overnight, at 1 req/5s.
 **Why no UA rotation:** that is evasion posture, and it is the wrong relationship to
 have with the source.
 
+A fifth signal, for a fetch that gets no response at all, is added by ADR-050.
+
 *(Raised as Q7; accepted 2026-09-24.)*
 
 ### ADR-030 — Crawl and snapshot cadence · accepted
@@ -441,6 +445,177 @@ over changing the variable: that keeps the compose file identical to the server'
 
 *(Accepted 2026-09-28, while standing up the first local environment.)*
 
+### ADR-045 — `mypy --strict` is a gate on `src/meshbowl`, and JSONB types follow their producer · accepted
+`mypy src/meshbowl` must exit 0 before a task is complete. `strict` has been configured
+in `pyproject.toml` since phase 0, but `db/models.py` never passed it — 7 `type-arg`
+errors on bare `dict` / `list` in JSONB columns — so the check reported noise and gated
+nothing. `tests/` stays outside the gate: adding it costs 11 further errors, nine of them
+missing annotations on test functions, and buys least where code is written fastest.
+`strict` is never loosened per-module to make a file pass.
+
+A JSONB column is annotated with the type its producer already declares:
+`posts.media_kinds` → `dict[str, int]` and `posts.links` → `list[str]` from `RawPost`
+(`sources/base.py`), `topics.facet_filter` → `dict[str, list[str]]`, `entities.aliases`
+-> `list[str]`. Where no producer exists the column is `dict[str, Any]` with a comment
+naming the phase that will tighten it: `post_metrics.reactions` (phase 5 — whether the
+rounding flag of ADR-010 belongs inside the payload is that phase's call),
+`digests.skeleton` and `digests.validator_report` (phase 6).
+
+**Why:** a gate nobody can pass is not a gate, and the alternative — a per-module
+`strict = false` — turns one visible failure into a permanent silent exemption. Guessing
+shapes for unbuilt phases would be worse than `Any`: it reads as a contract, binds the
+phase that has to honour it, and was never designed.
+
+*(Accepted 2026-09-28, from the phase 0 entry in `## Discovered`.)*
+
+### ADR-046 — The decision log lives in `docs/epics/` · accepted
+`docs/decisions.md` is now `docs/epics/decision-log.md`. `PLAN.md`, `README.md` and
+`readme.txt` point at the new path. The `CHANGELOG.md` line recording what the phase 0
+commit shipped is left as written, because it describes that commit correctly.
+
+**Why:** the phase 0 design session created `docs/epics/` and then wrote the log beside
+it rather than in it, leaving an empty directory and no record of the choice. Both
+workflow skills address `docs/epics/` — `autonomous-development` reads it for context and
+for the verification tooling a project documents — so a log outside it is a log those
+sessions have no reason to open.
+
+*(Accepted 2026-09-28.)*
+
+### ADR-048 — A content hash decides when a stored post changed · accepted
+`posts.content_sha256` holds a sha256 over the parsed fields the canonicalizer reads:
+`text`, `links`, `media_kinds`, `is_forward`, `fwd_from_username`, `fwd_from_msg_id`.
+The collector computes it from `RawPost`, so every adapter gets it without being able
+to get it wrong. Views and reactions are excluded by design — they change constantly
+and belong to `post_metrics` (ADR-008).
+
+On upsert the stored hash is read in the query that already counts known `msg_id`s. If
+it differs from the incoming hash, the upsert sets `canonicalized_at` back to NULL and
+the post re-enters the queue that `ix_posts_pending_canonicalization` serves. If the
+stored hash is NULL — a row written before this decision — the hash is filled in and
+`canonicalized_at` is left alone, so a backfill does not re-canonicalize the corpus.
+
+The `edited` label that `t.me/s` prints is not captured. It carries no timestamp, so
+`RawPost.edited_at` and `posts.edited_at` stay unfillable from this adapter and remain
+for a Telethon adapter to fill. Nothing is lost by waiting: ADR-036 freezes the raw
+HTML, so the label can be read out of stored bytes in any later phase.
+
+`raw_html_sha256` keeps its ADR-036 provenance role and is not repurposed. It now
+strips the `data-view` attribute before hashing, because that attribute carries a
+per-request timestamp and token rather than anything about the post. **This does not
+make the value stable**, and is not meant to: view counts also live inside the widget
+fragment, so the hash still moves whenever views move.
+
+**Why:** the collector overwrites every column of a re-crawled post except
+`channel_id`, `msg_id` and `first_seen_at`. `canonicalized_at` is not in the write set
+at all, so it survives untouched. An edited post therefore keeps fresh text and a stale
+`canonicalized_at`, the canonicalizer never revisits it, and the news items derived
+from the old text stay in the database looking current. Phase 3 builds that
+canonicalizer, so the trap is laid before the phase that springs it.
+
+**Measured on the two alias pairs**, which are the only case where the same posts were
+fetched twice — 35 shared posts across `remedia`/`zadrot` and `kod_ru`/`d_code`:
+today's `raw_html_sha256` matched for 0 of 35; with the `data-view` token stripped it
+matched for 34 of 35, the exception being a post whose view count moved between the two
+fetches seconds apart; a hash over the parsed content fields matched for 35 of 35.
+
+*(Accepted 2026-09-28, from the two phase 1 entries in `## Discovered`, designed
+together because they are one question.)*
+
+### ADR-049 — The collector writes `is_ad` and `erid` · accepted
+`upsert_posts` fills `posts.is_ad` and `posts.erid` from the parsed post. It scans
+`RawPost.text` first, then each entry of `RawPost.links`, for `erid` followed by `:`
+or `=` and a token of 6-64 characters from `[A-Za-z0-9_-]`, case-insensitive.
+`is_ad` is true when any token is found. `erid` keeps the first one, because that
+column is evidence while `is_ad` is the signal ADR-012 penalizes.
+
+Detection lives in the collector rather than in an adapter, for the reason given in
+ADR-048: one implementation, and no adapter able to get it wrong. Both values are
+derived from fields the collector already has, so every sweep recomputes them for any
+post still on the page it re-reads. Changing the pattern later needs a backfill over
+older rows; that script is written when the pattern first changes, not before.
+
+**Why `erid` alone, with no second signal:** measured over the 214 posts in the 16
+fixtures. 8 carry an `erid` token, which is 7 distinct posts — `remedia` and `zadrot`
+are one channel. 4 posts also carry the Russian legal disclosure ("Реклама.
+Рекламодатель… ИНН…"), and every one of those already has `erid`. No post carries the
+disclosure without a token. A disclosure-text rule would therefore add nothing and
+only widen the false-positive surface. ADR-014 stands as written.
+
+**Why links are scanned as well as text:** 4 of the 8 tokens appear only inside a link
+query string, in `concertzaal`, `neuraldvig` (twice) and `whackdoor`. Reading `text`
+alone would miss half the ads.
+
+**Known false-positive shape:** a channel whose standing footer link carries an `erid`
+would mark every one of its posts as paid. Not observed here — `whackdoor` comes
+closest and flags 2 of its 13 posts — but it is the failure to watch for when the
+corpus grows toward the ~40 channels of ADR-013.
+
+*(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`.)*
+
+### ADR-050 — Silence is a throttle signal, after three in a row · accepted
+A fetch that produces no response at all — connect or read timeout, connection
+reset, DNS failure — counts toward a per-host failure counter in Redis. On the third
+consecutive failure the counter resets and the circuit breaker trips with a new
+`no_response` signal, joining the existing ladder of 60s doubling to a 30-minute cap.
+A healthy fetch clears the failure counter as well as the trip counter, so the three
+must be consecutive. The threshold lives in `configs/scraping.yaml` as
+`breaker.fail_threshold`.
+
+`throttle_signal` is written to `fetch_log` only on the fetch that actually trips.
+That keeps the invariant the rest of the system already relies on: a row carrying a
+signal is a row where the breaker opened. The two tolerated failures are still fully
+recorded, as `status_code = NULL` with the exception in `error`.
+
+**Why this was broken:** all four signals of ADR-029 are properties of a response, and
+`fetch_page` raises `FetchFailed` from the transport error handler *before* `_guard`
+runs. `_guard` is the only place that classifies a fetch and trips the breaker. So a
+host that answered nothing was retried at the full sweep rate every 30 minutes,
+forever, with no backoff. Only the daily request budget bounded it, at roughly 672
+wasted requests a day against a 5000 limit.
+
+**Why three rather than one:** a single transient timeout should cost nothing. Tripping
+on the first one would skip the rest of that sweep, because all 14 channels share the
+host `t.me`. That skip loses no posts — ADR-030 measured the busiest channel at ~54
+posts a day against a page holding 5-20, so even a two-hour gap is safe — but it
+spends a breaker trip and an admin alert on noise. Three consecutive failures cost a
+genuinely silent host two extra requests and nothing else.
+
+**Not measured:** no transport failure has been observed yet. The live sweep of
+2026-09-28 had zero errors in 30 fetches. The threshold is a judgement, not a fitted
+number, and `fetch_log` now carries what is needed to revisit it.
+
+*(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`. Extends ADR-029.)*
+
+### ADR-051 — The parser repairs Telegram's double-escaped hrefs · accepted
+`_links` unescapes the `href` one further level after reading it. `t.me/s` writes
+query separators as `&amp;amp;`. The HTML parser decodes that once, correctly, leaving
+`&amp;` in the value. Without a second decode the stored URL is not the published URL:
+following it sends a parameter literally named `amp;utm_medium`.
+
+This does not widen the "kept verbatim" rule in that function. Verbatim governs *which*
+links survive — no filtering, no judgement about the `t.me` self-mention — not how the
+attribute is decoded. Nothing else about the href changes: no percent-decoding, no
+parameter stripping, no canonicalisation.
+
+**Measured on the 16 fixtures:** 6 of 352 parsed links carried `&amp;`, in
+`concertzaal`, `cyberpolice_rus`, `neuraldvig` (two links in one post, plus a second
+post) and `yandex`. Every href in the fixtures containing a `&` is double-escaped —
+6 of 6, with no single-escaped counter-example. Decoding one more level yields
+standard parameter names throughout: `utm_source`, `utm_medium`, `utm_campaign`,
+`utm_content`, `utm_term`, `utm_referrer`, `erid`, `category_id`, `theme_id`. The
+1469 hrefs with no query string hold no entities and are unchanged. Percent-encoding
+such as `%3D` and `%26` inside the `yandex` archive link is untouched, as intended.
+
+**Interaction with ADR-049:** none. The ad token still reads as `erid=` inside
+`amp;erid=`, so `is_ad` detection gives the same answer before and after this change.
+
+**Left alone:** `_forward` reads its own href through `_TME_PATH_RE`. Forward origins
+are plain `t.me/<channel>/<id>` paths with no query string, so no entity can appear
+there. The change is confined to where the evidence is.
+
+*(Accepted 2026-09-28, from a phase 1 entry recorded in `## Discovered` during this
+session, while measuring ADR-049.)*
+
 ---
 
 ## Evaluation
@@ -452,6 +627,12 @@ fetched), `manifest.json` (URLs, timestamps, parser version) and `posts.jsonl`
 
 **Why keep the HTML:** the parser is the most fragile component in the system. If
 only normalized JSON is frozen, a parser change can never be replayed.
+
+The `raw_html_sha256` this hash names is refined by ADR-048.
+
+**Partly superseded by ADR-052:** the "committed to the repo" clause and the ~4 MB
+estimate no longer hold. Raw HTML is git-ignored; only `posts.jsonl` and
+`manifest.json` are committed. Everything else in this entry stands.
 
 ### ADR-037 — Deterministic replay via a content-addressed LLM cache · accepted
 Key = `sha256(model_id + prompt + schema + params)`, value = response JSON, stored
@@ -511,6 +692,39 @@ thin-digest failure mode should surface in week one rather than month three, and
 one value.
 
 *(Raised as Q6; accepted 2026-09-24.)*
+
+### ADR-047 — Every field of `_probe_meta.json` is asserted, or declared unassertable · accepted
+The probe measurements captured with the 16 `t.me/s` fixtures are the parser's
+expectation, so each field is either checked by
+`test_fixture_parses_against_probe_measurements` or explicitly marked as capture
+provenance that no test may rely on. There is no third category.
+
+Asserted: `posts`, `title`, `views_n`, `reaction_items`, `first_dt`, `last_dt`, `subs`,
+`fwd` (as `sum(is_forward)`) and `reactions_blk` (as the number of posts carrying a
+reactions block). Provenance, never asserted: `status`, `ms`, `bytes`. Removed:
+`replies` and `is_preview_disabled`, which the parser does not model and therefore
+cannot be held to, and `before_link`, superseded by
+`test_next_before_matches_the_cursor_telegram_emits` — that test checks the cursor
+*value* against Telegram's own `<link rel="prev">`, which is strictly stronger than a
+boolean saying the link exists.
+
+`fwd` counts the forward *container* class rather than the `_name` anchor: a forward
+from a private channel renders the container without an anchor, so anchor-counting
+undercounts. One such post appeared in the live sweep of 2026-09-28, none in the 16
+fixtures.
+
+**Why:** the file shipped with two silently wrong fields — `fwd` at exactly twice the
+truth (16 recorded against 8 real, the probe having counted `forwarded_from`
+substrings, which occur twice per block) and `reactions_blk` at zero everywhere
+against 5-20 real blocks per page. Both were in the nine fields no test asserted. A
+wrong value in a file `conftest.py` advertises as an independent expectation is worse
+than no value, and only an assertion keeps one honest.
+
+**Limit of the independence claim:** `fwd` keys on the same class the parser keys on,
+so that assertion is a consistency check rather than an independent oracle. It catches
+a parser change; it would not catch Telegram renaming the class.
+
+*(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`.)*
 
 ---
 
