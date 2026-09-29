@@ -616,6 +616,40 @@ there. The change is confined to where the evidence is.
 *(Accepted 2026-09-28, from a phase 1 entry recorded in `## Discovered` during this
 session, while measuring ADR-049.)*
 
+### ADR-056 — `db/models.py` declares every index, and a test proves the migrations agree · accepted
+`db/models.py` is the authoritative description of the schema. Every index the
+migrations create is declared there too, including ones a migration has to write as raw
+SQL because SQLAlchemy has no construct for them. `news.embedding`'s HNSW index is the
+first such case: migration `0001` creates it with `op.execute`, and the model declares it
+as `Index("ix_news_embedding_hnsw", "embedding", postgresql_using="hnsw",
+postgresql_ops={"embedding": "vector_cosine_ops"})`.
+
+A test in `tests/test_schema.py` builds a database from `alembic upgrade head` and
+compares it to `Base.metadata` with `alembic.autogenerate.compare_metadata`. Any
+difference fails the test. It uses its own database, `<db>_migrations`, dropped and
+recreated at the start of each session; the existing `<db>_test` is built by
+`create_all` and would compare the models to themselves.
+
+**Why:** the HNSW index existed in the database and nowhere in the models from phase 0
+until the end of phase 2. `alembic check` reported it as a pending *drop*, so the next
+`--autogenerate` revision would have deleted the index the clustering and query paths of
+phase 5 depend on. Nobody ran `alembic check`, so nothing said so. Declaring the index
+also makes the scratch schemas built by `create_all` — the test database and `corpus load
+--schema` — match the migrated one, which is what those schemas are for.
+
+**Alternatives rejected:** excluding the index from autogenerate through `include_object`
+in `env.py` silences the report and leaves the models wrong, and leaves every
+`create_all` schema without the index. Adding `alembic check` to the `CLAUDE.md` check
+list makes a third command someone has to remember; the suite already needs Postgres, so
+the guard belongs inside `pytest`. Migration `0001` keeps its raw SQL: it is applied, and
+`op.create_index` with the same arguments is the same DDL.
+
+**Measured while deciding:** with the index declared, `alembic check` reports no
+operations, 192 tests pass and `mypy src/meshbowl` exits 0. Suite time 12.81s against a
+12.60s baseline — the HNSW index on the empty test tables costs nothing observable.
+
+*(Accepted 2026-09-28, from the phase 0 entry in `## Discovered`.)*
+
 ---
 
 ## Evaluation

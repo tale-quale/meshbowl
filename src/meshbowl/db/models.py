@@ -369,6 +369,15 @@ class News(Base):
         UniqueConstraint("post_id", "idx", name="uq_news_post_idx"),
         Index("ix_news_content_sha256", "content_sha256"),
         Index("ix_news_event_type", "event_type"),
+        # Migration 0001 creates this one as raw SQL; it is declared here so the
+        # models stay the authoritative schema and `create_all` scratch databases
+        # get it too (ADR-056).
+        Index(
+            "ix_news_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
 

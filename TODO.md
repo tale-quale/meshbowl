@@ -2,6 +2,32 @@
 
 ## Now
 
+- [x] **[phase 0]** Close the schema drift and guard against the next one (ADR-056).
+  - `src/meshbowl/db/models.py`: add to `News.__table_args__`
+    `Index("ix_news_embedding_hnsw", "embedding", postgresql_using="hnsw",
+    postgresql_ops={"embedding": "vector_cosine_ops"})`. Migration `0001` is not
+    touched
+  - new `tests/test_schema.py` with a session-scoped fixture that builds a database
+    from the migrations:
+    - name `f"{settings.postgres_db}_migrations"`, dropped `WITH (FORCE)` and
+      recreated at the start of the session, so an edited migration cannot pass
+      against a leftover already stamped at head
+    - `alembic upgrade head` runs as a subprocess with `POSTGRES_DB` set to that
+      name. `migrations/env.py` is not changed
+    - the database is left behind after the run, so a failure can be inspected
+    - skip, not fail, when Postgres is unreachable — same message as
+      `test_database_url` in `tests/conftest.py`
+  - the test itself connects to that database, configures a `MigrationContext` with
+    `compare_type=True` to match `env.py`, calls
+    `alembic.autogenerate.compare_metadata(context, Base.metadata)` and asserts the
+    result is empty. On failure the message lists the operations, so the reader sees
+    which object drifted
+  - record the added suite time in `CHANGELOG.md` against the 12.6s baseline and the
+    2-4s estimate of ADR-056
+  **Done when:** `uv run pytest` is green with that test live, `uv run mypy
+  src/meshbowl` exits 0, `uv run alembic check` exits 0, and reverting the one-line
+  `Index` declaration makes the new test fail with `remove_index` named in its output.
+
 - [x] **[phase 2]** Snapshot files and the `corpus capture` command (ADR-036,
   ADR-052, ADR-054, ADR-055). Design: `docs/epics/frozen-corpus.md`.
   - new `src/meshbowl/pipeline/corpus.py`: snapshot paths, the manifest model, and
@@ -79,6 +105,11 @@
 
 ## Discovered
 
+- [phase 0] The project `CLAUDE.md` check list says "142 tests as of
+  2026-09-28". The suite held 192 before this task and holds 193 after it. The
+  number has been stale since phase 1 and nothing updates it, so it cannot be
+  used to tell a missing test from a normal run.
+
 - [phase 2] The corpus is roughly half the size every estimate assumed. The real
   14-day capture of all 14 channels is 164 pages and 1,839 posts, against ADR-040's
   2,800-4,500 and `frozen-corpus.md`'s 230-485 pages. Raw HTML is 3.8 MB gzipped
@@ -112,10 +143,6 @@
   `duration_ms` field, and capture writes no `fetch_log` by design (ADR-053), so
   the actual response times of that run were not recorded anywhere.
 
-- [phase 0] `alembic check` reports one drift: migration `0001` creates an HNSW
-  index `ix_news_embedding_hnsw` on `news.embedding` that `db/models.py` does not
-  declare, so autogenerate wants to drop it. Everything else matches. Observed
-  while verifying migration `0002` on a scratch database.
 - [phase 8] `cyberpolice_rus` is 40% forwards (4 of 10 posts on the sampled page).
   Under ADR-011 a forwarder can never be credited as origin, so as a source it may
   contribute almost nothing but coverage noise. Worth a look once role
