@@ -2,33 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** The facet vocabulary lives in the database, and `domain` has an
-  escape hatch (ADR-064). Design: `docs/epics/canonicalizer.md`, sections "Facets: the
-  gate and the fallbacks" and "Commands".
-  - `configs/facets.yaml`: add `{slug: other, label_ru: "Другое"}` as the last `domain`
-    value, with a comment saying `domain` is required and needs the same escape hatch
-    `event_type` already has. No migration: `facet_values.slug` is plain text with a
-    per-axis uniqueness constraint and no CHECK
-  - new `src/meshbowl/pipeline/facets.py`: `FacetSpec`, `FacetValueSpec` and
-    `Vocabulary.load(path)` reading the YAML, mirroring how `ScrapeLimits.load` reads
-    `configs/scraping.yaml`
-  - `load` raises `ValueError` naming the alias when an alias points at a slug the file
-    does not define. A dangling alias would silently swallow a facet assignment
-  - `seed_facets(session, vocabulary)`: upsert `facets` on `key`, `facet_values` on
-    `(facet_id, slug)`, `tag_aliases` on `(facet_id, alias)`. It inserts and updates and
-    **never deletes** — an admin may have added a value the file does not know about
-  - `cli.py`: `meshbowl facets seed [--schema NAME]`, reusing `prepare_schema`. Prints
-    one line per axis with its value count
-  - tests in new `tests/test_facets.py`:
-    - the loaded config gives 4 axes, and `domain` has 13 values including `other`
-    - `is_multi`, `is_required` and `max_values` reach the rows
-    - seeding twice leaves the row counts of all three tables unchanged
-    - a `facet_values` row inserted directly into the database survives a re-seed
-    - an alias naming an undefined slug raises at load, and the message names the alias
-  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and
-  `meshbowl facets seed` run twice leaves `facets`, `facet_values` and `tag_aliases`
-  identical.
-
 - [ ] **[phase 3]** The LLM layer: provider, pinning, cache, cost and `llm_calls`
   (ADR-033, ADR-034, ADR-037, ADR-065). Design: `docs/epics/llm-layer.md`.
   - new `src/meshbowl/llm/base.py`: `LLMRequest`, `LLMUsage`, `LLMResult` as frozen
@@ -308,6 +281,33 @@
   green and `uv run mypy src/meshbowl` exits 0 — both unaffected, which is the point —
   and no file outside `configs/` and `CHANGELOG.md` needs touching.
 
+- [x] **[phase 3]** The facet vocabulary lives in the database, and `domain` has an
+  escape hatch (ADR-064). Design: `docs/epics/canonicalizer.md`, sections "Facets: the
+  gate and the fallbacks" and "Commands".
+  - `configs/facets.yaml`: add `{slug: other, label_ru: "Другое"}` as the last `domain`
+    value, with a comment saying `domain` is required and needs the same escape hatch
+    `event_type` already has. No migration: `facet_values.slug` is plain text with a
+    per-axis uniqueness constraint and no CHECK
+  - new `src/meshbowl/pipeline/facets.py`: `FacetSpec`, `FacetValueSpec` and
+    `Vocabulary.load(path)` reading the YAML, mirroring how `ScrapeLimits.load` reads
+    `configs/scraping.yaml`
+  - `load` raises `ValueError` naming the alias when an alias points at a slug the file
+    does not define. A dangling alias would silently swallow a facet assignment
+  - `seed_facets(session, vocabulary)`: upsert `facets` on `key`, `facet_values` on
+    `(facet_id, slug)`, `tag_aliases` on `(facet_id, alias)`. It inserts and updates and
+    **never deletes** — an admin may have added a value the file does not know about
+  - `cli.py`: `meshbowl facets seed [--schema NAME]`, reusing `prepare_schema`. Prints
+    one line per axis with its value count
+  - tests in new `tests/test_facets.py`:
+    - the loaded config gives 4 axes, and `domain` has 13 values including `other`
+    - `is_multi`, `is_required` and `max_values` reach the rows
+    - seeding twice leaves the row counts of all three tables unchanged
+    - a `facet_values` row inserted directly into the database survives a re-seed
+    - an alias naming an undefined slug raises at load, and the message names the alias
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and
+  `meshbowl facets seed` run twice leaves `facets`, `facet_values` and `tag_aliases`
+  identical.
+
 - [x] **[phase 2]** One capture owns a snapshot, and says so in a heartbeat (ADR-058).
   Design: `docs/epics/frozen-corpus.md`, section "One writer at a time".
   - `pipeline/corpus.py`: a `CaptureLock` dataclass — `host`, `pid`, `started_at`,
@@ -491,6 +491,15 @@
   `corpus load <id>` into a scratch schema stores every post in `posts.jsonl`.
 
 ## Discovered
+
+- [phase 0] `ruff` is a dev dependency with a lint selection configured in
+  `pyproject.toml`, but `## Checks` in `CLAUDE.md` names only pytest and mypy, and
+  `uv run ruff check .` currently fails: RUF059 at `tests/test_corpus.py:887`
+  (unpacked `snapshot` never used), SIM117 at `tests/test_tme_adapter.py:349`
+  (nested `with`) and SIM300 at `tests/test_tme_adapter.py:359` (Yoda condition).
+  `uv run ruff format --check .` also reports `src/meshbowl/cli.py` as unformatted
+  at the `cmd_corpus_capture` call in `main`. So a tool the project installs and
+  configures is neither in the gate nor clean.
 
 - [phase 2] The measured-expectations table in `docs/epics/frozen-corpus.md` gives the
   estimated posts-per-day across 14 channels as 324. The `posts_per_day` column in

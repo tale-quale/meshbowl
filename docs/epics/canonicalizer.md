@@ -121,10 +121,10 @@ The model chooses from the live vocabulary. Then code checks the answer, in this
 
 ### `domain` gains an `other` value
 
-`configs/facets.yaml` has no `other` on `domain` today — `event_type` has one and
-`domain` does not. It gets `{slug: other, label_ru: "Другое"}`. Facet value slugs are a
-plain text column with no CHECK constraint, so this is a config change and a re-seed, not
-a migration.
+`event_type` had an `other` from the start and `domain` did not, although both are
+required. `domain` now carries `{slug: other, label_ru: "Другое"}` as its thirteenth
+value. Facet value slugs are a plain text column with no CHECK constraint, so this was a
+config change and a re-seed, not a migration.
 
 This is the decision that keeps the corpus whole. Measured on the frozen snapshot, the
 three largest channels — `whackdoor`, `provod`, `technomotel` — are 41% of all 1,839
@@ -195,6 +195,20 @@ meshbowl facets seed [--schema NAME]
 Loads `configs/facets.yaml` into `facets`, `facet_values` and `tag_aliases`. Idempotent
 and safe to re-run. It inserts and updates; it never deletes a value, because an admin may
 have added one that the file does not know about.
+
+Built. Every upsert is guarded on the row actually differing, so a second run over an
+unchanged file writes no row at all — the three tables come out byte-identical,
+timestamps included. What the file owns, a re-seed overwrites: labels, the axis flags,
+the alias target. What it does not own, it leaves: `is_active`, because deactivating a
+value is an admin decision, and `centroid`, because that is computed from embeddings
+(ADR-021).
+
+A dangling alias — one naming a slug the file does not define — is rejected by
+`Vocabulary.load` before the session opens, and the error names the alias. It would
+otherwise swallow a facet assignment silently: normalization through `tag_aliases`
+happens *before* the slug lookup, so an alias pointing nowhere maps a good answer onto
+nothing. The same rejection covers aliases listed under an axis the file has no facet
+for.
 
 ### `canon run`
 

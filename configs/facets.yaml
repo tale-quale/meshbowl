@@ -33,6 +33,10 @@ facets:
       - {slug: energy,    label_ru: "Энергетика"}
       - {slug: transport, label_ru: "Транспорт"}
       - {slug: science,   label_ru: "Наука"}
+      # `domain` is required, so an item whose subject fits none of the tech
+      # domains above has nowhere to go. It gets the same escape hatch
+      # `event_type` has had from the start: kept, marked, countable (ADR-064).
+      - {slug: other,     label_ru: "Другое"}
 
   - key: industry
     label_ru: "Отрасль применения"

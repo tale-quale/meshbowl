@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026-09-29 — The facet vocabulary lives in the database, and `domain` has an escape hatch
+
+`domain` was required and had twelve tech values, none of which fit an Emmy sweep or a
+music festival. `event_type` had an `other` from the start; `domain` did not. It has one
+now — `{slug: other, label_ru: "Другое"}`, its thirteenth value (ADR-064). Slugs are plain
+text with a per-axis unique constraint and no CHECK, so this was a config line and a
+re-seed, not a migration.
+
+The vocabulary the canonicalizer will read is the database, not the file, so the file
+needs a way in. New `src/meshbowl/pipeline/facets.py` reads `configs/facets.yaml` into
+`FacetSpec`, `FacetValueSpec` and `Vocabulary`, the way `ScrapeLimits.load` reads
+`configs/scraping.yaml`, and `seed_facets` upserts it into `facets`, `facet_values` and
+`tag_aliases`. `meshbowl facets seed [--schema NAME]` runs it and prints one line per
+axis: 13 domain values with 9 aliases, 10 industry, 11 event_type with 6 aliases, 5 geo.
+
+Two rules decide what a re-seed may touch, and both protect an admin's work. It never
+deletes: a value in the database the file does not mention is a promotion the file has
+not caught up with (ADR-020), not a stale row. And it writes only what the file owns —
+labels, the axis flags, the alias target. `is_active` is left alone, because turning a
+value off is an admin decision, and `centroid` is left alone, because embeddings compute
+it (ADR-021).
+
+Idempotent in the strict sense, not just in row counts: every upsert carries a `WHERE`
+guard on the row actually differing, so a second run over an unchanged file executes no
+write. Seeded twice into a scratch schema, all three tables hashed byte-identical,
+`created_at` and `updated_at` included. A relabelled value still updates, and
+`updated_at` is set explicitly in the `SET` clause because `ON CONFLICT` does not
+exercise `Column.onupdate`.
+
+A dangling alias fails at load rather than at write, and the message names the alias.
+This is the one failure worth a hard error: the canonicalizer normalizes through
+`tag_aliases` *before* it looks the slug up, so an alias pointing at an undefined slug
+would map a perfectly good model answer onto nothing, silently. Aliases listed under an
+axis the file has no facet for fail the same way.
+
+236 tests pass, up from 225. `mypy src/meshbowl` exits 0.
+
 ## 2026-09-29 — The corpus volume numbers are the measured ones
 
 `posts_per_day` in `configs/channels.yaml` summed to 323. The 14-day corpus says 131.

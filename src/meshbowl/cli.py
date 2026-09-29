@@ -33,6 +33,7 @@ from meshbowl.pipeline.corpus import (
     load_snapshot,
     verify_snapshot,
 )
+from meshbowl.pipeline.facets import Vocabulary, seed_facets
 from meshbowl.sources.throttle import (
     CircuitBreaker,
     RedisBreakerStore,
@@ -247,6 +248,25 @@ async def cmd_corpus_verify(snapshot_id: str) -> int:
     return 0 if report.ok else 1
 
 
+# ----------------------------------------------------------------------------- facets
+
+
+async def cmd_facets_seed(schema: str | None) -> int:
+    """Load ``configs/facets.yaml`` into the vocabulary tables (ADR-018, ADR-064).
+
+    The file is read before the session opens, so a malformed vocabulary fails
+    without having touched the database.
+    """
+    vocabulary = Vocabulary.load()
+    async with session_scope() as session:
+        if schema:
+            await prepare_schema(session, schema)
+        report = await seed_facets(session, vocabulary)
+    for axis in report.axes:
+        print(f"{axis.key}: {axis.values} values, {axis.aliases} aliases")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshbowl")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -301,6 +321,17 @@ def build_parser() -> argparse.ArgumentParser:
         "verify", help="re-parse raw/ and compare it to the committed posts.jsonl"
     )
     verify.add_argument("snapshot_id", metavar="ID", help="snapshot directory under eval/corpus/")
+
+    facets = commands.add_parser("facets", help="the facet vocabulary (phase 3)")
+    facets_commands = facets.add_subparsers(dest="facets_command", required=True)
+    facets_seed = facets_commands.add_parser(
+        "seed", help="load configs/facets.yaml into facets, facet_values and tag_aliases"
+    )
+    facets_seed.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="seed into this scratch schema instead of the configured database (ADR-039)",
+    )
     return parser
 
 
@@ -320,6 +351,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.corpus_command == "load":
                     return await cmd_corpus_load(args.snapshot_id, args.schema)
                 return await cmd_corpus_verify(args.snapshot_id)
+            if args.command == "facets":
+                return await cmd_facets_seed(args.schema)
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:
             await dispose_engine()
