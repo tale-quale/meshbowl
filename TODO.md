@@ -2,6 +2,196 @@
 
 ## Now
 
+- [ ] **[phase 3]** The facet vocabulary lives in the database, and `domain` has an
+  escape hatch (ADR-064). Design: `docs/epics/canonicalizer.md`, sections "Facets: the
+  gate and the fallbacks" and "Commands".
+  - `configs/facets.yaml`: add `{slug: other, label_ru: "Другое"}` as the last `domain`
+    value, with a comment saying `domain` is required and needs the same escape hatch
+    `event_type` already has. No migration: `facet_values.slug` is plain text with a
+    per-axis uniqueness constraint and no CHECK
+  - new `src/meshbowl/pipeline/facets.py`: `FacetSpec`, `FacetValueSpec` and
+    `Vocabulary.load(path)` reading the YAML, mirroring how `ScrapeLimits.load` reads
+    `configs/scraping.yaml`
+  - `load` raises `ValueError` naming the alias when an alias points at a slug the file
+    does not define. A dangling alias would silently swallow a facet assignment
+  - `seed_facets(session, vocabulary)`: upsert `facets` on `key`, `facet_values` on
+    `(facet_id, slug)`, `tag_aliases` on `(facet_id, alias)`. It inserts and updates and
+    **never deletes** — an admin may have added a value the file does not know about
+  - `cli.py`: `meshbowl facets seed [--schema NAME]`, reusing `prepare_schema`. Prints
+    one line per axis with its value count
+  - tests in new `tests/test_facets.py`:
+    - the loaded config gives 4 axes, and `domain` has 13 values including `other`
+    - `is_multi`, `is_required` and `max_values` reach the rows
+    - seeding twice leaves the row counts of all three tables unchanged
+    - a `facet_values` row inserted directly into the database survives a re-seed
+    - an alias naming an undefined slug raises at load, and the message names the alias
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and
+  `meshbowl facets seed` run twice leaves `facets`, `facet_values` and `tag_aliases`
+  identical.
+
+- [ ] **[phase 3]** The LLM layer: provider, pinning, cache, cost and `llm_calls`
+  (ADR-033, ADR-034, ADR-037, ADR-065). Design: `docs/epics/llm-layer.md`.
+  - new `src/meshbowl/llm/base.py`: `LLMRequest`, `LLMUsage`, `LLMResult` as frozen
+    slotted dataclasses, and the `LLMProvider` Protocol with `complete` and
+    `complete_many`. `complete_many` is what keeps the interface batch-capable under
+    ADR-034; v1 implements it as bounded concurrency, not a batch endpoint
+  - `LLMResult` carries every `llm_calls` column except `ref_table`, `ref_id` and
+    `created_at`, the same split `FetchOutcome` uses with `fetch_log`
+  - `configs/models.yaml`: move `price_in` / `price_out` out of the stage entries into a
+    top-level `prices:` map keyed by model id, and add `budget.max_usd_per_run: 2.0`. The
+    header comment says why: three of six stages had no prices and run the canonicalizer's
+    model, so the pair belonged in one place
+  - new `src/meshbowl/llm/routing.py`: `StageRouting` and `Routing.load(path)`. A stage
+    whose model has no entry in `prices:` raises at load time, naming the stage
+  - `price(model, usage) -> Decimal` computes cost from that table only. Never read a
+    cost the provider reports
+  - new `src/meshbowl/llm/openrouter.py`: `OpenRouterProvider` over httpx. Sends the
+    dated model id, `provider.order`, `provider.allow_fallbacks: false`, the stage
+    temperature, and `response_format` as a JSON schema where `structured_outputs` is
+    true. Retries twice with exponential backoff and jitter on a transport error, 429,
+    5xx, an unparseable body, or a body that fails the request schema
+  - new `src/meshbowl/llm/cache.py`: `CachedProvider(inner, root)`, itself an
+    `LLMProvider`. Key is sha256 over canonical JSON of model id, provider order,
+    `system`, `user`, schema, temperature and `max_output_tokens` — every input that can
+    change the answer and nothing that cannot. Path
+    `eval/llm_cache/<key[:2]>/<key>.json`
+  - **only a schema-valid response is written to the cache.** Never an error, a 429 or an
+    unparseable body, or one bad afternoon freezes into every later replay
+  - a hit returns the stored content and token counts with `from_cache=True`,
+    `cost_usd=0`, and `latency_ms` measured on the file read. A corrupt or unreadable
+    cache file counts as a miss, logs at warning, and is overwritten
+  - new `src/meshbowl/llm/log.py`: `record_calls(session, results, ref_table, ref_id)`
+    inserting `llm_calls` in batches. The provider never writes the row — it returns a
+    result and the caller writes it, so the provider needs no database session
+  - `FakeProvider` in `tests/conftest.py`, beside the fake clock: a call counter and a
+    queue of canned responses. Every later stage will want it
+  - tests in new `tests/test_llm.py`, one per row of the epic's testing table: a repeat
+    is served from cache with the inner call count still 1; a one-character prompt change
+    misses; the key moves with temperature, schema and model and not otherwise; a failure
+    leaves no cache file; the request body carries `provider.order` and
+    `allow_fallbacks: false`; cost matches a hand-computed figure; a cache hit still
+    writes an `llm_calls` row with `from_cache` true; the dollar ceiling stops a run
+    non-zero; a response missing a required field is retried and then recorded as an error
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, no test
+  performs network IO, and deleting the `allow_fallbacks` line from the request body makes
+  a test fail naming it.
+
+- [ ] **[phase 3]** The canonicalizer stage, with no database in it (ADR-003, ADR-018,
+  ADR-019, ADR-064). Design: `docs/epics/canonicalizer.md`, sections "The prompt", "The
+  output schema", "Facets: the gate and the fallbacks", "Entities".
+  - new `src/meshbowl/pipeline/canonicalizer.py`. This module imports nothing from
+    `meshbowl.db`: it is pure functions over a vocabulary snapshot and a post
+  - `NEWS_SCHEMA`: the JSON schema from the epic. Confidence sits on each facet value,
+    not on each axis, because `news_facets.confidence` is per `(news, facet_value)`
+  - `build_prompt(vocabulary, post) -> LLMRequest`: `system` is instructions, the live
+    vocabulary with `label_ru`, and the schema — byte-identical for every post in a run so
+    the provider can cache it. `user` is the post text, its publish date and its outbound
+    links
+  - the channel name is **not** in the prompt. It invites the model to write channel
+    branding into a sentence that is supposed to be neutral
+  - `parse_items(raw, vocabulary, post)` returns items, proposals and counters, applying
+    in this order: normalize each slug through `tag_aliases`; look it up in active values;
+    on a miss apply the axis fallback — `domain` → `other` keeping the confidence,
+    `event_type` → `other`, `geo` → `global`, `industry` → drop the value
+  - more than 3 domains: keep the 3 highest confidences, not an error
+  - `fragment` is verified as a substring of the post text after whitespace
+    normalization. A quote that does not match leaves `fragment` null and increments a
+    counter. Offsets were rejected: models are unreliable at exact character indices, and
+    an unchecked quote hides a hallucination better than no quote at all
+  - entity names normalized NFKC, casefold, collapse whitespace, strip trailing
+    punctuation; deduplicated on `(kind, name_normalized)`, first spelling kept for
+    display. **No LLM entity resolution** — `Сбер` and `Сбербанк` stay separate, and
+    `entities.aliases` waits for its own decision
+  - a proposal carries the model's own slug and `label_ru`. The slug is lowercased and
+    stripped to ascii before it becomes a key
+  - `content_sha256` is sha256 of the canonical sentence plus the post permalink
+  - tests in new `tests/test_canonicalizer.py`, no database needed:
+    - a two-item answer parses to two items with the right facets and entities
+    - an answer naming `entertainment` becomes `domain=other` plus one proposal
+    - an answer naming `нейросети` becomes `ai` and proposes nothing
+    - one test per axis fallback: unknown `geo` becomes `global`, unknown `industry` is
+      dropped, unknown `event_type` becomes `other`
+    - four domains are trimmed to the three highest confidences
+    - a quote absent from the post text leaves `fragment` null and counts it
+    - an entity name that normalizes to empty is dropped and counted
+    - an empty `items` array is accepted
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and
+  `canonicalizer.py` imports nothing from `meshbowl.db`.
+
+- [ ] **[phase 3]** `canon run` and `canon export` (ADR-063, ADR-066). Design:
+  `docs/epics/canonicalizer.md`, sections "Commands", "Re-running", "Errors and edge
+  cases".
+  - persistence beside the stage: one transaction **per post** that deletes that post's
+    `news` rows and inserts the new items, `news_facets`, `entities` (insert-or-get on
+    `(kind, name_normalized)`), `news_entities`, `tag_candidates` and
+    `tag_candidate_items`
+  - per post, not per snapshot: a `--channel` run must not wipe the other thirteen
+    channels, and a run that dies halfway must leave a coherent database. The delete
+    cascades, so no orphan survives. Renumbered ids are expected — ADR-038 keyed gold
+    labels to `content_sha256` for this reason
+  - after the run, **recompute** `tag_candidates.item_count` and `channel_count` from
+    `tag_candidate_items`, never increment. A replay that inflated them would break
+    ADR-020's five-items-from-three-channels threshold
+  - delete `pending` candidates left with zero items, so fixing a prompt also clears what
+    the old one proposed. Never delete an `accepted`, `merged` or `rejected` row: that is
+    history
+  - `Canonicalize.run`: posts in scope are those with no `news` rows, unless `--refresh`.
+    Honours `--channel` and `--limit`. Concurrency default 8 via an `asyncio.Semaphore`
+  - a running cost total is checked against `--max-usd`, defaulting to
+    `budget.max_usd_per_run`. Crossing it stops the run cleanly with a non-zero exit, the
+    way `corpus capture` stops on a spent request budget. Cache hits cost zero so a replay
+    cannot trip it
+  - `--dry-run` counts the posts it would call and prices them from their character
+    counts, calling nothing
+  - refuse to start when `facet_values` is empty, naming `facets seed`. A run against an
+    empty vocabulary would propose all 38 values
+  - `CanonReport`: posts, called, cache hits, items, items per post, skipped with
+    reasons, the `domain=other` share, fragment mismatches, dropped entities, failures,
+    and cost. Printed the way `_print_capture` prints a capture
+  - a call that fails after its retries writes one `llm_calls` error row, skips that post
+    and lets the run continue. 1,800 posts must not be lost to one of them
+  - `export_news(session)`: sorted by canonical username, then `msg_id`, then `idx`;
+    sorted keys, `separators=(",", ":")`, `ensure_ascii=False` — the same rules
+    `posts.jsonl` follows, because without them "identical twice" is untestable. Carries
+    the post permalink; omits row ids and timestamps, which no run can reproduce
+  - `cli.py`: `meshbowl canon run` and `meshbowl canon export` with the flags above
+  - `.gitignore`: `eval/exports/`, beside the existing `eval/llm_cache/` and
+    `eval/runs/*.json` rules, with a comment naming ADR-063 and the reason — the file
+    scales with the channel count, and git history cannot be pruned later
+  - tests against the committed fixture snapshot, with `FakeProvider`:
+    - `canon run` then `canon run --refresh` gives identical export bytes, and the second
+      makes zero provider calls
+    - exporting twice gives identical bytes, and the sort holds across channel, msg id
+      and idx
+    - running twice leaves `item_count` and `channel_count` unchanged
+    - a proposal that disappears from the answer removes its `pending` candidate
+    - a candidate marked `rejected` survives a re-run
+    - re-running one channel leaves the other channel's `news` ids untouched
+    - an empty `facet_values` gives a non-zero exit naming the seed command
+    - a fake provider returning expensive usage trips `--max-usd` and exits non-zero
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and against
+  `eval/corpus/fixture_2026-09-21_2026-09-24` a `canon run` followed by
+  `canon run --refresh` produces byte-identical `canon export` output with zero provider
+  calls on the second pass.
+
+- [ ] **[phase 3]** Canonicalize the frozen corpus and record what it actually cost.
+  - `corpus load 2026-09-14_2026-09-27 --schema canon_v1`, then
+    `facets seed --schema canon_v1`, then `canon run --schema canon_v1`
+  - re-run with `--refresh` and assert zero cost and a byte-identical export
+  - record in `CHANGELOG.md` against the estimates of ~3,000 items, $0.15 with prompt
+    caching to $0.28 without it, and ~12 minutes at 8 in flight: posts, calls, cache
+    hits, items, items per post, the `domain=other` share, fragment mismatches, dropped
+    entities, failures, cost and duration
+  - the phase 3 exit criterion is one dollar. If the real cost exceeds it, stop and
+    report the numbers rather than tuning the prompt to fit
+  - append to `## Discovered` any measurement that contradicts a decision — in
+    particular items per post above 2.5, which would mean the model is splitting one
+    event into several, or a `domain=other` share far from the ~40% the 16-post sample
+    suggested
+  **Done when:** the whole corpus is canonicalized for under a dollar, the second run
+  reports zero cost with a byte-identical export, and `CHANGELOG.md` holds the measured
+  numbers beside the estimates.
+
 - [x] **[phase 0]** The check list names the commands, not a test count (ADR-059).
   - `CLAUDE.md`, `## Checks`: strip the test-count comment from the `uv run pytest`
     line. The `uv run mypy src/meshbowl` comment stays exactly as it is

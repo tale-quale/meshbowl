@@ -217,6 +217,9 @@ most natural digests for this audience and is not derivable from the other axes.
 not facet-level; they belong to the entities table and the vector path.
 Over-faceting is how this schema dies.
 
+**`domain` gains an `other` value in ADR-064**, which also sets the fallback for each
+axis when the model names a value the vocabulary does not have.
+
 *(Raised as Q1; `geo` proposed by Claude and accepted 2026-09-24.)*
 
 ### ADR-019 — Per-assignment confidence · accepted
@@ -229,6 +232,10 @@ The model must choose from the live vocabulary. Anything else goes to
 Promotion requires ≥5 items from ≥3 distinct channels within 14 days, **and** an
 admin decision. Model output is normalized through `tag_aliases` before writing.
 
+Phase 3 starts collecting the evidence (ADR-064, ADR-066): the canonicalizer writes
+`tag_candidates` and `tag_candidate_items`, and recomputes the two counts on every run so a
+replay cannot inflate the threshold. The queue, the decision and the backfill stay phase 8.
+
 ### ADR-021 — Near-duplicate check before promotion · accepted
 Embed the candidate name plus its example items, compare against existing facet
 value centroids. Above threshold the candidate becomes an alias, not a new value.
@@ -239,6 +246,52 @@ proximity is mandatory.
 **Why:** without it we get "ИИ", "AI", "искусственный интеллект" and "нейросети" as
 four separate values within a week. Without backfill a new value has no history and
 its first digest is empty.
+
+### ADR-064 — An unknown domain becomes `other`, never a dropped post · accepted
+`domain` gains a twelfth-plus-one value, `{slug: other, label_ru: "Другое"}`. When the
+canonicalizer wants a domain the live vocabulary does not have, the item is assigned
+`other` and the model's own proposal goes to `tag_candidates` alongside it. The post is
+never dropped and never forced into a wrong domain. Each axis gets a defined fallback:
+`domain` → `other`, `event_type` → `other` (already present), `geo` → `global`,
+`industry` → the value is dropped, since that axis is allowed to be empty.
+
+**Why this was not already true:** `event_type` had an `other` escape hatch from the
+start and `domain` did not, although `domain` is equally required. Nothing in ADR-018
+said what to do when none of the twelve tech domains fit.
+
+**The measurement that forced the question.** On the frozen corpus, the three largest
+channels — `whackdoor`, `provod`, `technomotel` — are 41% of all 1,839 posts, and much
+of what they publish is not tech news: an Emmy sweep for an Apple series, a Viking metal
+festival in Norway, a Genshin stress-ball figurine, a Smeshariki K-pop single. In a
+random sample of 16 posts with text, about 6 were tech or AI news. None of ai, software,
+hardware, chips, telecom, crypto, robotics, biotech, space, energy, transport or science
+describes a music festival. `industry` has `media` and `gaming`, but it is optional and
+cannot stand alone.
+
+**Why keep them rather than filter them out.** A filter at canonicalization time throws
+away information that cannot be recovered without paying the LLM again, and it hides its
+own mistakes: an event missing from a digest looks like a clustering failure rather than
+a filter that was too eager. Marking them keeps the corpus whole, makes the share
+countable, and turns the model's repeated proposals into evidence about what the
+vocabulary is missing. This is the shape ADR-014 already uses for ads — flagged and
+penalized downstream, never dropped from storage.
+
+**No migration.** `facet_values.slug` is a plain text column with a uniqueness
+constraint per axis and no CHECK, so a new value is a `configs/facets.yaml` edit plus a
+re-seed.
+
+**The cost, recorded rather than resolved.** Roughly 900 items will carry `domain=other`.
+They share the vector space phase 5 clusters over and they sit in every phase 7
+denominator, so phase 5 will most likely need a `domain != other` filter on its
+clustering input. That is a phase 5 decision and this entry does not make it.
+
+**ADR-020 is unchanged.** The model proposes; it never writes a new value. Promotion
+still needs ≥5 items from ≥3 channels within 14 days *and* an admin decision. A future
+sub-system that populates the vocabulary more automatically would have to amend ADR-020
+first; the evidence phase 3 collects is the same either way.
+
+*(Accepted 2026-09-29, from the phase 3 brainstorming session. Extends ADR-018; leaves
+ADR-020 and ADR-021 intact.)*
 
 ### ADR-022 — Channel identity is the canonical username · accepted
 `t.me/s/zadrot` serves posts whose `data-post` attributes read `remedia/…`:
@@ -766,6 +819,71 @@ two neighbouring methods, and only a test on both prevents the next one.
 *(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`. Refines ADR-050,
 follows ADR-057.)*
 
+### ADR-065 — The LLM cache is a provider decorator, and every call is logged · accepted
+`CachedProvider` wraps any `LLMProvider` and satisfies the same Protocol, so the cache is
+composed in at the call site — `CachedProvider(OpenRouterProvider(...))` — rather than
+built into the provider or into each stage. Every call writes one `llm_calls` row,
+**cache hits included**, with `from_cache=true` and `cost_usd=0`. The provider never
+writes that row: it returns an `LLMResult` and the caller inserts it, adding `ref_table`
+and `ref_id`.
+
+**Why a decorator.** Five stages will call a model. A cache inside `OpenRouterProvider`
+could not be tested without stubbing HTTP, and a cache inside each stage would be written
+five times with five subtly different keys. As a decorator, the arbiter, editor, renderer
+and query parser all get free replay without knowing a cache exists, and a test either
+swaps the inner provider for a fake or keeps the cache and asserts the inner provider was
+never reached.
+
+**Why cache hits are logged too.** "The second run costs nothing" is the phase 3 exit
+criterion. Unlogged hits make it unverifiable, and the cache-hit rate is the first number
+to look at when a replay unexpectedly costs money. A hit reports the stored token counts
+with zero cost and a latency measured on the file read, so both "what did this run cost"
+and "what would it have cost cold" stay answerable.
+
+**Only a validated answer is cached.** A response is written after it parses as JSON and
+passes the request schema. Transport errors, 429s, 5xx and schema-invalid bodies are
+never stored, or the first bad afternoon would be frozen into every later replay.
+
+**Prices move out of the stage entries.** `configs/models.yaml` declares `price_in` and
+`price_out` on three of six stages, and the three without them run the same model as the
+canonicalizer. Prices become a `prices:` map keyed by model id; stages keep routing only.
+Cost is always computed from that table and never read from the provider's reported
+figure, so a renamed provider field cannot turn the cost history into silent zeros. A
+stage naming a model with no price raises at load time.
+
+*(Accepted 2026-09-29, from the phase 3 brainstorming session. Implements ADR-037;
+follows ADR-033.)*
+
+### ADR-066 — A canonicalization run is concurrent, capped in dollars, and replaces per post · accepted
+`canon run` sends 8 requests in flight by default, stops when a running cost total
+crosses `--max-usd`, and replaces news one post at a time inside a transaction per post.
+
+**Why concurrent.** 1,836 sequential calls at roughly three seconds each is about 90
+minutes, and every prompt change pays it again. Phase 3 exists to make prompt iteration
+cheap, and a 90-minute loop is not cheap however little it costs in money. At 8 in flight
+it is about 12 minutes. Determinism is untouched: the cache is content-addressed per post,
+and export order comes from a sort over channel, message id and item index, never from
+completion order.
+
+**Why a dollar ceiling.** The expected bill for the whole corpus is $0.15 to $0.28, so the
+cap is not there to save money on a normal run. It is there for the abnormal one — a prompt
+edit that makes the model verbose, a schema change that triggers retries on every post. It
+stops cleanly the way `corpus capture` stops on a spent request budget: what is written
+stays, the report says where it stopped, the exit is non-zero. Cache hits cost zero, so a
+replay can never trip it.
+
+**Why replace per post, not per snapshot.** A `--channel` run must not wipe the thirteen
+channels it was not asked about, and a run that dies halfway should leave a coherent
+database rather than an empty one. The delete cascades to `news_facets`, `news_entities`
+and `tag_candidate_items`, so no orphan survives. Row ids are renumbered, which is
+expected — ADR-038 keyed gold labels to `content_sha256` for exactly this reason.
+
+**Counts are recomputed, not incremented.** `tag_candidates.item_count` and
+`channel_count` are recalculated from `tag_candidate_items` after each run. ADR-020's
+promotion threshold is worthless if a replay inflates the numbers it is measured against.
+
+*(Accepted 2026-09-29, from the phase 3 brainstorming session.)*
+
 ---
 
 ## Evaluation
@@ -791,6 +909,9 @@ byte-identical. Cache misses are counted and reported.
 
 **Why it is load-bearing:** without it, "cheap to re-run" is false and the harness
 dies of neglect. With it, a prompt change shows its cost before it runs.
+
+ADR-065 says how it is built: a decorator over any `LLMProvider`, logging cache hits to
+`llm_calls` as well, and storing only a response that passed schema validation.
 
 ### ADR-038 — Gold labels are JSONL keyed by content hash · accepted
 `eval/gold/*.jsonl`, one file per metric, each line `{id, label, labeled_at,
@@ -827,6 +948,10 @@ produces the same gold set.
 **Volume corrected by ADR-062:** the real corpus is 1,839 posts, not 2,800-4,500, and
 canonicalizing it costs about $0.14 rather than ~$0.35. The four hours and the ~120
 labels are unchanged.
+
+**Refined by the phase 3 design:** costed from measured character counts, the full corpus
+is $0.15 with prompt caching and $0.28 without it, over ~3,000 news items. `$0.14` was the
+optimistic end. `canonicalizer.md` holds the breakdown.
 
 *(Raised as Q8; accepted 2026-09-24.)*
 
@@ -1141,6 +1266,43 @@ from crawling.
 
 *(Accepted 2026-09-28, from the phase 2 entry in `## Discovered`. Amends the arithmetic of
 ADR-040, ADR-052 and ADR-013; overturns none of them.)*
+
+### ADR-063 — The news layer lives in the database; its export is not committed · accepted
+The canonicalizer reads `posts` rows and writes `news`, `news_facets`, `entities`,
+`news_entities` and `tag_candidates`. `meshbowl canon export` dumps those rows as sorted
+JSONL, and that dump is what the "byte-identical twice" criterion compares.
+`eval/exports/` is git-ignored, beside `eval/llm_cache/` and `eval/runs/*.json`.
+
+**Why the database and not a file, unlike phase 2.** ADR-039 already specifies that the
+eval runner replays the pipeline into a scratch schema. `corpus load --schema` exists for
+that. Writing the news layer to a file first would mean a second loader for the same rows
+and two formats to keep in step, and phase 4's "store" step would still be waiting. Phase
+2 wrote files because `raw/` is git-ignored and `posts.jsonl` is the only durable record of
+a capture; nothing in phase 3 has that problem.
+
+**Why the export exists anyway.** Comparing two database states byte for byte needs a
+canonical serialization. The export is that, and it follows `posts.jsonl`'s rules — sorted
+by channel, message id and item index, sorted keys, tight separators, `ensure_ascii=False`
+— because without them "identical twice" is untestable. It omits row ids and timestamps,
+which are not reproducible, and carries the post permalink instead.
+
+**Why it is not committed, with numbers.** Measured on a realistic export generated from
+the frozen corpus: 2.6 MB on disk for ~3,000 items, 443 KB on first commit, and about
++215 KB per later commit that rewrites every sentence — git delta-compresses JSONL well,
+so the fear of "+2.6 MB every time" is unfounded. Twenty prompt iterations would cost about
+4.5 MB against a repository that is 2.2 MB today. That is affordable; the reason to decline
+it is that the file scales with the channel count, not with the iteration count. At the ~40
+channels of ADR-013 the same window is roughly 7 MB per snapshot and at 100 channels closer
+to 18 MB, with one file per frozen week and no way to prune git history afterwards.
+
+**What is given up, and what already covers it.** A committed export would make a prompt
+change a reviewable diff. ADR-039 already owns run-to-run text diffing, in `eval/runs/`
+with an `eval.diff` command, and a local `diff` of two exports covers the rest. The other
+loss is that a fresh clone cannot rebuild the layer for free, since the cache is
+git-ignored too. That costs one cold run — $0.15 to $0.28.
+
+*(Accepted 2026-09-29, from the phase 3 brainstorming session. Follows ADR-039; the
+git-size reasoning parallels ADR-052.)*
 
 ---
 

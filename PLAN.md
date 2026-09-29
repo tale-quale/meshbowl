@@ -41,11 +41,18 @@ taste, so it comes before the first LLM stage — not after.
 
 ## Phase 3 — Canonicalizer and the LLM layer · next
 
+Designs in `docs/epics/llm-layer.md` and `docs/epics/canonicalizer.md`.
+
 - `LLMProvider` interface, OpenRouter implementation, pinned model and provider
-- Content-addressed LLM cache — the thing that makes replay free
-- `llm_calls` logging from the first call, not retrofitted
-- Canonicalizer: post → array of news items with facets, entities, `proposed_tags`
-- Seed facet vocabulary loaded from `configs/facets.yaml`
+- Content-addressed LLM cache as a provider decorator — replay is free for every
+  stage built later, not just this one (ADR-065)
+- `llm_calls` logging from the first call, not retrofitted, cache hits included
+- Facet vocabulary seeded from `configs/facets.yaml` into the database, and read from
+  there — so a promoted value needs no code change
+- Canonicalizer: post → array of news items with facets, entities, `proposed_tags`,
+  written to `news` and friends (ADR-063)
+- An unknown domain becomes `other` plus a queued proposal. No post is dropped for
+  lack of a facet (ADR-064)
 
 **Done when:** the whole frozen corpus is canonicalized for under a dollar, and a
 second run costs nothing and produces byte-identical output.
@@ -110,3 +117,9 @@ personalization, Telethon, Go.
   signal near 40 (ADR-013).
 - Monthly digests are deferred until a month of corpus exists (ADR-027).
 - Batch endpoints are skipped in v1 but the interface stays batch-capable (ADR-034).
+- Much of the corpus is not tech news, so the `domain=other` share that phase 3
+  measures decides two things phase 5 and phase 9 have to settle: whether clustering
+  excludes `other`, and whether the vocabulary needs an entertainment axis value or the
+  channel list needs pruning (ADR-064).
+- Vocabulary promotion is an admin decision today (ADR-020). Automating it once enough
+  candidates exist would amend that ADR, not extend it.
