@@ -707,6 +707,26 @@ against the sweep's 0.3 req/s, so sweep data does not answer questions about it.
 *(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`. Refines ADR-029 and
 follows ADR-050.)*
 
+### ADR-059 — The check list names the commands, not a test count · accepted
+The `## Checks` block in the project `CLAUDE.md` lists `uv run pytest` with no number
+beside it. The per-change count lives in `CHANGELOG.md`, one line per entry, and
+nowhere else.
+
+**Why:** the comment `# 142 tests as of 2026-09-28` was there to tell a missing test
+from a normal run. It never could. Nothing updated it, so it drifted from 142 to 212 —
+70 tests, across five phases — while every task in between passed its own check list. A
+number only a human remembers to bump reads as authoritative and is wrong.
+
+**Alternatives rejected:** a machine-checked floor — a `conftest.py` hook failing the
+run when the collected count drops below a stored number — makes the number honest, but
+guards a failure nothing here has produced. pytest already exits non-zero on a
+collection error and prints skips in its summary, and a deleted test is a deliberate
+line in a diff. The floor buys a bump-on-purpose chore against a risk two existing
+mechanisms already cover. Keeping the number and adding "update it" to the finishing
+step is the design that just failed.
+
+*(Accepted 2026-09-28, from the phase 0 entry in `## Discovered`.)*
+
 ---
 
 ## Evaluation

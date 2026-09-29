@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-09-29 — The check list names the commands, not a test count
+
+The `## Checks` block in the project `CLAUDE.md` carried `# 142 tests as of
+2026-09-28` beside `uv run pytest`. It was there to tell a missing test from a normal
+run, and it never could. Nothing updated it, so it drifted from 142 to 212 — 70 tests
+across five phases — while every task in between passed its own check list. The
+comment is gone, and one line under the block says the count lives here, one entry
+per change (ADR-059).
+
+No machine-checked floor was added. pytest already exits non-zero on a collection
+error and prints skips in its summary, and a deleted test is a deliberate line in a
+diff. Both check commands are unchanged.
+
 ## 2026-09-29 — A snapshot has one writer, and it says so
 
 Two `corpus capture` processes on one snapshot id used to corrupt it quietly. Each

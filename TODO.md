@@ -2,6 +2,16 @@
 
 ## Now
 
+- [x] **[phase 0]** The check list names the commands, not a test count (ADR-059).
+  - `CLAUDE.md`, `## Checks`: strip the test-count comment from the `uv run pytest`
+    line. The `uv run mypy src/meshbowl` comment stays exactly as it is
+  - add one line under the code block: the current test count lives in `CHANGELOG.md`,
+    one entry per change, and is deliberately not repeated here
+  - no test, no `conftest.py` hook, no pytest or mypy config change. ADR-059 rejects
+    the machine-checked floor, so adding one is out of scope
+  **Done when:** no line in `CLAUDE.md` states a test count, both check commands are
+  unchanged, and `uv run pytest` and `uv run mypy src/meshbowl` both still pass.
+
 - [x] **[phase 2]** One capture owns a snapshot, and says so in a heartbeat (ADR-058).
   Design: `docs/epics/frozen-corpus.md`, section "One writer at a time".
   - `pipeline/corpus.py`: a `CaptureLock` dataclass — `host`, `pid`, `started_at`,
@@ -209,11 +219,6 @@
   failures of a silent spell are invisible unless a third follows. ADR-057 gave
   `record_slow_response` a `slow_fetch_tolerated` line for exactly this reason;
   the older signal never got one. Noticed while writing the two side by side.
-
-- [phase 0] The project `CLAUDE.md` check list says "142 tests as of
-  2026-09-28". The suite held 192 before this task and holds 193 after it. The
-  number has been stale since phase 1 and nothing updates it, so it cannot be
-  used to tell a missing test from a normal run.
 
 - [phase 2] The corpus is roughly half the size every estimate assumed. The real
   14-day capture of all 14 channels is 164 pages and 1,839 posts, against ADR-040's
