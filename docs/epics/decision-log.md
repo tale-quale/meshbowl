@@ -898,6 +898,60 @@ between the two.
 
 *(Accepted 2026-09-28.)*
 
+### ADR-058 — One capture owns a snapshot, and says so in a heartbeat · accepted
+`corpus capture` writes `capture.lock` into the snapshot root: JSON holding the host,
+the process id, `started_at` and `heartbeat_at`, flushed through a temp file and an
+atomic rename like the manifest beside it. The heartbeat is refreshed once per page,
+fetched or replayed. A capture that finds a marker whose heartbeat is younger than 120
+seconds prints who holds the snapshot and how long ago they moved, and exits non-zero
+having touched nothing. A capture that finds an older one takes ownership and continues
+as an ordinary resume. The marker is git-ignored and removed on any controlled exit,
+including a stop on an open breaker or a spent budget.
+
+Ownership is re-checked, not merely presence: a running capture whose next heartbeat
+finds a marker that is no longer its own aborts immediately. A wrongful takeover — a
+suspended laptop makes a live owner look stale — therefore costs the old process its
+next page instead of costing the snapshot.
+
+`corpus verify` additionally reports raw files that no manifest record names, as an
+`ArchiveProblem` like any other, so an orphaned page is a non-zero exit rather than
+dead weight nobody sees.
+
+**Why:** two `corpus capture` processes on one snapshot id corrupt it silently. Each
+reads the manifest once, holds it in memory, and rewrites the whole file at every
+channel boundary, so the last writer wins and the other's journal entries are gone
+while both have already written their raw files. Observed on 2026-09-28: a stopped
+capture's child process was still running when a second was started, and three
+`remedia` pages ended with a stored sha256 that did not match the file beside them.
+
+The mild symptom is that mismatch, which `verify` catches. The severe one is that
+`read_archive` walks `manifest.pages` and not `raw/`, so pages whose records were
+overwritten away are invisible: if each process covered some channels, the surviving
+manifest holds one set, `posts.jsonl` is derived from that set alone, `finished_at` is
+stamped, and **`verify` passes on a corpus that is quietly a fraction of its intended
+size**. Nothing in the snapshot directory marked a capture as in progress.
+
+**Why a heartbeat rather than a flag:** the failure was not a crash. It was a human
+believing a process had stopped when it had not. A `--force` flag hands that same
+judgement back to the person who already made it wrong once; a heartbeat gives it to an
+observable fact instead. 120 seconds is roughly a fourfold margin over the longest
+legitimate gap — one token-bucket wait plus one HTTP timeout, about 25 seconds at the
+backfill rate. A breaker trip needs no allowance: capture stops the run and exits
+rather than waiting in process.
+
+**Alternatives rejected:** merging the manifest on every write preserves journal
+entries but leaves two processes fetching the same page, writing different bytes to one
+path, and doubling the request rate at a source ADR-029 exists to be polite to.
+Reporting orphans without preventing the collision leaves the vanished-channel case
+verifying clean, which is the dangerous half. A process-id liveness check is awkward on
+Windows without a new dependency, and a process id can be reused. A work queue with
+several fetching workers was considered and does not apply: the global bucket fixes the
+schedule at 1 req/5s, so more workers buy no speed, and — since the bucket is
+per-process where the breaker and budget are not — they would multiply the rate at the
+source instead.
+
+*(Accepted 2026-09-28, from the phase 2 entry in `## Discovered`. Refines ADR-054.)*
+
 ---
 
 ## Scope and legal

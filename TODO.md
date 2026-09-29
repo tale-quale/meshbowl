@@ -2,6 +2,49 @@
 
 ## Now
 
+- [x] **[phase 2]** One capture owns a snapshot, and says so in a heartbeat (ADR-058).
+  Design: `docs/epics/frozen-corpus.md`, section "One writer at a time".
+  - `pipeline/corpus.py`: a `CaptureLock` dataclass — `host`, `pid`, `started_at`,
+    `heartbeat_at` — with `to_json` / `from_json` like `PageRecord`
+  - `Snapshot`: `lock_path` (`capture.lock` in the root), `read_lock`, `write_lock`
+    and `clear_lock`. `write_lock` goes through a temp file and `os.replace`, reusing
+    the pattern `write_manifest` already uses
+  - `STALE_LOCK_S = 120.0`, with the arithmetic in a comment: one bucket wait plus one
+    HTTP timeout is ~25s at the backfill rate, so this is a fourfold margin
+  - `Capture.run` claims the snapshot before anything else, including before the first
+    `write_manifest`. A marker with a heartbeat younger than `STALE_LOCK_S` raises a
+    new `CaptureInProgress` carrying host, pid and the age of the heartbeat. An older
+    one is overwritten and the run proceeds
+  - the heartbeat is refreshed once per page in `_walk`, replayed or fetched, not only
+    at channel boundaries
+  - **ownership check**: refreshing the heartbeat re-reads the marker first. A marker
+    whose `host`/`pid` is no longer ours raises `CaptureInProgress` and stops the run,
+    so a wrongful takeover costs one page rather than the snapshot
+  - `clear_lock` on every controlled exit: a finished run, and a run that breaks out on
+    `circuit_open` or `budget_exhausted`. A crash leaves the marker on purpose
+  - `cli.py`: `CaptureInProgress` prints one line naming the host, the pid and how long
+    ago the heartbeat moved, and exits non-zero. It is not a traceback
+  - `.gitignore`: `eval/corpus/*/capture.lock`. Everything in a snapshot except `raw/`
+    is committed today, so without this the marker would be
+  - `read_archive` gains an orphan pass: raw files under `raw/` that no manifest record
+    names become `ArchiveProblem(name, "not in the manifest")`. `verify` already turns
+    any problem into a non-zero exit. Measured 2026-09-28: both committed snapshots are
+    clean, 164 of 164 and 2 of 2, so nothing existing starts failing
+  - tests in `tests/test_corpus.py`, with the existing fake clock and no real second
+    process:
+    - a capture writes the marker at the start and removes it at the end
+    - a second capture against a fresh marker raises `CaptureInProgress` and issues
+      zero requests
+    - a marker older than `STALE_LOCK_S` is taken over, and the run resumes normally
+    - a capture whose marker is replaced mid-run stops with `CaptureInProgress`
+    - a run stopping on `circuit_open` still clears the marker
+    - `verify` fails on a raw file absent from the manifest, and the message names it
+    - a crash leaves the marker behind — assert it survives an exception from `_walk`
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, `corpus verify` still exits 0 on both committed snapshots, and
+  `git status` stays clean after a capture run — the marker never shows up as an
+  untracked file.
+
 - [x] **[phase 1]** A slow page trips the breaker only after three in a row (ADR-057).
   Design: `docs/epics/throttle-detection.md`.
   - `configs/scraping.yaml`: new `detection.slow_consecutive: 3`, with a comment
@@ -143,6 +186,24 @@
 
 ## Discovered
 
+- [phase 2] `corpus capture` on a finished snapshot rewrites its committed
+  `manifest.json` while reporting that there is nothing to do. It replays every
+  page from `raw/`, makes zero requests, prints "snapshot complete" — and then
+  writes a fresh `finished_at` and, since ADR-057, adds `"duration_ms": null` to
+  all 164 page records. Observed on 2026-09-29: 329 insertions and 165 deletions
+  against the committed file, from a run that fetched nothing. A frozen corpus
+  that a no-op command modifies is not frozen. The `finished_at` rewrite predates
+  ADR-057; the new field only made it visible in the diff.
+
+- [phase 9] The token bucket is per process; the breaker and the daily budget
+  are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open
+  breaker and the request budget are shared across processes, but
+  `TokenBucket(rate, burst)` is plain in-memory state. One crawler at a time
+  makes that correct today. ADR-030 schedules a 30-minute sweep and a 10-minute
+  metrics worker, and two such processes would be two requests per interval at
+  the source — the per-channel-parallelism mistake ADR-029 was written to
+  prevent, arrived at from the process side instead.
+
 - [phase 1] A tolerated silent fetch leaves no trace. `record_no_response`
   increments its counter and returns, with no log line, so the first two
   failures of a silent spell are invisible unless a third follows. ADR-057 gave
@@ -167,15 +228,6 @@
   This touches ADR-040 (labeling volume and the ~$0.35 canonicalization estimate),
   ADR-052 (the size argument for keeping raw HTML out of git) and ADR-013 (what 14
   channels can support as a coverage signal).
-
-- [phase 2] Two `corpus capture` processes on one snapshot id corrupt it silently.
-  Each holds its own in-memory manifest and writes the whole file atomically, so
-  the last writer wins and the other's journal entries are lost, while both have
-  already written their raw files. Observed on 2026-09-28: a stopped capture's
-  child process kept running while a second was started, and three `remedia` pages
-  ended with a stored sha256 that did not match the file beside it. `corpus verify`
-  caught all three. Repaired by deleting those files and re-running, which
-  re-fetched them. Nothing in the snapshot directory marks a capture as in progress.
 
 - [phase 8] `cyberpolice_rus` is 40% forwards (4 of 10 posts on the sampled page).
   Under ADR-011 a forwarder can never be credited as origin, so as a source it may

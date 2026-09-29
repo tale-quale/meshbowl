@@ -25,6 +25,11 @@ models/
 eval/corpus/*/raw/**
 !eval/corpus/fixture_*/raw/**
 
+# Says which process is capturing a snapshot right now (ADR-058). Runtime
+# state, not corpus data -- and everything in a snapshot except raw/ is
+# committed, so without this rule the marker would be too.
+eval/corpus/*/capture.lock
+
 # OS / editors
 .DS_Store
 Thumbs.db

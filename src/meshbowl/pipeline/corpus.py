@@ -32,9 +32,10 @@ import gzip
 import hashlib
 import json
 import os
+import socket
 import zlib
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,15 @@ MANIFEST_VERSION = 1
 
 WINDOW_DAYS = 14
 """The corpus window ADR-040 sizes the labeling session against."""
+
+STALE_LOCK_S = 120.0
+"""How long a marker may go unrefreshed before another capture takes it over.
+
+The longest legitimate gap between heartbeats is one token-bucket wait plus one HTTP
+timeout -- about 25s at the backfill rate of 1 req/5s, so this is a fourfold margin. A
+breaker trip needs no allowance: capture stops the run rather than waiting in process
+(ADR-058).
+"""
 
 log = structlog.get_logger(__name__)
 
@@ -410,14 +420,115 @@ class Snapshot:
         without one, it would leave a truncated file and the resume would have to
         decide what half a journal means.
         """
+        self._write_atomic(self.manifest_path, manifest.to_json())
+
+    @property
+    def lock_path(self) -> Path:
+        """``capture.lock``: who is writing this snapshot right now (ADR-058)."""
+        return self.root / "capture.lock"
+
+    def read_lock(self) -> CaptureLock | None:
+        """The current marker, or ``None`` when there is none to be read.
+
+        A marker that cannot be parsed counts as absent. It names no owner, so it
+        cannot be the reason to refuse a capture, and whatever left it that way is
+        long gone.
+        """
+        if not self.lock_path.exists():
+            return None
+        try:
+            raw = json.loads(self.lock_path.read_text(encoding="utf-8"))
+            return CaptureLock.from_json(raw)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def write_lock(self, lock: CaptureLock) -> None:
+        self._write_atomic(self.lock_path, lock.to_json())
+
+    def clear_lock(self) -> None:
+        self.lock_path.unlink(missing_ok=True)
+
+    def _write_atomic(self, path: Path, payload: dict[str, Any]) -> None:
+        """Write JSON through a temp file plus ``os.replace``.
+
+        Shared by the journal and the marker. Both are read by a process that may
+        arrive halfway through a write, and neither has a use for half a file.
+        """
         self.root.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(manifest.to_json(), ensure_ascii=False, indent=2) + "\n"
-        tmp = self.root / f"{self.manifest_path.name}.tmp"
+        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        tmp = self.root / f"{path.name}.tmp"
         with tmp.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(payload)
+            handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, self.manifest_path)
+        os.replace(tmp, path)
+
+
+# ----------------------------------------------------------------------- the marker
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureLock:
+    """Who is writing this snapshot right now (ADR-058).
+
+    Identity is ``host`` plus ``pid`` plus ``started_at``. The last one matters: a
+    process id is reused, and without it a new process could inherit a dead one's
+    claim on the same machine.
+    """
+
+    host: str
+    pid: int
+    started_at: datetime
+    heartbeat_at: datetime
+
+    @classmethod
+    def claim(cls, now: datetime) -> CaptureLock:
+        return cls(host=socket.gethostname(), pid=os.getpid(), started_at=now, heartbeat_at=now)
+
+    def beat(self, now: datetime) -> CaptureLock:
+        return replace(self, heartbeat_at=now)
+
+    def holds(self, marker: CaptureLock | None) -> bool:
+        """Is ``marker`` still the claim this object made?"""
+        if marker is None:
+            return False
+        return (marker.host, marker.pid, marker.started_at) == (
+            self.host,
+            self.pid,
+            self.started_at,
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "host": self.host,
+            "pid": self.pid,
+            "started_at": to_iso(self.started_at),
+            "heartbeat_at": to_iso(self.heartbeat_at),
+        }
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any]) -> CaptureLock:
+        return cls(
+            host=str(raw["host"]),
+            pid=int(raw["pid"]),
+            started_at=from_iso(raw["started_at"]),
+            heartbeat_at=from_iso(raw["heartbeat_at"]),
+        )
+
+
+class CaptureInProgress(RuntimeError):
+    """Another capture owns this snapshot, or took it while we were working."""
+
+    def __init__(self, snapshot_id: str, owner: CaptureLock | None, age_s: float | None) -> None:
+        if owner is None:
+            detail = "its capture.lock was removed by something else"
+        else:
+            seen = "never" if age_s is None else f"{age_s:.0f}s ago"
+            detail = f"{owner.host} pid {owner.pid} holds it, heartbeat {seen}"
+        super().__init__(f"{snapshot_id}: {detail}")
+        self.snapshot_id = snapshot_id
+        self.owner = owner
+        self.age_s = age_s
 
 
 # --------------------------------------------------------------------------- aliases
@@ -558,9 +669,13 @@ class Capture:
         self._rate_per_s = rate_per_s
         self._seeds = tuple(load_seed_channels() if seeds is None else seeds)
         self._now = now
+        self._lock: CaptureLock | None = None
 
     async def run(self, channels: Sequence[str] | None = None) -> CaptureReport:
         names = resolve_usernames(channels, self._seeds)
+        # Claimed before the manifest is read, let alone written: everything below
+        # this line assumes one writer (ADR-058).
+        self._lock = self._claim()
         existing = self._existing_manifest()
         manifest = existing or Manifest(
             window=self._window,
@@ -622,7 +737,49 @@ class Capture:
         report.finished_at = self._now()
         manifest.finished_at = report.finished_at
         self._snapshot.write_manifest(manifest)
+        # Released on any controlled exit, including a stop on an open breaker or a
+        # spent budget. A crash leaves the marker behind on purpose: that is the
+        # case the heartbeat exists to resolve, and clearing it here in a `finally`
+        # would throw away the only evidence a run ever started.
+        self._snapshot.clear_lock()
+        self._lock = None
         return report
+
+    def _claim(self) -> CaptureLock:
+        """Take the snapshot, or refuse to start (ADR-058)."""
+        marker = self._snapshot.read_lock()
+        now = self._now()
+        if marker is not None:
+            age_s = (now - marker.heartbeat_at).total_seconds()
+            if age_s < STALE_LOCK_S:
+                raise CaptureInProgress(self._snapshot.id, marker, age_s)
+            log.warning(
+                "corpus_lock_taken_over",
+                snapshot=self._snapshot.id,
+                host=marker.host,
+                pid=marker.pid,
+                silent_for_s=round(age_s, 1),
+            )
+        lock = CaptureLock.claim(now)
+        self._snapshot.write_lock(lock)
+        return lock
+
+    def _heartbeat(self) -> None:
+        """Refresh the marker, and stop if it is no longer ours.
+
+        Checking ownership rather than mere presence is what bounds a wrongful
+        takeover -- a suspended machine can make a live owner look stale -- to the
+        cost of one page instead of the cost of the snapshot.
+        """
+        lock = self._lock
+        if lock is None:  # pragma: no cover - run() claims before anything else
+            return
+        marker = self._snapshot.read_lock()
+        if not lock.holds(marker):
+            age_s = None if marker is None else (self._now() - marker.heartbeat_at).total_seconds()
+            raise CaptureInProgress(self._snapshot.id, marker, age_s)
+        self._lock = lock.beat(self._now())
+        self._snapshot.write_lock(self._lock)
 
     def _existing_manifest(self) -> Manifest | None:
         manifest = self._snapshot.read_manifest()
@@ -674,6 +831,11 @@ class Capture:
                 # claims fewer pages than the archive holds (ADR-054).
                 self._snapshot.write_manifest(manifest)
                 result.fetched += 1
+
+            # Once per page, replayed or fetched: a replay-only resume does no
+            # network work at all, and would otherwise look exactly like a dead
+            # process to whoever arrives next.
+            self._heartbeat()
 
             result.canonical = record.channel
             result.pages += 1
@@ -831,7 +993,27 @@ def read_archive(
             problems.append(ArchiveProblem(name, f"{type(exc).__name__}: {exc}"))
             continue
         posts.extend(page.posts)
+    problems.extend(_orphans(snapshot, manifest))
     return posts, problems
+
+
+def _orphans(snapshot: Snapshot, manifest: Manifest) -> list[ArchiveProblem]:
+    """Stored pages the journal does not name (ADR-058).
+
+    The derivation above walks ``manifest.pages``, never the directory, so a page
+    on disk without a record contributes nothing and is invisible to every other
+    check. That is the quiet half of two captures racing: the loser's pages are
+    still archived, and only their journal entries were overwritten away.
+    """
+    recorded = {
+        (normalize_username(record.channel), snapshot.raw_path(record.channel, record.cursor).name)
+        for record in manifest.pages
+    }
+    return [
+        ArchiveProblem(f"raw/{path.parent.name}/{path.name}", "not in the manifest")
+        for path in sorted(snapshot.raw_dir.rglob("*.html.gz"))
+        if (path.parent.name, path.name) not in recorded
+    ]
 
 
 @dataclass(slots=True)

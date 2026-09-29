@@ -35,6 +35,7 @@ eval/corpus/2026-10-01_2026-10-14/
     raw/<channel>/<cursor>.html.gz     exact page bytes, git-ignored
     posts.jsonl                        one parsed post per line, committed
     manifest.json                      provenance and resume state, committed
+    capture.lock                       who is writing right now, git-ignored
 ```
 
 `raw/` is authoritative. `posts.jsonl` is derived from it and can always be rebuilt.
@@ -95,6 +96,11 @@ meshbowl corpus verify <id>
 Re-parses every file in `raw/` and compares the result to the committed
 `posts.jsonl`, byte for byte. This is the phase-2 acceptance test made runnable.
 
+It also reports raw files that no manifest record names. A page on disk that the
+journal does not know about contributes nothing to `posts.jsonl` and is invisible to
+every other check, because the derivation walks the manifest rather than the
+directory. Both committed snapshots are clean — 164 of 164 and 2 of 2.
+
 It needs `raw/`, which is git-ignored, so it runs where the capture ran — not from a
 fresh clone. That is the cost of ADR-052, accepted knowingly.
 
@@ -148,6 +154,54 @@ Without this, a trip at minute 35 costs the whole run — and the retry would ca
 
 ---
 
+## One writer at a time
+
+Resume makes re-running safe. It does not make running *twice at once* safe, and for a
+while nothing did (ADR-058).
+
+Two captures on one snapshot id each read the manifest once, hold it in memory, and
+rewrite the whole file at every channel boundary. The write is atomic, so the file is
+never torn — but the last writer wins, and the other's journal entries are gone while
+both have already written their raw pages.
+
+That produces two symptoms, and the quiet one is worse:
+
+- **a hash mismatch**, when both fetch the same `(channel, cursor)` and write different
+  bytes to one path while the surviving record names the other write's hash. `verify`
+  catches this
+- **vanished channels**, when the surviving manifest simply lacks what the other
+  process recorded. `posts.jsonl` is then derived from what is left, `finished_at` is
+  stamped as usual, and `verify` passes. The corpus is a fraction of its intended size
+  and nothing says so
+
+So a capture announces itself. `capture.lock` holds the host, the process id,
+`started_at` and `heartbeat_at`, written through a temp file and an atomic rename like
+the manifest. The heartbeat moves once per page, fetched or replayed.
+
+A second capture reads it and decides:
+
+| What it finds | What it does |
+|---|---|
+| No marker | Writes its own and proceeds |
+| Heartbeat younger than 120s | Prints who holds the snapshot and how long ago they moved; exits non-zero, touching nothing |
+| Heartbeat older than 120s | Takes ownership and continues as an ordinary resume |
+
+120 seconds is about four times the longest legitimate gap: one token-bucket wait plus
+one HTTP timeout, roughly 25 seconds at the backfill rate. A breaker trip needs no
+allowance, because capture stops the run rather than waiting in process.
+
+**Ownership is re-checked, not just presence.** A running capture whose next heartbeat
+finds a marker that is not its own aborts at once. A sleeping laptop can make a live
+owner look stale, and this is what makes that cost the old process one page instead of
+costing the snapshot.
+
+**Why a heartbeat and not a `--force` flag.** The incident behind this was not a crash.
+It was a person believing a process had stopped when its child was still fetching. A
+flag hands that judgement back to the human who already got it wrong; a heartbeat gives
+it to something observable.
+
+---
+
 ## File formats
 
 ### `posts.jsonl`
@@ -187,6 +241,9 @@ not travel through git.
 | A page parses to zero posts | Same: soft block, not an empty channel |
 | An alias username is passed | Fetched under its canonical name; `zadrot` and `d_code` are never captured twice |
 | Re-running a finished capture | No requests. Reports the snapshot is complete |
+| A second capture while one is running | Refused, non-zero, nothing touched — the marker's heartbeat is fresh |
+| A marker left by a crash | Taken over after 120s of silence; the run continues as a resume |
+| A raw file the manifest does not name | `verify` reports it and exits non-zero |
 
 ---
 

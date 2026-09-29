@@ -26,6 +26,7 @@ from meshbowl.pipeline.collector import Collector, SweepReport, seed_channels
 from meshbowl.pipeline.corpus import (
     CORPUS_ROOT,
     Capture,
+    CaptureInProgress,
     CaptureReport,
     Snapshot,
     Window,
@@ -145,6 +146,11 @@ async def cmd_corpus_capture(
     try:
         capture = Capture(adapter, snapshot, window, rate_per_s=limits.backfill_per_s)
         report = await capture.run(channels or None)
+    except CaptureInProgress as exc:
+        # One line, not a traceback: this is an expected answer, not a fault.
+        print(exc)
+        print("wait for it to finish, or for its heartbeat to go quiet, then re-run")
+        return 1
     finally:
         await adapter.aclose()
     _print_capture(report, snapshot)

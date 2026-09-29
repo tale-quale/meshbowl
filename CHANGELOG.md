@@ -1,5 +1,48 @@
 # Changelog
 
+## 2026-09-29 — A snapshot has one writer, and it says so
+
+Two `corpus capture` processes on one snapshot id used to corrupt it quietly. Each
+read the manifest once, held it in memory, and rewrote the whole file at every
+channel boundary, so the last writer won and the other's journal entries were gone
+while both had already archived their pages (ADR-058).
+
+The mild symptom was the one you saw: three `remedia` pages whose stored hash did
+not match the file beside them. The severe one is that `read_archive` walks
+`manifest.pages` and never the directory, so pages whose records were overwritten
+away are invisible. If each process covered some channels, `posts.jsonl` gets built
+from whatever survived, `finished_at` is stamped, and `corpus verify` **passes** on
+a corpus that is quietly a fraction of its intended size.
+
+A capture now writes `capture.lock` into the snapshot: host, process id,
+`started_at` and `heartbeat_at`, through the same temp-file-and-rename the manifest
+uses. The heartbeat moves once per page, replayed or fetched. A capture that finds a
+marker younger than 120 seconds prints who holds the snapshot and exits 1 without
+touching anything. An older one it takes over and continues as a normal resume.
+
+The marker is checked for **ownership**, not just presence: a running capture whose
+next heartbeat finds a marker that is not its own stops at once. A sleeping laptop
+can make a live owner look stale, and this is what keeps that costing one page
+instead of the snapshot.
+
+**Why a heartbeat and not a `--force` flag.** The incident was not a crash. It was a
+process believed stopped whose child was still fetching. A flag hands that judgement
+back to the person who already got it wrong; a heartbeat gives it to something
+observable. The cost is that an interrupted capture must go quiet for two minutes
+before it can be resumed. 120 seconds is about four times the longest honest gap —
+one bucket wait plus one HTTP timeout, roughly 25 seconds at the backfill rate.
+
+`corpus verify` also reports stored pages the manifest does not name. That is what an
+orphaned page from a race looks like, and nothing used to see it. Both committed
+snapshots are clean: 164 of 164, and 2 of 2.
+
+Confirmed end to end, not only in tests: a capture against a snapshot holding a fresh
+marker printed `other-machine pid 4242 holds it, heartbeat 2s ago` and exited 1,
+making no request. The same command against an eight-minute-old marker took it over
+and replayed all 164 pages with zero requests.
+
+212 tests pass, up from 204. `mypy src/meshbowl` exits 0.
+
 ## 2026-09-28 — A slow page no longer stops the crawl on its own
 
 `slow_response` needed one crossing to open the circuit breaker. It now needs three

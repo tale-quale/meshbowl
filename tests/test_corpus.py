@@ -21,6 +21,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -36,7 +37,10 @@ from meshbowl.db.models import Channel, Post
 from meshbowl.pipeline.collector import SeedChannel, content_sha256, find_erid
 from meshbowl.pipeline.corpus import (
     CORPUS_ROOT,
+    STALE_LOCK_S,
     Capture,
+    CaptureInProgress,
+    CaptureLock,
     Manifest,
     PageRecord,
     Snapshot,
@@ -775,6 +779,12 @@ async def test_resume_finishes_a_capture_without_requesting_any_url_twice(
     assert partial is not None
     assert len(partial.pages) == 7
     assert partial.finished_at is None  # a run in progress has no end
+    assert snapshot.read_lock() is not None  # a crash keeps its marker (ADR-058)
+
+    # Stands for the operator waiting out the staleness window. The clock here is
+    # frozen, so a takeover cannot be expressed by time; what the marker does on its
+    # own is covered by the marker tests below, and this one is about resume.
+    snapshot.clear_lock()
 
     rest = FakeSource(page_size=5)
     rest.add("alpha", DAILY)
@@ -999,6 +1009,18 @@ def test_verify_fails_when_an_archived_page_is_gone(tmp_path: Path) -> None:
     assert [problem.reason for problem in report.problems] == ["missing"]
 
 
+def test_verify_fails_on_a_stored_page_the_manifest_does_not_name(tmp_path: Path) -> None:
+    """ADR-058: the quiet half of two captures racing leaves exactly this."""
+    snapshot = copy_fixture_snapshot(tmp_path)
+    orphan = snapshot.raw_path("exploitex", 4242)
+    orphan.write_bytes(snapshot.raw_path("exploitex", None).read_bytes())
+
+    report = verify_snapshot(snapshot)
+    assert not report.ok
+    assert [problem.reason for problem in report.problems] == ["not in the manifest"]
+    assert report.problems[0].path.endswith("4242.html.gz")
+
+
 def test_verify_needs_a_manifest(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         verify_snapshot(Snapshot(tmp_path / "nothing"))
@@ -1114,6 +1136,171 @@ async def test_a_scratch_schema_name_must_be_a_plain_identifier(
     """The name goes into DDL, which no parameter binding can carry."""
     with pytest.raises(SystemExit):
         await prepare_schema(session, 'public"; DROP TABLE posts; --')
+
+
+# ------------------------------------------------------ one writer at a time (ADR-058)
+
+
+class WatchesTheMarker(FakeSource):
+    """Records whether ``capture.lock`` exists while each page is served."""
+
+    def __init__(self, snapshot: Snapshot, page_size: int = 5) -> None:
+        super().__init__(page_size=page_size)
+        self._snapshot = snapshot
+        self.seen: list[bool] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(self._snapshot.lock_path.exists())
+        return super().__call__(request)
+
+
+class StealsTheMarker(FakeSource):
+    """Another capture claims the snapshot after a set number of pages."""
+
+    def __init__(self, snapshot: Snapshot, steal_after: int, page_size: int = 5) -> None:
+        super().__init__(page_size=page_size)
+        self._snapshot = snapshot
+        self._steal_after = steal_after
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        response = super().__call__(request)
+        if len(self.requests) == self._steal_after:
+            self._snapshot.write_lock(
+                CaptureLock(host="elsewhere", pid=1, started_at=NOW, heartbeat_at=NOW)
+            )
+        return response
+
+
+async def test_a_capture_holds_the_marker_throughout_and_clears_it_at_the_end(
+    tmp_path: Path,
+) -> None:
+    snapshot = Snapshot(tmp_path / WINDOW.id)
+    source = WatchesTheMarker(snapshot)
+    source.add("alpha", DAILY)
+    capture, _, adapter = capture_over(source, tmp_path)
+    try:
+        await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    assert source.seen and all(source.seen)
+    assert not snapshot.lock_path.exists()
+
+
+async def test_a_second_capture_refuses_while_the_heartbeat_is_fresh(tmp_path: Path) -> None:
+    """The failure this exists for: two writers on one manifest, last one wins."""
+    snapshot = Snapshot(tmp_path / WINDOW.id)
+    snapshot.write_lock(CaptureLock.claim(NOW))
+
+    source = FakeSource(page_size=5)
+    source.add("alpha", DAILY)
+    capture, _, adapter = capture_over(source, tmp_path)
+    try:
+        with pytest.raises(CaptureInProgress) as caught:
+            await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    assert source.requests == []
+    assert not snapshot.manifest_path.exists()  # nothing was touched at all
+    assert caught.value.owner is not None and caught.value.owner.pid == os.getpid()
+
+
+async def test_a_marker_gone_quiet_is_taken_over(tmp_path: Path) -> None:
+    snapshot = Snapshot(tmp_path / WINDOW.id)
+    snapshot.write_lock(CaptureLock.claim(NOW - timedelta(seconds=STALE_LOCK_S + 1)))
+
+    source = FakeSource(page_size=5)
+    source.add("alpha", DAILY)
+    capture, _, adapter = capture_over(source, tmp_path)
+    try:
+        report = await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    assert report.channels[0].stop == StopReason.WINDOW_EDGE
+    assert not snapshot.lock_path.exists()
+
+
+async def test_a_marker_still_warm_is_not_taken_over(tmp_path: Path) -> None:
+    """One second inside the window is still inside it."""
+    snapshot = Snapshot(tmp_path / WINDOW.id)
+    snapshot.write_lock(CaptureLock.claim(NOW - timedelta(seconds=STALE_LOCK_S - 1)))
+
+    source = FakeSource(page_size=5)
+    source.add("alpha", DAILY)
+    capture, _, adapter = capture_over(source, tmp_path)
+    try:
+        with pytest.raises(CaptureInProgress):
+            await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    assert source.requests == []
+
+
+async def test_a_capture_stops_when_something_else_takes_its_marker(tmp_path: Path) -> None:
+    """A wrongful takeover costs the old process one page, not the snapshot."""
+    snapshot = Snapshot(tmp_path / WINDOW.id)
+    source = StealsTheMarker(snapshot, steal_after=2)
+    source.add("alpha", DAILY)
+    capture, _, adapter = capture_over(source, tmp_path)
+    try:
+        with pytest.raises(CaptureInProgress):
+            await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    assert len(source.requests) == 2
+    marker = snapshot.read_lock()
+    assert marker is not None and marker.host == "elsewhere"
+
+
+async def test_a_crash_leaves_the_marker_behind(tmp_path: Path) -> None:
+    """On purpose. Clearing it in a ``finally`` would throw away the only evidence
+    that a run ever started, which is what the heartbeat is there to judge."""
+    source = FlakySource(fail_after=2, page_size=5)
+    source.add("alpha", DAILY)
+    capture, snapshot, adapter = capture_over(source, tmp_path)
+    try:
+        with pytest.raises(Interrupted):
+            await capture.run(["alpha"])
+    finally:
+        await adapter.aclose()
+
+    marker = snapshot.read_lock()
+    assert marker is not None and marker.pid == os.getpid()
+
+
+async def test_a_run_that_stops_on_a_spent_budget_still_clears_the_marker(
+    tmp_path: Path,
+) -> None:
+    """A controlled stop is not a crash: the snapshot is released for the resume."""
+    source = FakeSource(page_size=5)
+    for name in ("alpha", "beta"):
+        source.add(name, DAILY)
+
+    clock = FakeClock()
+    limits = ScrapeLimits(daily_requests=3)
+    adapter = TmeWebAdapter(
+        make_client(limits, transport=httpx.MockTransport(source)),
+        limits=limits,
+        bucket=TokenBucket(limits.backfill_per_s, clock=clock, sleep=clock.sleep),
+        breaker=CircuitBreaker(
+            MemoryBreakerStore(clock=clock), limits, clock=clock, now=lambda: NOW
+        ),
+        now=lambda: NOW,
+        monotonic=FakeMonotonic(),
+    )
+    snapshot = Snapshot(tmp_path / WINDOW.id)
+    capture = Capture(adapter, snapshot, WINDOW, seeds=(), now=lambda: NOW)
+    try:
+        report = await capture.run(["alpha", "beta"])
+    finally:
+        await adapter.aclose()
+
+    assert report.channels[0].stop.startswith("budget_exhausted")
+    assert not snapshot.lock_path.exists()
 
 
 # ---------------------------------------------- what a replay may and may not stop on
