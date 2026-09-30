@@ -558,9 +558,7 @@ async def test_three_silent_fetches_open_the_breaker_and_only_the_third_is_flagg
 
     assert fourth.skipped is not None and fourth.skipped.startswith("circuit_open:")
 
-    rows = (
-        (await session.execute(select(FetchLog).order_by(FetchLog.id))).scalars().all()
-    )
+    rows = (await session.execute(select(FetchLog).order_by(FetchLog.id))).scalars().all()
     assert len(rows) == 3  # the skipped fetch never happened, so it logs nothing
     assert [row.status_code for row in rows] == [None, None, None]
     assert all("ConnectError" in (row.error or "") for row in rows)

@@ -451,9 +451,7 @@ class CircuitBreaker:
 
     async def record_success(self, host: str) -> None:
         """Forget the consecutive trip, failure *and* slow counts after a healthy fetch."""
-        await self._store.delete(
-            self._trips_key(host), self._fails_key(host), self._slow_key(host)
-        )
+        await self._store.delete(self._trips_key(host), self._fails_key(host), self._slow_key(host))
 
     def _alert(self, host: str, signal: str, trips: int, delay: float) -> None:
         # ADR-029 also wants an admin alert; the bot that would deliver it is

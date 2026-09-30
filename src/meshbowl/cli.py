@@ -345,9 +345,7 @@ def main(argv: list[str] | None = None) -> int:
                 return await cmd_seed_channels()
             if args.command == "corpus":
                 if args.corpus_command == "capture":
-                    return await cmd_corpus_capture(
-                        args.window_from, args.window_to, args.channels
-                    )
+                    return await cmd_corpus_capture(args.window_from, args.window_to, args.channels)
                 if args.corpus_command == "load":
                     return await cmd_corpus_load(args.snapshot_id, args.schema)
                 return await cmd_corpus_verify(args.snapshot_id)

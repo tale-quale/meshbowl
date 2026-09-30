@@ -582,9 +582,7 @@ def alias_map(seeds: Sequence[SeedChannel]) -> dict[str, str]:
     return mapping
 
 
-def resolve_usernames(
-    names: Sequence[str] | None, seeds: Sequence[SeedChannel]
-) -> tuple[str, ...]:
+def resolve_usernames(names: Sequence[str] | None, seeds: Sequence[SeedChannel]) -> tuple[str, ...]:
     """Canonical usernames to capture, in order, with no channel listed twice.
 
     Aliases are collapsed *before* fetching, so ``zadrot`` and ``d_code`` are
@@ -1047,6 +1045,8 @@ class Capture:
             size_bytes=record.bytes,
         )
         return page, record
+
+
 # --------------------------------------------------------------------- the archive
 
 

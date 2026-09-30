@@ -2,53 +2,6 @@
 
 ## Now
 
-- [x] **[phase 3]** The LLM layer: provider, pinning, cache, cost and `llm_calls`
-  (ADR-033, ADR-034, ADR-037, ADR-065). Design: `docs/epics/llm-layer.md`.
-  - new `src/meshbowl/llm/base.py`: `LLMRequest`, `LLMUsage`, `LLMResult` as frozen
-    slotted dataclasses, and the `LLMProvider` Protocol with `complete` and
-    `complete_many`. `complete_many` is what keeps the interface batch-capable under
-    ADR-034; v1 implements it as bounded concurrency, not a batch endpoint
-  - `LLMResult` carries every `llm_calls` column except `ref_table`, `ref_id` and
-    `created_at`, the same split `FetchOutcome` uses with `fetch_log`
-  - `configs/models.yaml`: move `price_in` / `price_out` out of the stage entries into a
-    top-level `prices:` map keyed by model id, and add `budget.max_usd_per_run: 2.0`. The
-    header comment says why: three of six stages had no prices and run the canonicalizer's
-    model, so the pair belonged in one place
-  - new `src/meshbowl/llm/routing.py`: `StageRouting` and `Routing.load(path)`. A stage
-    whose model has no entry in `prices:` raises at load time, naming the stage
-  - `price(model, usage) -> Decimal` computes cost from that table only. Never read a
-    cost the provider reports
-  - new `src/meshbowl/llm/openrouter.py`: `OpenRouterProvider` over httpx. Sends the
-    dated model id, `provider.order`, `provider.allow_fallbacks: false`, the stage
-    temperature, and `response_format` as a JSON schema where `structured_outputs` is
-    true. Retries twice with exponential backoff and jitter on a transport error, 429,
-    5xx, an unparseable body, or a body that fails the request schema
-  - new `src/meshbowl/llm/cache.py`: `CachedProvider(inner, root)`, itself an
-    `LLMProvider`. Key is sha256 over canonical JSON of model id, provider order,
-    `system`, `user`, schema, temperature and `max_output_tokens` — every input that can
-    change the answer and nothing that cannot. Path
-    `eval/llm_cache/<key[:2]>/<key>.json`
-  - **only a schema-valid response is written to the cache.** Never an error, a 429 or an
-    unparseable body, or one bad afternoon freezes into every later replay
-  - a hit returns the stored content and token counts with `from_cache=True`,
-    `cost_usd=0`, and `latency_ms` measured on the file read. A corrupt or unreadable
-    cache file counts as a miss, logs at warning, and is overwritten
-  - new `src/meshbowl/llm/log.py`: `record_calls(session, results, ref_table, ref_id)`
-    inserting `llm_calls` in batches. The provider never writes the row — it returns a
-    result and the caller writes it, so the provider needs no database session
-  - `FakeProvider` in `tests/conftest.py`, beside the fake clock: a call counter and a
-    queue of canned responses. Every later stage will want it
-  - tests in new `tests/test_llm.py`, one per row of the epic's testing table: a repeat
-    is served from cache with the inner call count still 1; a one-character prompt change
-    misses; the key moves with temperature, schema and model and not otherwise; a failure
-    leaves no cache file; the request body carries `provider.order` and
-    `allow_fallbacks: false`; cost matches a hand-computed figure; a cache hit still
-    writes an `llm_calls` row with `from_cache` true; the dollar ceiling stops a run
-    non-zero; a response missing a required field is retried and then recorded as an error
-  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, no test
-  performs network IO, and deleting the `allow_fallbacks` line from the request body makes
-  a test fail naming it.
-
 - [ ] **[phase 3]** The canonicalizer stage, with no database in it (ADR-003, ADR-018,
   ADR-019, ADR-064). Design: `docs/epics/canonicalizer.md`, sections "The prompt", "The
   output schema", "Facets: the gate and the fallbacks", "Entities".
@@ -491,15 +444,6 @@
   `corpus load <id>` into a scratch schema stores every post in `posts.jsonl`.
 
 ## Discovered
-
-- [phase 0] `ruff` is a dev dependency with a lint selection configured in
-  `pyproject.toml`, but `## Checks` in `CLAUDE.md` names only pytest and mypy, and
-  `uv run ruff check .` currently fails: RUF059 at `tests/test_corpus.py:887`
-  (unpacked `snapshot` never used), SIM117 at `tests/test_tme_adapter.py:349`
-  (nested `with`) and SIM300 at `tests/test_tme_adapter.py:359` (Yoda condition).
-  `uv run ruff format --check .` also reports `src/meshbowl/cli.py` as unformatted
-  at the `cmd_corpus_capture` call in `main`. So a tool the project installs and
-  configures is neither in the gate nor clean.
 
 - [phase 2] The measured-expectations table in `docs/epics/frozen-corpus.md` gives the
   estimated posts-per-day across 14 channels as 324. The `posts_per_day` column in

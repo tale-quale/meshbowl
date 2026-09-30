@@ -1,0 +1,414 @@
+# TODO_DONE
+
+Closed items, moved here from TODO.md word for word, newest last. Headings name
+the TODO.md section an item came from. This is history, not the current truth:
+when it disagrees with the code, docs/epics/ or the decision log, those win.
+Search it by keyword and read only the matching item. Never read it whole.
+
+## Now
+- [x] **[phase 3]** The LLM layer: provider, pinning, cache, cost and `llm_calls`
+  (ADR-033, ADR-034, ADR-037, ADR-065). Design: `docs/epics/llm-layer.md`.
+  - new `src/meshbowl/llm/base.py`: `LLMRequest`, `LLMUsage`, `LLMResult` as frozen
+    slotted dataclasses, and the `LLMProvider` Protocol with `complete` and
+    `complete_many`. `complete_many` is what keeps the interface batch-capable under
+    ADR-034; v1 implements it as bounded concurrency, not a batch endpoint
+  - `LLMResult` carries every `llm_calls` column except `ref_table`, `ref_id` and
+    `created_at`, the same split `FetchOutcome` uses with `fetch_log`
+  - `configs/models.yaml`: move `price_in` / `price_out` out of the stage entries into a
+    top-level `prices:` map keyed by model id, and add `budget.max_usd_per_run: 2.0`. The
+    header comment says why: three of six stages had no prices and run the canonicalizer's
+    model, so the pair belonged in one place
+  - new `src/meshbowl/llm/routing.py`: `StageRouting` and `Routing.load(path)`. A stage
+    whose model has no entry in `prices:` raises at load time, naming the stage
+  - `price(model, usage) -> Decimal` computes cost from that table only. Never read a
+    cost the provider reports
+  - new `src/meshbowl/llm/openrouter.py`: `OpenRouterProvider` over httpx. Sends the
+    dated model id, `provider.order`, `provider.allow_fallbacks: false`, the stage
+    temperature, and `response_format` as a JSON schema where `structured_outputs` is
+    true. Retries twice with exponential backoff and jitter on a transport error, 429,
+    5xx, an unparseable body, or a body that fails the request schema
+  - new `src/meshbowl/llm/cache.py`: `CachedProvider(inner, root)`, itself an
+    `LLMProvider`. Key is sha256 over canonical JSON of model id, provider order,
+    `system`, `user`, schema, temperature and `max_output_tokens` — every input that can
+    change the answer and nothing that cannot. Path
+    `eval/llm_cache/<key[:2]>/<key>.json`
+  - **only a schema-valid response is written to the cache.** Never an error, a 429 or an
+    unparseable body, or one bad afternoon freezes into every later replay
+  - a hit returns the stored content and token counts with `from_cache=True`,
+    `cost_usd=0`, and `latency_ms` measured on the file read. A corrupt or unreadable
+    cache file counts as a miss, logs at warning, and is overwritten
+  - new `src/meshbowl/llm/log.py`: `record_calls(session, results, ref_table, ref_id)`
+    inserting `llm_calls` in batches. The provider never writes the row — it returns a
+    result and the caller writes it, so the provider needs no database session
+  - `FakeProvider` in `tests/conftest.py`, beside the fake clock: a call counter and a
+    queue of canned responses. Every later stage will want it
+  - tests in new `tests/test_llm.py`, one per row of the epic's testing table: a repeat
+    is served from cache with the inner call count still 1; a one-character prompt change
+    misses; the key moves with temperature, schema and model and not otherwise; a failure
+    leaves no cache file; the request body carries `provider.order` and
+    `allow_fallbacks: false`; cost matches a hand-computed figure; a cache hit still
+    writes an `llm_calls` row with `from_cache` true; the dollar ceiling stops a run
+    non-zero; a response missing a required field is retried and then recorded as an error
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, no test
+  performs network IO, and deleting the `allow_fallbacks` line from the request body makes
+  a test fail naming it.
+
+- [x] **[phase 0]** The check list names the commands, not a test count (ADR-059).
+  - `CLAUDE.md`, `## Checks`: strip the test-count comment from the `uv run pytest`
+    line. The `uv run mypy src/meshbowl` comment stays exactly as it is
+  - add one line under the code block: the current test count lives in `CHANGELOG.md`,
+    one entry per change, and is deliberately not repeated here
+  - no test, no `conftest.py` hook, no pytest or mypy config change. ADR-059 rejects
+    the machine-checked floor, so adding one is out of scope
+  **Done when:** no line in `CLAUDE.md` states a test count, both check commands are
+  unchanged, and `uv run pytest` and `uv run mypy src/meshbowl` both still pass.
+
+- [x] **[phase 1]** A tolerated silent fetch says so, at warning (ADR-060).
+  Design: `docs/epics/throttle-detection.md`, section "What a tolerated fetch says".
+  - `sources/throttle.py`, `record_no_response`: new keyword-only `error: str | None
+    = None`, mirroring how `record_slow_response` takes `duration_ms` and `median_ms`
+  - below the threshold, log `silent_fetch_tolerated` at **warning** with `host`,
+    `consecutive_fails`, `threshold` and `error`, then return `None`. Field names
+    mirror the slow path's `consecutive_slow` / `threshold`
+  - a comment in each of the two methods names the other and the level split, so the
+    asymmetry reads as deliberate at the call site, not only in the ADR
+  - no shared `_tolerated` helper: it would take a level argument plus both field
+    sets, which hides the difference ADR-060 is about
+  - the tripping fetch still logs `circuit_breaker_open` only, and still sets
+    `ThrottleSignal.NO_RESPONSE`. The ADR-050 invariant does not move: a signal in
+    `fetch_log` means the breaker opened
+  - `sources/tme_web.py:518`: pass `error=f"{type(exc).__name__}: {exc}"` — the same
+    string already built for `FetchOutcome.error`, so the two cannot disagree
+  - no new config key, no change to `breaker.fail_threshold`
+  - tests in `tests/test_throttle.py`, using `structlog.testing.capture_logs` — the
+    first log assertions in this repo:
+    - the first two silent fetches each log `silent_fetch_tolerated` at warning, and
+      the count rises 1 then 2 with the threshold alongside
+    - the error text reaches the line
+    - the third silent fetch logs `circuit_breaker_open` and no tolerated line
+    - **backfill for ADR-057**: a tolerated slow fetch logs `slow_fetch_tolerated` at
+      info, with its count, `duration_ms` and `median_ms`. Nothing proved this line
+      existed, which is how the silent one stayed missing
+  - test in `tests/test_tme_adapter.py`: a silent fetch's tolerated line carries the
+    exception text the adapter saw
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, and deleting either tolerated log line makes a test fail
+  naming the event.
+
+- [x] **[phase 2]** A complete snapshot is read-only, and `finished_at` means complete
+  (ADR-061). Design: `docs/epics/frozen-corpus.md`, section "Nothing left to do".
+  - `Manifest.complete` property: non-empty `channels`, and every name in `channels`
+    has a stop in `StopReason.COMPLETE`. Judged over `manifest.channels`, never over
+    this run's `--channel` list — otherwise `capture --channel alpha` would call a
+    14-channel snapshot complete after one channel
+  - `Capture.run`: a gate after `_claim` and `_existing_manifest`, **before** the
+    channel list is extended and before `finished_at` is cleared. It fires when a
+    manifest exists, every requested name is already in `manifest.channels`, and
+    `manifest.complete` holds. It builds the report, calls `clear_lock`, and returns
+    without writing `manifest.json` at all
+  - the gate reads `stops`, not `finished_at`: one authority, and an old-code manifest
+    can carry a stale `finished_at` beside complete stops
+  - report on the gate path comes from the journal — `pages` and `posts_seen` from
+    `PageRecord.posts_parsed`, `bytes` from the records, `stop` from `stops`,
+    `fetched` = 0. `posts_in_window` and `posts_written` are counted by reading the
+    committed `posts.jsonl`, so `CaptureReport` means "what the snapshot holds after
+    this run" on both paths. The gate path replays no file under `raw/` and rewrites
+    no `posts.jsonl`
+  - `Snapshot.write_manifest`: serialize, compare with the file's bytes, skip an
+    identical write. Return `bool` so a test can assert it without mtime games.
+    `write_lock` is unchanged — a heartbeat that skipped an identical write would stop
+    proving liveness, and the marker is git-ignored
+  - `manifest.finished_at` is stamped at the end of the run only when
+    `Manifest.complete` holds. `report.finished_at` stays unconditional: it is the
+    run's own end time, which `cli.py:109` needs for the elapsed line. A comment at
+    both sites says the two fields differ on purpose
+  - the existing clear at `corpus.py:692` stays. Under the new rule it is already null
+    on an incomplete snapshot, so it only normalizes manifests written by the old code,
+    and a run reaching it has work to do
+  - `duration_ms: null` on a replayed page record is left alone. Those pages have no
+    measured duration, so the key is correct and a partial resume writing it is a real
+    write
+  - tests in `tests/test_corpus.py`:
+    - a complete snapshot re-run leaves `manifest.json` byte-identical and issues zero
+      requests
+    - its report still names every channel with page and post counts from the journal
+    - a run breaking out on `circuit_open` leaves `manifest.finished_at` null
+    - a resume finishing the last channel stamps `finished_at`
+    - `write_manifest` returns False and changes nothing when the payload matches,
+      True when it differs
+    - a complete 14-channel snapshot asked for a 15th channel proceeds and does work
+    - an old-code manifest — complete stops, stale `finished_at` — is recognised as
+      complete and not rewritten
+    - the existing mid-run assertion "a run in progress has no end" still passes
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, and `corpus capture` against the committed
+  `eval/corpus/2026-09-14_2026-09-27` leaves `git status` clean while still printing
+  the per-channel counts and "snapshot complete". `corpus verify` on it still exits 0.
+
+- [x] **[phase 2]** Correct the corpus volume and size numbers (ADR-062).
+  Design: `docs/epics/frozen-corpus.md`, section "Measured expectations, and what
+  actually happened". Documentation only — no code behaviour changes.
+  - `configs/channels.yaml`: replace every `posts_per_day` with the measured value, so
+    the column sums to 131 instead of 323 — exploitex 39→13, black_triangle_tg 6→5,
+    yandex 4→2, whackdoor 38→20, provod 44→19, remedia 34→11, neuraldvig 9→4,
+    bugfeature 5→4, concertzaal 41→11, neuroset_vidit 3→3, technomotel 54→15,
+    ipumpbrain 8→6, kod_ru 35→15, cyberpolice_rus 3→3
+  - the field stays an integer and keeps its name. Neither it nor `subscribers` is
+    parsed into `SeedChannel` (`collector.py:60`), so renaming something no code reads
+    would be churn
+  - rewrite the header comment: the rates come from the 14-day corpus of 2026-09-28,
+    not the one-page probe, and the probe was high because it extrapolated a daily rate
+    from one page's time span while channels post in daytime bursts
+  - `CHANGELOG.md`: an entry recording the correction and pointing at ADR-062
+  - **no test.** A test asserting these rates still match the corpus would fail on
+    ordinary channel drift — the mistake ADR-059 rejected in the test-count floor
+  Already written by the brainstorming session, do not redo: ADR-062 in
+  `decision-log.md`, the pointers added to ADR-040, ADR-052 and ADR-013, the epic's
+  measured-expectations table, and the phase 2 figures in `PLAN.md`.
+  **Done when:** `configs/channels.yaml` sums to 131 posts/day, `uv run pytest` is
+  green and `uv run mypy src/meshbowl` exits 0 — both unaffected, which is the point —
+  and no file outside `configs/` and `CHANGELOG.md` needs touching.
+
+- [x] **[phase 3]** The facet vocabulary lives in the database, and `domain` has an
+  escape hatch (ADR-064). Design: `docs/epics/canonicalizer.md`, sections "Facets: the
+  gate and the fallbacks" and "Commands".
+  - `configs/facets.yaml`: add `{slug: other, label_ru: "Другое"}` as the last `domain`
+    value, with a comment saying `domain` is required and needs the same escape hatch
+    `event_type` already has. No migration: `facet_values.slug` is plain text with a
+    per-axis uniqueness constraint and no CHECK
+  - new `src/meshbowl/pipeline/facets.py`: `FacetSpec`, `FacetValueSpec` and
+    `Vocabulary.load(path)` reading the YAML, mirroring how `ScrapeLimits.load` reads
+    `configs/scraping.yaml`
+  - `load` raises `ValueError` naming the alias when an alias points at a slug the file
+    does not define. A dangling alias would silently swallow a facet assignment
+  - `seed_facets(session, vocabulary)`: upsert `facets` on `key`, `facet_values` on
+    `(facet_id, slug)`, `tag_aliases` on `(facet_id, alias)`. It inserts and updates and
+    **never deletes** — an admin may have added a value the file does not know about
+  - `cli.py`: `meshbowl facets seed [--schema NAME]`, reusing `prepare_schema`. Prints
+    one line per axis with its value count
+  - tests in new `tests/test_facets.py`:
+    - the loaded config gives 4 axes, and `domain` has 13 values including `other`
+    - `is_multi`, `is_required` and `max_values` reach the rows
+    - seeding twice leaves the row counts of all three tables unchanged
+    - a `facet_values` row inserted directly into the database survives a re-seed
+    - an alias naming an undefined slug raises at load, and the message names the alias
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and
+  `meshbowl facets seed` run twice leaves `facets`, `facet_values` and `tag_aliases`
+  identical.
+
+- [x] **[phase 2]** One capture owns a snapshot, and says so in a heartbeat (ADR-058).
+  Design: `docs/epics/frozen-corpus.md`, section "One writer at a time".
+  - `pipeline/corpus.py`: a `CaptureLock` dataclass — `host`, `pid`, `started_at`,
+    `heartbeat_at` — with `to_json` / `from_json` like `PageRecord`
+  - `Snapshot`: `lock_path` (`capture.lock` in the root), `read_lock`, `write_lock`
+    and `clear_lock`. `write_lock` goes through a temp file and `os.replace`, reusing
+    the pattern `write_manifest` already uses
+  - `STALE_LOCK_S = 120.0`, with the arithmetic in a comment: one bucket wait plus one
+    HTTP timeout is ~25s at the backfill rate, so this is a fourfold margin
+  - `Capture.run` claims the snapshot before anything else, including before the first
+    `write_manifest`. A marker with a heartbeat younger than `STALE_LOCK_S` raises a
+    new `CaptureInProgress` carrying host, pid and the age of the heartbeat. An older
+    one is overwritten and the run proceeds
+  - the heartbeat is refreshed once per page in `_walk`, replayed or fetched, not only
+    at channel boundaries
+  - **ownership check**: refreshing the heartbeat re-reads the marker first. A marker
+    whose `host`/`pid` is no longer ours raises `CaptureInProgress` and stops the run,
+    so a wrongful takeover costs one page rather than the snapshot
+  - `clear_lock` on every controlled exit: a finished run, and a run that breaks out on
+    `circuit_open` or `budget_exhausted`. A crash leaves the marker on purpose
+  - `cli.py`: `CaptureInProgress` prints one line naming the host, the pid and how long
+    ago the heartbeat moved, and exits non-zero. It is not a traceback
+  - `.gitignore`: `eval/corpus/*/capture.lock`. Everything in a snapshot except `raw/`
+    is committed today, so without this the marker would be
+  - `read_archive` gains an orphan pass: raw files under `raw/` that no manifest record
+    names become `ArchiveProblem(name, "not in the manifest")`. `verify` already turns
+    any problem into a non-zero exit. Measured 2026-09-28: both committed snapshots are
+    clean, 164 of 164 and 2 of 2, so nothing existing starts failing
+  - tests in `tests/test_corpus.py`, with the existing fake clock and no real second
+    process:
+    - a capture writes the marker at the start and removes it at the end
+    - a second capture against a fresh marker raises `CaptureInProgress` and issues
+      zero requests
+    - a marker older than `STALE_LOCK_S` is taken over, and the run resumes normally
+    - a capture whose marker is replaced mid-run stops with `CaptureInProgress`
+    - a run stopping on `circuit_open` still clears the marker
+    - `verify` fails on a raw file absent from the manifest, and the message names it
+    - a crash leaves the marker behind — assert it survives an exception from `_walk`
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, `corpus verify` still exits 0 on both committed snapshots, and
+  `git status` stays clean after a capture run — the marker never shows up as an
+  untracked file.
+
+- [x] **[phase 1]** A slow page trips the breaker only after three in a row (ADR-057).
+  Design: `docs/epics/throttle-detection.md`.
+  - `configs/scraping.yaml`: new `detection.slow_consecutive: 3`, with a comment
+    saying why it is not `breaker.fail_threshold`. `slow_factor` stays 3.0
+  - `ScrapeLimits`: `slow_consecutive: int = 3`, read from `detection` in `load`
+  - `CircuitBreaker`: `_slow_key(host)` and `record_slow_response(host) -> float | None`,
+    mirroring `record_no_response` — increment with a 24h TTL, return `None` below the
+    threshold, and on reaching it delete the key and `trip(host, SLOW_RESPONSE)`
+  - `record_success` deletes the slow key as well as the trips and fails keys, so the
+    three must be consecutive
+  - `tme_web._guard`: when the signal is `SLOW_RESPONSE`, go through
+    `record_slow_response` instead of `trip`. A tolerated slow fetch returns the page
+    with `throttle_signal` left as `None`, and does **not** call `record_success` —
+    that would clear the counter it just incremented. Every other signal keeps
+    tripping on the first one
+  - a tolerated slow fetch logs `slow_fetch_tolerated` at info with `host`,
+    `duration_ms`, `median_ms` and the consecutive count, so two silent stalls are not
+    invisible. The `circuit_breaker_open` warning is unchanged: it already carries the
+    signal and `consecutive_trips`
+  - `ThrottleDetector.classify` is unchanged and must stay that way: it already keeps
+    every signalled fetch out of the baseline, which is what stops tolerated slowness
+    from raising the median
+  - `PageRecord` in `pipeline/corpus.py`: add `duration_ms: int | None = None`, in
+    `to_json` and read through `raw.get` in `from_json`. Capture fills it from
+    `page.outcome.duration_ms`. `MANIFEST_VERSION` does not change
+  - tests in `tests/test_throttle.py`: two slow fetches leave the breaker closed and
+    the third opens it; a healthy fetch between them resets the count; a 429 still
+    trips on the first; a tolerated slow fetch is absent from the baseline, so three
+    slow fetches in a row cannot raise the median out from under the detector
+  - tests in `tests/test_tme_adapter.py`: a tolerated slow page comes back with
+    `throttle_signal is None` and a real `duration_ms`; the tripping one carries
+    `slow_response`
+  - test in `tests/test_corpus.py`: a captured page records its `duration_ms`, and a
+    manifest written before this field still loads
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, and the committed `eval/corpus/2026-09-14_2026-09-27`
+  snapshot still passes `corpus verify` with no `duration_ms` in its manifest.
+
+- [x] **[phase 0]** Close the schema drift and guard against the next one (ADR-056).
+  - `src/meshbowl/db/models.py`: add to `News.__table_args__`
+    `Index("ix_news_embedding_hnsw", "embedding", postgresql_using="hnsw",
+    postgresql_ops={"embedding": "vector_cosine_ops"})`. Migration `0001` is not
+    touched
+  - new `tests/test_schema.py` with a session-scoped fixture that builds a database
+    from the migrations:
+    - name `f"{settings.postgres_db}_migrations"`, dropped `WITH (FORCE)` and
+      recreated at the start of the session, so an edited migration cannot pass
+      against a leftover already stamped at head
+    - `alembic upgrade head` runs as a subprocess with `POSTGRES_DB` set to that
+      name. `migrations/env.py` is not changed
+    - the database is left behind after the run, so a failure can be inspected
+    - skip, not fail, when Postgres is unreachable — same message as
+      `test_database_url` in `tests/conftest.py`
+  - the test itself connects to that database, configures a `MigrationContext` with
+    `compare_type=True` to match `env.py`, calls
+    `alembic.autogenerate.compare_metadata(context, Base.metadata)` and asserts the
+    result is empty. On failure the message lists the operations, so the reader sees
+    which object drifted
+  - record the added suite time in `CHANGELOG.md` against the 12.6s baseline and the
+    2-4s estimate of ADR-056
+  **Done when:** `uv run pytest` is green with that test live, `uv run mypy
+  src/meshbowl` exits 0, `uv run alembic check` exits 0, and reverting the one-line
+  `Index` declaration makes the new test fail with `remove_index` named in its output.
+
+- [x] **[phase 2]** Snapshot files and the `corpus capture` command (ADR-036,
+  ADR-052, ADR-054, ADR-055). Design: `docs/epics/frozen-corpus.md`.
+  - new `src/meshbowl/pipeline/corpus.py`: snapshot paths, the manifest model, and
+    `write_posts_jsonl` / `read_posts_jsonl`
+  - `posts.jsonl` serialization is `RawPost` in full, **including `views` and
+    `reactions`**: one line per post, sorted by `canonical_username` then `msg_id`,
+    JSON with `sort_keys=True`, `separators=(",", ":")`, `ensure_ascii=False`,
+    timestamps as ISO-8601 UTC
+  - `manifest.json` records per page: `url`, `cursor`, `fetched_at`, `status_code`,
+    `bytes`, `sha256` of the stored `.gz`, `parser_version`; and per run: `window`
+    (`from`/`to` as UTC dates), `channels`, `started_at`, `finished_at`, `adapter`,
+    `rate_per_s`
+  - `cli.py`: `corpus capture [--from DATE] [--to DATE] [--channel USERNAME]...`,
+    defaulting to the 14 complete UTC days before today, at the backfill rate
+  - capture walks one channel at a time: fetch, gzip the exact bytes to
+    `raw/<channel>/<cursor>.html.gz`, append the page to the manifest, flush it
+    through a temp file plus atomic rename, then follow `next_before`
+  - stop a channel when the page's newest post is older than the window start, when
+    the cursor stops moving, or on any throttle signal
+  - capture writes **no** database row, not even `fetch_log`
+  - alias usernames resolve to canonical before fetching: `zadrot` and `d_code` are
+    never captured separately
+  - `.gitignore`: `eval/corpus/*/raw/`, with the test snapshot below excluded from
+    that ignore
+  - tests over the 16 fixtures with a mocked transport and a fake clock: the walk
+    stops at the window edge; a page straddling the boundary contributes only its
+    in-window posts to `posts.jsonl`; serializing the same posts twice gives
+    identical bytes; a repeated cursor stops that channel
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, and `corpus capture` against the mocked transport produces a
+  snapshot directory whose `manifest.json` sha256 values match the files on disk.
+
+- [x] **[phase 2]** Resume an interrupted capture (ADR-054).
+  - re-running `corpus capture` on an existing snapshot id reads `manifest.json`,
+    skips every `(channel, cursor)` pair already recorded, and continues each channel
+    from the lowest cursor it reached
+  - a capture with nothing left to do makes no request and says the snapshot is
+    complete
+  - tests: interrupt after N pages, re-run, assert no URL is requested twice and the
+    final manifest equals the uninterrupted one; a finished snapshot re-run issues
+    zero requests; a manifest truncated mid-write is never produced — assert the temp
+    file plus rename path by killing between pages
+  **Done when:** `uv run pytest` is green with those tests live and `uv run mypy
+  src/meshbowl` exits 0.
+
+- [x] **[phase 2]** `corpus load` and `corpus verify` (ADR-039, ADR-053).
+  - `corpus load <id> [--schema NAME]` reads `posts.jsonl` and inserts its posts
+    through the existing `upsert_posts`, so `content_sha256`, `is_ad` and `erid` are
+    computed by the same code a live sweep uses. No network. `--schema` targets a
+    scratch schema; the default is the configured database
+  - channels missing from the database are created from the snapshot, reusing
+    `resolve_channel`'s identity rules
+  - `corpus verify <id>` re-parses every file under `raw/`, applies the same window
+    filter, and compares the result to the committed `posts.jsonl` byte for byte.
+    It also checks each raw file against its manifest sha256. Non-zero exit on any
+    mismatch
+  - commit a tiny snapshot as a test fixture — two channels, a handful of posts, with
+    its `raw/` committed as the one exception to the ignore rule
+  - tests: `load` fills the derived columns identically to a sweep of the same posts;
+    `load` twice is idempotent; `verify` passes on the fixture snapshot; `verify`
+    fails when a byte in a stored `.gz` is flipped; `verify` fails when `posts.jsonl`
+    is edited
+  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
+  src/meshbowl` exits 0, and `corpus verify` on the fixture snapshot exits 0 twice in
+  a row.
+
+- [x] **[phase 2]** Capture the real 14-day snapshot and commit it.
+  - run `corpus capture` against the live source at 1 req/5s, resuming if it stops
+  - commit `posts.jsonl` and `manifest.json` only
+  - record in `CHANGELOG.md` the actual pages, posts, duration and raw size against
+    the estimates of 230-485 pages, ~4,500 posts, 20-40 min and 5-10.5 MB
+  - append any measurement that contradicts a decision to `## Discovered`
+  **Done when:** `corpus verify <id>` exits 0 on the real snapshot, run twice, and
+  `corpus load <id>` into a scratch schema stores every post in `posts.jsonl`.
+
+- [x] **[phase 0]** Ruff joins the gate, and the formatter leaves Markdown alone
+  (ADR-067). Tooling and formatting only — no behaviour changes.
+  - `pyproject.toml`: add a `[tool.ruff.format]` table with `exclude = ["*.md"]`, plus a
+    comment saying why — ruff formats Python code blocks inside `.md`, and would squash
+    the aligned trailing comments in the epic code sketches. It must be
+    `[tool.ruff.format]` and not `[tool.ruff] extend-exclude`, so `ruff check` keeps its
+    reach. `line-length = 100` and the `select` list stay exactly as they are; ADR-067
+    measured the width against 79, 88, 90, 96 and 100
+  - fix the three `ruff check` errors, all of them in `tests/`:
+    - `tests/test_corpus.py:887` RUF059 — in `capture, snapshot, adapter =
+      capture_over(again, tmp_path)` the middle name is never used; rename it `_snapshot`
+    - `tests/test_tme_adapter.py:349` SIM117 — combine `with capture_logs() as logs:` and
+      the nested `with pytest.raises(FetchFailed) as raised:` into one `with` statement
+    - `tests/test_tme_adapter.py:359` SIM300 — flip it to `assert tolerated[0]["error"]
+      == "ConnectTimeout: no route"`. The assertion above compares the same field to
+      `raised.value.outcome.error`; both lines stay
+  - run `uv run ruff format .` and keep what it changes: 4 files in `src/` (`cli.py`,
+    `pipeline/corpus.py`, `sources/throttle.py`, `sources/tme_web.py`) and 3 in `tests/`
+    (`test_collector.py`, `test_corpus.py`, `test_tme_adapter.py`). Every diff should be
+    a rejoined line or blank-line spacing. If a diff changes a token, stop and report it
+    instead of committing it
+  - `CLAUDE.md`, `## Checks`: "until both pass" becomes "until all four pass", and the
+    code block gains `uv run ruff check .` and `uv run ruff format --check .` below the
+    mypy line. Add one sentence: the formatter skips `*.md`, so the epic docs keep their
+    hand alignment (ADR-067)
+  - `CHANGELOG.md`: an entry recording the gate change and pointing at ADR-067
+  - no new lint rules, no per-file ignores, no `# noqa`, no pre-commit hook and no CI
+    workflow. ADR-067 rules every one of these out
+  Already written by the brainstorming session, do not redo: ADR-067 in
+  `decision-log.md`.
+  **Done when:** all four gate commands exit 0 — `uv run pytest`, `uv run mypy
+  src/meshbowl`, `uv run ruff check .`, `uv run ruff format --check .` — the pytest count
+  is unchanged, no `.md` file under `docs/` appears in `git diff`, and `## Checks` in
+  `CLAUDE.md` lists all four commands.

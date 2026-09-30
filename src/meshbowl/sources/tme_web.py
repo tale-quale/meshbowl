@@ -284,9 +284,7 @@ def _raw_sha256(widget: Node) -> str:
     **not** make the value stable, and is not meant to: view counts live in the
     same fragment, so the hash still moves whenever views move (ADR-048).
     """
-    return hashlib.sha256(
-        _DATA_VIEW_RE.sub("", widget.html or "").encode("utf-8")
-    ).hexdigest()
+    return hashlib.sha256(_DATA_VIEW_RE.sub("", widget.html or "").encode("utf-8")).hexdigest()
 
 
 def _parse_post(widget: Node) -> RawPost | None:

@@ -1,5 +1,37 @@
 # Changelog
 
+## 2026-09-29 — Ruff is in the gate, and the formatter leaves Markdown alone
+
+Ruff has been a dev dependency since phase 0, with a deliberate lint selection — `E`, `F`,
+`I`, `UP`, `B`, `SIM`, `RUF` — and nothing ever ran it. It failed. `## Checks` in
+`CLAUDE.md` now names four commands instead of two: `uv run ruff check .` and `uv run ruff
+format --check .` join pytest and mypy, and all four must exit 0 for a task to be done
+(ADR-067). A configured tool nobody runs rots silently, and whoever runs it first meets a
+pile instead of one error.
+
+The pile was small: three lint errors, all in `tests/`, and seven unformatted files. The
+errors were an unused unpacked `snapshot` in `test_corpus.py` (RUF059 — twice in the same
+test; fixing the second binding revealed the first), a nested `with capture_logs()` inside
+`with pytest.raises()` in `test_tme_adapter.py` (SIM117), and a Yoda comparison two lines
+below it (SIM300). None of them changed what a test asserts.
+
+`line-length = 100` and the `select` list did not move, because ADR-067 measured them: the
+formatter touches 7 files at 100, 17 at 96, 23 at 90, 24 at 88 and 26 at 79. The hand style
+in this repository already *is* ruff-at-100. Every one of the seven diffs is a rejoined line
+or blank-line spacing — `cli.py`, `pipeline/corpus.py`, `sources/throttle.py`,
+`sources/tme_web.py`, `test_collector.py`, `test_corpus.py`, `test_tme_adapter.py`. No token
+changed.
+
+`[tool.ruff.format]` excludes `*.md`. Ruff formats Python code blocks inside Markdown, and
+applied here it squashed the aligned trailing comments in the `docs/epics/llm-layer.md`
+code sketches into a single space. That alignment is how the design reads. The exclusion
+sits under `[tool.ruff.format]` and not `[tool.ruff] extend-exclude`, so `ruff check` keeps
+its full reach. No lint rule was added, no `# noqa`, no per-file ignore, no hook and no CI
+workflow — ADR-067 rules out each one.
+
+268 tests pass, unchanged. `mypy src/meshbowl` exits 0, `ruff check .` exits 0, `ruff
+format --check .` reports 33 files already formatted.
+
 ## 2026-09-29 — One way in and out of every model this project calls
 
 Five stages will call a language model. Each one needs the same four things: the right

@@ -66,6 +66,12 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+[tool.ruff.format]
+# Ruff formats Python code blocks inside Markdown, and the epic docs use aligned
+# trailing comments in their code sketches — the formatter squashes that alignment
+# to a single space. The exclusion sits here and not under `[tool.ruff] extend-exclude`
+# so `ruff check .` keeps its full reach (ADR-067).
+exclude = ["*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

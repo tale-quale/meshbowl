@@ -333,9 +333,7 @@ def adapter_over(handler: Callable[[httpx.Request], httpx.Response]) -> TmeWebAd
     )
 
 
-def capture_over(
-    source: FakeSource, root: Path
-) -> tuple[Capture, Snapshot, TmeWebAdapter]:
+def capture_over(source: FakeSource, root: Path) -> tuple[Capture, Snapshot, TmeWebAdapter]:
     snapshot = Snapshot(root / WINDOW.id)
     adapter = adapter_over(source)
     capture = Capture(adapter, snapshot, WINDOW, rate_per_s=0.2, seeds=(), now=lambda: NOW)
@@ -509,9 +507,7 @@ async def test_every_captured_page_records_how_long_it_took(tmp_path: Path) -> N
     manifest = snapshot.read_manifest()
     assert manifest is not None
     assert manifest.pages
-    assert [page.duration_ms for page in manifest.pages] == [FAKE_DURATION_MS] * len(
-        manifest.pages
-    )
+    assert [page.duration_ms for page in manifest.pages] == [FAKE_DURATION_MS] * len(manifest.pages)
 
 
 def test_a_manifest_written_before_durations_existed_still_loads(tmp_path: Path) -> None:
@@ -875,7 +871,7 @@ async def test_the_report_for_a_finished_snapshot_comes_from_the_journal(
     source = FakeSource(page_size=5)
     source.add("alpha", DAILY)
     source.add("beta", DAILY)
-    capture, snapshot, adapter = capture_over(source, tmp_path)
+    capture, _snapshot, adapter = capture_over(source, tmp_path)
     try:
         first = await capture.run(["alpha", "beta"])
     finally:
@@ -884,7 +880,7 @@ async def test_the_report_for_a_finished_snapshot_comes_from_the_journal(
     again = FakeSource(page_size=5)
     again.add("alpha", DAILY)
     again.add("beta", DAILY)
-    capture, snapshot, adapter = capture_over(again, tmp_path)
+    capture, _snapshot, adapter = capture_over(again, tmp_path)
     try:
         report = await capture.run(["alpha", "beta"])
     finally:
@@ -1262,9 +1258,7 @@ def test_verify_fails_when_a_byte_in_a_stored_page_is_flipped(tmp_path: Path) ->
 
     report = verify_snapshot(snapshot)
     assert not report.ok
-    assert [problem.reason for problem in report.problems] == [
-        "sha256 does not match the manifest"
-    ]
+    assert [problem.reason for problem in report.problems] == ["sha256 does not match the manifest"]
     assert "exploitex" in report.problems[0].path
 
 
@@ -1327,9 +1321,7 @@ async def test_load_creates_the_channels_the_snapshot_names(session: AsyncSessio
 
     assert (report.channels, report.posts) == (2, 19)
     assert (report.inserted, report.updated) == (19, 0)
-    names = (
-        await session.execute(select(Channel.username).order_by(Channel.username))
-    ).scalars()
+    names = (await session.execute(select(Channel.username).order_by(Channel.username))).scalars()
     assert list(names) == ["exploitex", "neuroset_vidit"]
 
 
@@ -1347,10 +1339,7 @@ async def test_load_fills_the_derived_columns_the_way_a_sweep_does(
     }
     rows = (
         await session.execute(
-            select(Post)
-            .join(Channel)
-            .where(Channel.username == "exploitex")
-            .order_by(Post.msg_id)
+            select(Post).join(Channel).where(Channel.username == "exploitex").order_by(Post.msg_id)
         )
     ).scalars()
 

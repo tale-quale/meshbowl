@@ -884,7 +884,51 @@ promotion threshold is worthless if a replay inflates the numbers it is measured
 
 *(Accepted 2026-09-29, from the phase 3 brainstorming session.)*
 
----
+### ADR-067 — Ruff is in the gate, and the formatter leaves Markdown alone · accepted
+`## Checks` in `CLAUDE.md` gains two commands, `uv run ruff check .` and
+`uv run ruff format --check .`, and both must exit 0 for a task to be done.
+`[tool.ruff.format]` excludes `*.md`.
+
+**Why this was broken.** Ruff has been a dev dependency since phase 0 with a deliberate
+lint selection — `E`, `F`, `I`, `UP`, `B`, `SIM`, `RUF` — and nothing ever ran it. It
+failed: three lint errors in `tests/` and seven unformatted files across `src/` and
+`tests/`. A configured tool nobody runs is worse than no tool. It rots silently, and
+whoever runs it first meets a pile instead of one error.
+
+**`line-length = 100` stays, because it was measured.** The formatter would move 7 files
+at 100, 17 at 96, 23 at 90, 24 at 88 and 26 at 79. The hand style in this repository
+already *is* ruff-at-100, with a few call sites split narrower than they needed to be.
+Any other width would rewrite most of the codebase so it matches the tool, instead of
+picking the tool setting that matches the codebase.
+
+**Why the formatter skips Markdown.** Ruff formats Python code blocks inside `.md`.
+Applied here it rewrites the code sketches in `docs/epics/llm-layer.md`, squashing the
+aligned trailing comments into a single space. That alignment is how the design reads;
+the epic docs are prose for a person, and the formatter earns its keep on code that
+runs. The exclusion sits under `[tool.ruff.format]` and not `[tool.ruff] extend-exclude`,
+so `ruff check` keeps its full reach — it ignores Markdown anyway. The cost is accepted
+knowingly: a code sketch in a doc is never format-checked, so it can drift from the style
+of the code it describes.
+
+**Why both commands, and why over `.`.** Linting and formatting catch different things,
+and neither implies the other. Pointing both at `.` means a new file is covered the day
+it is written, with no list to keep in sync. `tests/` stays outside the mypy gate
+(ADR-045) and inside the ruff gate, because ruff needs no annotations to be useful there.
+
+**No hook, no CI.** The project has neither, and building one to enforce a four-command
+gate is scope this decision does not need. The gate is run by hand and by `/goal`.
+
+**`E501` stays selected.** It fires on nothing today. It can only ever fire on a line the
+formatter could not break — a long string or a URL — and that is a line worth seeing, not
+a rule worth dropping.
+
+**Alternatives considered.** *Lint only, no formatter*: keeps wrapping a matter of
+judgement, but leaves seven unformatted files as a permanent open argument about style.
+*Drop ruff entirely*: honest about what is enforced, but discards import sorting and the
+`B`, `SIM` and `UP` families for nothing in return. *Format Markdown too*: one style
+everywhere, paid for with the readability of the epic docs.
+
+*(Accepted 2026-09-29, from the phase 0 `## Discovered` brainstorming session.)*
 
 ## Evaluation
 
