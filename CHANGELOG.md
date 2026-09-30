@@ -1,5 +1,56 @@
 # Changelog
 
+## 2026-09-30 — A post becomes news items, and Cyrillic stops failing the linter
+
+`src/meshbowl/pipeline/canonicalizer.py` is the stage: a prompt out, checked items back.
+It imports nothing from `meshbowl.db`, which is the point — the facet gate, the axis
+fallbacks, the fragment check and the entity rules are where the bugs live, and none of
+them need Postgres to show up. A test reads the module's own import statements and asserts
+that, rather than trusting a comment to hold.
+
+`build_prompt` splits the call the way the provider's cache needs it. `system` is the
+instructions, the live vocabulary with its Russian labels, and the schema, byte-identical
+for every post in a run; a test builds two prompts from two different posts and compares
+the two `system` strings. `user` is the post text, its publish date and its links. The
+channel name is in neither, on purpose: it invites the model to write channel branding into
+a sentence that is supposed to be neutral.
+
+`parse_items` runs the gate in one fixed order — alias, then lookup, then fallback. An
+unknown `domain` becomes `other` and keeps the model's own confidence, because `other` at
+0.7 is honest where `other` at 1.0 claims a certainty nobody has. An unknown `industry` is
+dropped, since that axis is allowed to be empty. `event_type` falls back to `other`, `geo`
+to `global`. A required axis the model left empty falls back too. Two unknown domains
+collapse onto one `other` row, keeping the higher confidence, because `news_facets` is keyed
+on `(news, facet_value)` and cannot hold it twice. Four domains are trimmed to three by
+confidence, which is the rule and not an error.
+
+A proposal is deduplicated on `(axis, slug)` across the whole post, so an axis miss and the
+`proposed_tags` entry that names the same thing produce one candidate with two pieces of
+evidence, not two candidates. A proposal naming a value the vocabulary already has is
+dropped: asking an admin to promote a live value is noise. A slug with no ascii left in it
+cannot be a `tag_candidates` key, so it is dropped and counted — the item it came from is
+still kept with its fallback, which is the part ADR-064 is actually about.
+
+The fragment is checked against the post text after whitespace normalization on both sides,
+so a model reflowing a newline into a space is not counted as a hallucination and a quote
+the post does not contain is. Entity names normalize NFKC, casefold, collapse whitespace
+and strip trailing punctuation, then deduplicate on `(kind, name_normalized)` with the first
+spelling kept. No entity resolution: Сбер and Сбербанк stay two entities.
+
+ADR-068 amends ADR-067, because this is the first module whose *strings* are Russian and it
+arrived with 81 RUF001/RUF002 errors and no true positives. Ruff turns out to be narrower
+than it looks — it flags a confusable letter only when the whole surrounding word is built
+from lookalikes — so 81 errors came from 8 words, and 64 of those were the example company
+name alone. `[tool.ruff.lint]` now lists the 23 Cyrillic letters in ruff's table under
+`allowed-confusables`, a set fixed by ruff and not by our prose, so it is written once. The
+cost was measured rather than argued: setting the `domain` fallback to a Cyrillic-contaminated
+`other` now passes `ruff check`, and failed four canonicalizer tests by name either way.
+`_TRAILING_PUNCTUATION` spells its ellipsis, guillemets and long dashes as code points, which
+is easier to trust than the glyphs and unrelated to the Russian-word question.
+
+294 tests pass, up from 268. `mypy src/meshbowl` exits 0, and both ruff commands exit 0.
+
+
 ## 2026-09-29 — The corpus estimate table says 323 posts per day
 
 One number in `docs/epics/frozen-corpus.md` disagreed with every other place that states

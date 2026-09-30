@@ -66,6 +66,17 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+# The 23 Cyrillic letters ruff treats as Latin lookalikes. This project's prompts,
+# labels and test fixtures are Russian, so RUF001 and RUF002 fire on a word whose
+# letters are *all* lookalikes -- 64 of 81 first hits were the company name
+# "Сбер" alone. Every other script stays checked (ADR-068).
+allowed-confusables = [
+    "А", "В", "Е", "З", "К", "М", "Н", "О",
+    "Р", "С", "Т", "У", "Х", "Ь",
+    "а", "б", "г", "е", "о", "р", "с", "у",
+    "х",
+]
+
 [tool.ruff.format]
 # Ruff formats Python code blocks inside Markdown, and the epic docs use aligned
 # trailing comments in their code sketches — the formatter squashes that alignment

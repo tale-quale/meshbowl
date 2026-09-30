@@ -1,0 +1,767 @@
+"""A post becomes news items. The stage, with no database in it.
+
+Design in ``docs/epics/canonicalizer.md``; the decisions are ADR-003, ADR-014,
+ADR-016, ADR-018 to ADR-021, ADR-063 and ADR-064. The provider, cache and cost
+accounting this runs on live in ``meshbowl.llm``.
+
+This module imports nothing from :mod:`meshbowl.db`. It is pure functions over a
+vocabulary snapshot and one post: build a prompt, then check what came back. The
+persistence that follows lives beside it, so the part worth testing against fixtures
+needs no Postgres to test.
+
+Three rules shape everything here, and each one exists because the quiet failure is
+worse than the loud one.
+
+**No post is dropped for lack of a facet.** An unknown value becomes the axis
+fallback plus a queued proposal (ADR-064). Much of this corpus is not tech news, and
+dropping it would lose it permanently, while forcing it into a wrong domain would
+poison every topic that selects that domain.
+
+**The fragment is checked, not trusted.** The model returns a quote; code verifies it
+appears in the post. The whole point of the field is to make a hallucinated sentence
+visible, and a hallucinated sentence with a hallucinated source quote hides better
+than one without.
+
+**The channel name is never in the prompt.** It invites the model to write channel
+branding into a sentence that is supposed to be neutral.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from meshbowl.llm.base import LLMRequest, canonical_json
+
+STAGE = "canonicalizer"
+"""The key under ``stages:`` in ``configs/models.yaml`` this stage routes through."""
+
+LANG = "ru"
+
+DOMAIN = "domain"
+INDUSTRY = "industry"
+EVENT_TYPE = "event_type"
+GEO = "geo"
+
+#: The four axes, in prompt order. Mirrors the ``ck_facets_key`` CHECK constraint: a
+#: fifth axis is a migration, not a config line.
+AXIS_KEYS = (DOMAIN, INDUSTRY, EVENT_TYPE, GEO)
+
+MULTI_AXES = (DOMAIN, INDUSTRY)
+SINGLE_AXES = (EVENT_TYPE, GEO)
+
+#: What an unknown value becomes, per axis. ``None`` drops the value, which only an
+#: optional axis can afford (ADR-064).
+AXIS_FALLBACK: Mapping[str, str | None] = {
+    DOMAIN: "other",
+    INDUSTRY: None,
+    EVENT_TYPE: "other",
+    GEO: "global",
+}
+
+MAX_FRAGMENT_CHARS = 200
+
+#: ``news_facets.confidence`` and ``news_entities.confidence`` both default to this.
+#: Used where there is no confidence to keep, never to overwrite one the model gave.
+DEFAULT_CONFIDENCE = 1.0
+
+ENTITY_KINDS = ("company", "product", "person", "other")
+ENTITY_ROLES = ("subject", "mentioned")
+DEFAULT_ENTITY_KIND = "other"
+DEFAULT_ENTITY_ROLE = "mentioned"
+
+#: ``tag_candidates.proposed_slug`` is ``String(96)``.
+MAX_SLUG_CHARS = 96
+
+#: Stripped from the end of an entity name, after NFKC and casefold. Leading
+#: punctuation stays: ``.NET`` is a product name, a trailing full stop is not.
+_TRAILING_PUNCTUATION = " \t.,;:!?\"'`()[]{}<>*_-\u2026\u00ab\u00bb\u2013\u2014"
+# The tail is escaped on purpose: an ellipsis, both guillemets and both long
+# dashes are easier to trust as code points than as glyphs in a punctuation table.
+
+
+# ------------------------------------------------------------------------------ schema
+
+
+def _facet_value_schema() -> dict[str, Any]:
+    """One ``{slug, confidence}`` pair.
+
+    Confidence sits on the value and not on the axis because ``news_facets.confidence``
+    is per ``(news, facet_value)``: a post tagged ``ai`` at 0.95 and ``robotics`` at
+    0.6 is exactly the case a narrow topic needs to be able to reject (ADR-019).
+    """
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["slug", "confidence"],
+        "properties": {
+            "slug": {"type": "string", "minLength": 1},
+            "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        },
+    }
+
+
+NEWS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["items"],
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["canonical_sentence", DOMAIN, EVENT_TYPE, GEO],
+                "properties": {
+                    "canonical_sentence": {"type": "string", "minLength": 1},
+                    "fragment": {"type": ["string", "null"]},
+                    DOMAIN: {"type": "array", "items": _facet_value_schema()},
+                    INDUSTRY: {"type": "array", "items": _facet_value_schema()},
+                    EVENT_TYPE: _facet_value_schema(),
+                    GEO: _facet_value_schema(),
+                    "entities": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["name", "kind", "role"],
+                            "properties": {
+                                "name": {"type": "string"},
+                                "kind": {"type": "string", "enum": list(ENTITY_KINDS)},
+                                "role": {"type": "string", "enum": list(ENTITY_ROLES)},
+                            },
+                        },
+                    },
+                    "proposed_tags": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["axis", "slug"],
+                            "properties": {
+                                "axis": {"type": "string", "enum": list(AXIS_KEYS)},
+                                "slug": {"type": "string"},
+                                "label_ru": {"type": ["string", "null"]},
+                                "justification_ru": {"type": ["string", "null"]},
+                            },
+                        },
+                    },
+                },
+            },
+        }
+    },
+}
+"""The structured output this stage asks for.
+
+``items`` may be empty: some posts really are not news. A post with no text gets no
+call at all, so an empty answer is the model's judgement and not a missing one.
+"""
+
+
+# -------------------------------------------------------------------------- vocabulary
+
+
+@dataclass(frozen=True, slots=True)
+class VocabularyValue:
+    """One active value on an axis, with the ``facet_values`` id that writes it."""
+
+    id: int
+    slug: str
+    label_ru: str
+
+
+@dataclass(frozen=True, slots=True)
+class VocabularyAxis:
+    """One axis as the database holds it, not as ``configs/facets.yaml`` seeds it.
+
+    The canonicalizer reads the vocabulary from the database so a value an admin
+    promotes takes effect without a code change — the whole point of ADR-020. Only
+    active values belong here: a deactivated one has to miss the lookup, so that
+    naming it produces the axis fallback and a proposal rather than a silent write.
+    """
+
+    id: int
+    key: str
+    label_ru: str
+    is_multi: bool = False
+    is_required: bool = False
+    max_values: int | None = None
+    values: tuple[VocabularyValue, ...] = ()
+    #: ``alias -> slug``, from ``tag_aliases``. Applied before the slug lookup.
+    aliases: Mapping[str, str] = field(default_factory=dict)
+
+    def resolve(self, slug: str) -> VocabularyValue | None:
+        """The active value ``slug`` names, after the alias pass, or ``None``.
+
+        Matching folds case. Every slug in the vocabulary is lowercase ascii by
+        convention, so folding cannot collide two values, and it stops ``AI`` missing
+        ``ai`` for nothing.
+        """
+        key = slug.strip().casefold()
+        return self._by_slug().get(self._alias_map().get(key, key))
+
+    def _by_slug(self) -> dict[str, VocabularyValue]:
+        return {value.slug.casefold(): value for value in self.values}
+
+    def _alias_map(self) -> dict[str, str]:
+        return {alias.strip().casefold(): slug.casefold() for alias, slug in self.aliases.items()}
+
+    @property
+    def fallback(self) -> VocabularyValue | None:
+        """The value an unknown slug becomes, or ``None`` if it is dropped instead."""
+        slug = AXIS_FALLBACK.get(self.key)
+        return None if slug is None else self._by_slug().get(slug)
+
+    @property
+    def limit(self) -> int:
+        """How many values may survive. One for a single-valued axis."""
+        if not self.is_multi:
+            return 1
+        return self.max_values if self.max_values else len(self.values)
+
+
+@dataclass(frozen=True, slots=True)
+class VocabularySnapshot:
+    """The whole live vocabulary, read once per run.
+
+    Once per run and not per post, because the ``system`` prompt has to be
+    byte-identical for every call or the provider's prompt cache never engages. A
+    vocabulary change between runs changes every cache key, which is correct: ADR-037
+    wants a prompt change to show its price before it runs.
+    """
+
+    axes: tuple[VocabularyAxis, ...] = ()
+
+    def axis(self, key: str) -> VocabularyAxis | None:
+        for axis in self.axes:
+            if axis.key == key:
+                return axis
+        return None
+
+    @property
+    def is_empty(self) -> bool:
+        """True when no axis has a single active value.
+
+        A run against an empty vocabulary would propose all 38 values, so the command
+        refuses to start and names ``facets seed``.
+        """
+        return not any(axis.values for axis in self.axes)
+
+
+# -------------------------------------------------------------------------------- post
+
+
+@dataclass(frozen=True, slots=True)
+class CanonPost:
+    """The part of a ``posts`` row this stage reads.
+
+    A dataclass rather than the ORM row, so the stage stays testable without Postgres
+    and the prompt cannot grow a field nobody meant to send. The channel name is
+    absent on purpose.
+    """
+
+    id: int
+    permalink: str
+    published_at: datetime
+    text: str = ""
+    links: tuple[str, ...] = ()
+
+    @property
+    def has_text(self) -> bool:
+        """False for the 3 posts in the frozen corpus that are media only."""
+        return bool(self.text.strip())
+
+
+# ------------------------------------------------------------------------------- items
+
+
+@dataclass(frozen=True, slots=True)
+class ItemFacet:
+    """One accepted facet assignment. ``slug`` is resolved; ``value_id`` writes it."""
+
+    axis: str
+    slug: str
+    value_id: int
+    confidence: float
+
+
+@dataclass(frozen=True, slots=True)
+class ItemEntity:
+    """One named thing, normalized. No LLM entity resolution in phase 3.
+
+    ``Сбер`` and ``Сбербанк`` stay two entities. Deciding they are one is real work
+    with real failure modes, and nothing in phases 3 to 6 needs it — ``entities.aliases``
+    waits for its own decision.
+    """
+
+    name: str
+    name_normalized: str
+    kind: str
+    role: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewsItem:
+    """One thing that happened, stated once, neutrally."""
+
+    idx: int
+    canonical_sentence: str
+    content_sha256: str
+    fragment: str | None = None
+    lang: str = LANG
+    event_type: str | None = None
+    geo: str | None = None
+    facets: tuple[ItemFacet, ...] = ()
+    entities: tuple[ItemEntity, ...] = ()
+
+    @property
+    def domains(self) -> tuple[str, ...]:
+        return tuple(facet.slug for facet in self.facets if facet.axis == DOMAIN)
+
+
+@dataclass(frozen=True, slots=True)
+class TagProposal:
+    """A value the model wanted and was not allowed to use.
+
+    ``item_indexes`` is the evidence: one ``tag_candidate_items`` row per item that
+    proposed it. Counts are recomputed from those rows after a run, never incremented,
+    or a replay would inflate the threshold ADR-020 promotes against.
+    """
+
+    axis: str
+    facet_id: int
+    slug: str
+    label_ru: str | None = None
+    justification_ru: str | None = None
+    item_indexes: tuple[int, ...] = ()
+
+
+@dataclass(slots=True)
+class CanonCounters:
+    """What a post's answer cost in silently discarded parts.
+
+    Every one of these is something the model got wrong that code absorbed. They are
+    reported per run, because absorbing them quietly is how a prompt regression hides.
+    """
+
+    fragment_mismatches: int = 0
+    dropped_entities: int = 0
+    dropped_items: int = 0
+    dropped_proposals: int = 0
+
+    def merge(self, other: CanonCounters) -> None:
+        self.fragment_mismatches += other.fragment_mismatches
+        self.dropped_entities += other.dropped_entities
+        self.dropped_items += other.dropped_items
+        self.dropped_proposals += other.dropped_proposals
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedPost:
+    """One post's answer, checked: the items to write and the proposals to queue."""
+
+    items: tuple[NewsItem, ...] = ()
+    proposals: tuple[TagProposal, ...] = ()
+    counters: CanonCounters = field(default_factory=CanonCounters)
+
+
+# ------------------------------------------------------------------------------ prompt
+
+_INSTRUCTIONS = """\
+Ты — редактор новостной ленты. На вход ты получаешь один пост из Telegram-канала.
+Твоя задача — разложить его на отдельные новости и описать каждую нейтрально.
+
+Правила:
+
+1. Одна новость — одно событие. Если пост содержит несколько событий (например,
+   дайджест «5 новостей дня»), верни несколько элементов. Обычно элемент один.
+2. Если в посте нет новости — это реклама, анонс стрима, опрос, мем или мнение без
+   события — верни пустой массив items.
+3. canonical_sentence — одно предложение на русском языке. Только факт: кто, что
+   сделал, что изменилось. Без эмодзи, без хештегов, без призывов подписаться, без
+   оценок и без названия канала.
+4. fragment — дословная цитата из текста поста, не длиннее 200 символов, по которой
+   видно, откуда взята новость. Копируй символ в символ. Если подходящей цитаты нет,
+   поставь null. Не придумывай цитату.
+5. Фасеты выбирай только из словаря ниже, по слагам латиницей.
+6. Если нужного значения в словаре нет, всё равно выбери ближайшее допустимое, а
+   пропущенное добавь в proposed_tags: свой слаг латиницей, label_ru и короткое
+   обоснование. Никогда не оставляй обязательный фасет пустым.
+7. entities — компании, продукты и люди из новости. subject — тот, о ком новость;
+   mentioned — упомянутые вскользь. Имена пиши так, как они написаны в тексте.
+8. confidence — от 0 до 1, твоя уверенность именно в этом значении.
+
+Отвечай только JSON по схеме ниже, без пояснений и без markdown.\
+"""
+
+
+def _render_axis(axis: VocabularyAxis) -> str:
+    need = "обязательно" if axis.is_required else "необязательно"
+    if axis.is_multi:
+        span = f"от {1 if axis.is_required else 0} до {axis.limit} значений"
+    else:
+        span = "ровно одно значение" if axis.is_required else "не более одного значения"
+    lines = [f"{axis.label_ru} ({axis.key}) — {need}, {span}:"]
+    lines.extend(f"- {value.slug} — {value.label_ru}" for value in axis.values)
+    return "\n".join(lines)
+
+
+def build_system_prompt(vocabulary: VocabularySnapshot) -> str:
+    """The static part: instructions, the live vocabulary, the schema.
+
+    Byte-identical for every post in a run, which is what lets the provider serve it
+    from its own prompt cache — roughly 1,200 tokens that would otherwise be paid for
+    1,836 times.
+    """
+    axes = "\n\n".join(_render_axis(axis) for axis in vocabulary.axes)
+    # Compact, not pretty-printed. Indenting the schema costs 2,828 characters -- about
+    # 1,178 tokens, 39% of this prompt -- and is paid for on every one of 1,836 calls to
+    # tell a model something it does not read. `canonical_json` already settled these
+    # separators as the one serialization this project uses.
+    schema = canonical_json(NEWS_SCHEMA)
+    return f"{_INSTRUCTIONS}\n\nСловарь фасетов:\n\n{axes}\n\nСхема ответа:\n{schema}"
+
+
+def build_user_prompt(post: CanonPost) -> str:
+    """The variable part: the post, its date and its links.
+
+    The date is here so «вчера» and «на следующей неделе» resolve to something. The
+    links are here because a product name often appears only in a URL.
+    """
+    parts = [f"Дата публикации: {post.published_at.date().isoformat()}"]
+    if post.links:
+        parts.append("Ссылки из поста:\n" + "\n".join(f"- {link}" for link in post.links))
+    parts.append(f"Текст поста:\n{post.text}")
+    return "\n\n".join(parts)
+
+
+def build_prompt(vocabulary: VocabularySnapshot, post: CanonPost) -> LLMRequest:
+    """One post, ready to send."""
+    return LLMRequest(
+        stage=STAGE,
+        system=build_system_prompt(vocabulary),
+        user=build_user_prompt(post),
+        schema=NEWS_SCHEMA,
+    )
+
+
+# ------------------------------------------------------------------------- normalizing
+
+
+def normalize_whitespace(text: str) -> str:
+    """Collapse every run of whitespace to one space and trim the ends."""
+    return " ".join(text.split())
+
+
+def normalize_entity_name(name: str) -> str:
+    """NFKC, casefold, collapse whitespace, strip trailing punctuation.
+
+    Deterministic and dumb on purpose. It merges ``OpenAI`` with ``openai`` and
+    ``Сбер,`` with ``Сбер``, and nothing beyond that.
+    """
+    text = unicodedata.normalize("NFKC", name).casefold()
+    return normalize_whitespace(text).rstrip(_TRAILING_PUNCTUATION)
+
+
+def normalize_proposed_slug(slug: str) -> str:
+    """Lowercase, ascii, separators collapsed — a key, not a label.
+
+    The vocabulary's convention is an english slug with ``label_ru`` beside it, and a
+    proposal becomes a ``tag_candidates`` key, so it follows the same rule. A slug with
+    no ascii left in it cannot be keyed, so the proposal is dropped and counted; the
+    item it came from is still kept with the axis fallback, which is the part ADR-064
+    is about.
+    """
+    folded = unicodedata.normalize("NFKD", slug).encode("ascii", "ignore").decode("ascii")
+    kept = "".join(char if (char.isalnum() or char == "-") else "_" for char in folded.lower())
+    return "_".join(part for part in kept.split("_") if part)[:MAX_SLUG_CHARS]
+
+
+def content_sha256(canonical_sentence: str, permalink: str) -> str:
+    """The stable key for a news item: its sentence plus the post it came from.
+
+    ADR-038 keys gold labels to this because row ids are renumbered on every
+    re-import, and this layer gets re-imported every time a prompt changes. It is a
+    name, not a change detector.
+    """
+    payload = canonical_json({"canonical_sentence": canonical_sentence, "permalink": permalink})
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+# ----------------------------------------------------------------------------- parsing
+
+
+@dataclass(frozen=True, slots=True)
+class _Claim:
+    """One ``{slug, confidence}`` pair as the model wrote it, before the gate."""
+
+    slug: str
+    confidence: float
+
+
+@dataclass(slots=True)
+class _Proposals:
+    """Proposals collected across a post's items, deduplicated on ``(axis, slug)``."""
+
+    vocabulary: VocabularySnapshot
+    counters: CanonCounters
+    _order: list[tuple[str, str]] = field(default_factory=list)
+    _rows: dict[tuple[str, str], TagProposal] = field(default_factory=dict)
+
+    def add(
+        self,
+        axis_key: str,
+        raw_slug: str,
+        idx: int,
+        *,
+        label_ru: str | None = None,
+        justification_ru: str | None = None,
+    ) -> None:
+        axis = self.vocabulary.axis(axis_key)
+        slug = normalize_proposed_slug(raw_slug)
+        if axis is None or not slug:
+            self.counters.dropped_proposals += 1
+            return
+        if axis.resolve(slug) is not None:
+            # The model proposed something the vocabulary already has. Redundant, not
+            # evidence: queueing it would ask an admin to promote a live value.
+            return
+        key = (axis_key, slug)
+        existing = self._rows.get(key)
+        if existing is None:
+            self._order.append(key)
+            self._rows[key] = TagProposal(
+                axis=axis_key,
+                facet_id=axis.id,
+                slug=slug,
+                label_ru=_clean_optional(label_ru),
+                justification_ru=_clean_optional(justification_ru),
+                item_indexes=(idx,),
+            )
+            return
+        seen = existing.item_indexes
+        self._rows[key] = TagProposal(
+            axis=existing.axis,
+            facet_id=existing.facet_id,
+            slug=existing.slug,
+            # The first non-empty label and justification win, so an axis miss with no
+            # label of its own still gets one from the ``proposed_tags`` entry beside it.
+            label_ru=existing.label_ru or _clean_optional(label_ru),
+            justification_ru=existing.justification_ru or _clean_optional(justification_ru),
+            item_indexes=seen if idx in seen else (*seen, idx),
+        )
+
+    def frozen(self) -> tuple[TagProposal, ...]:
+        return tuple(self._rows[key] for key in self._order)
+
+
+def parse_items(raw: Any, vocabulary: VocabularySnapshot, post: CanonPost) -> ParsedPost:
+    """Check one answer and turn it into rows nobody has to trust.
+
+    The order is fixed: normalize the slug through ``tag_aliases``, look it up in the
+    active values, and only then apply the axis fallback. Aliases run first because a
+    dangling one maps a perfectly good answer onto nothing.
+    """
+    counters = CanonCounters()
+    proposals = _Proposals(vocabulary=vocabulary, counters=counters)
+    items: list[NewsItem] = []
+    post_text = normalize_whitespace(post.text)
+
+    for entry in _as_sequence(_as_mapping(raw).get("items")):
+        item = _as_mapping(entry)
+        sentence = normalize_whitespace(_as_text(item.get("canonical_sentence")))
+        if not sentence:
+            counters.dropped_items += 1
+            continue
+        idx = len(items)
+        facets = _parse_facets(item, vocabulary, idx, proposals)
+        for proposal in _as_sequence(item.get("proposed_tags")):
+            row = _as_mapping(proposal)
+            proposals.add(
+                _as_text(row.get("axis")),
+                _as_text(row.get("slug")),
+                idx,
+                label_ru=_as_optional_text(row.get("label_ru")),
+                justification_ru=_as_optional_text(row.get("justification_ru")),
+            )
+        items.append(
+            NewsItem(
+                idx=idx,
+                canonical_sentence=sentence,
+                content_sha256=content_sha256(sentence, post.permalink),
+                fragment=_verify_fragment(item.get("fragment"), post_text, counters),
+                lang=LANG,
+                event_type=_single_slug(facets, EVENT_TYPE),
+                geo=_single_slug(facets, GEO),
+                facets=facets,
+                entities=_parse_entities(item.get("entities"), counters),
+            )
+        )
+
+    return ParsedPost(items=tuple(items), proposals=proposals.frozen(), counters=counters)
+
+
+def _parse_facets(
+    item: Mapping[str, Any],
+    vocabulary: VocabularySnapshot,
+    idx: int,
+    proposals: _Proposals,
+) -> tuple[ItemFacet, ...]:
+    """Every axis for one item, gated and trimmed."""
+    facets: list[ItemFacet] = []
+    for key in AXIS_KEYS:
+        axis = vocabulary.axis(key)
+        if axis is None:
+            continue
+        claims = _claims_for(item.get(key), multi=key in MULTI_AXES)
+        facets.extend(_gate_axis(axis, claims, idx, proposals))
+    return tuple(facets)
+
+
+def _gate_axis(
+    axis: VocabularyAxis,
+    claims: Sequence[_Claim],
+    idx: int,
+    proposals: _Proposals,
+) -> list[ItemFacet]:
+    """Resolve, propose what misses, deduplicate, then keep the highest confidences."""
+    resolved: dict[int, ItemFacet] = {}
+    order: list[int] = []
+    for claim in claims:
+        value = axis.resolve(claim.slug)
+        if value is None:
+            proposals.add(axis.key, claim.slug, idx)
+            value = axis.fallback
+            if value is None:  # an optional axis simply loses the value
+                continue
+        facet = ItemFacet(
+            axis=axis.key, slug=value.slug, value_id=value.id, confidence=claim.confidence
+        )
+        seen = resolved.get(value.id)
+        if seen is None:
+            order.append(value.id)
+            resolved[value.id] = facet
+        elif facet.confidence > seen.confidence:
+            resolved[value.id] = facet
+    if not resolved and axis.is_required:
+        # Nothing usable came back for an axis that must have a value. The fallback is
+        # the same answer an unknown slug gets; there is no confidence to keep.
+        fallback = axis.fallback
+        if fallback is not None:
+            return [
+                ItemFacet(
+                    axis=axis.key,
+                    slug=fallback.slug,
+                    value_id=fallback.id,
+                    confidence=DEFAULT_CONFIDENCE,
+                )
+            ]
+    kept = sorted((resolved[value_id] for value_id in order), key=lambda facet: -facet.confidence)
+    return kept[: axis.limit]
+
+
+def _claims_for(raw: Any, *, multi: bool) -> list[_Claim]:
+    entries = _as_sequence(raw) if multi else ([raw] if isinstance(raw, Mapping) else ())
+    claims: list[_Claim] = []
+    for entry in entries:
+        row = _as_mapping(entry)
+        slug = _as_text(row.get("slug")).strip()
+        if slug:
+            claims.append(_Claim(slug=slug, confidence=_as_confidence(row.get("confidence"))))
+    return claims
+
+
+def _single_slug(facets: Sequence[ItemFacet], axis_key: str) -> str | None:
+    """The denormalized ``news.event_type`` / ``news.geo`` column for cheap filtering."""
+    for facet in facets:
+        if facet.axis == axis_key:
+            return facet.slug
+    return None
+
+
+def _verify_fragment(raw: Any, post_text: str, counters: CanonCounters) -> str | None:
+    """Keep the quote only if the post actually contains it.
+
+    Whitespace is normalized on both sides first: a model reflowing a line break into a
+    space is not a hallucination. Anything else is, and it leaves ``fragment`` null and
+    increments a counter rather than raising — one bad quote must not cost the other
+    items in the same answer.
+    """
+    quote = normalize_whitespace(_as_text(raw))
+    if not quote:
+        return None
+    if quote not in post_text:
+        counters.fragment_mismatches += 1
+        return None
+    return quote[:MAX_FRAGMENT_CHARS]
+
+
+def _parse_entities(raw: Any, counters: CanonCounters) -> tuple[ItemEntity, ...]:
+    """Normalize, then deduplicate on ``(kind, name_normalized)``, first spelling wins."""
+    entities: list[ItemEntity] = []
+    seen: set[tuple[str, str]] = set()
+    for entry in _as_sequence(raw):
+        row = _as_mapping(entry)
+        display = normalize_whitespace(_as_text(row.get("name")))
+        normalized = normalize_entity_name(_as_text(row.get("name")))
+        if not display or not normalized:
+            counters.dropped_entities += 1
+            continue
+        kind = _one_of(_as_text(row.get("kind")), ENTITY_KINDS, DEFAULT_ENTITY_KIND)
+        key = (kind, normalized)
+        if key in seen:
+            continue
+        seen.add(key)
+        entities.append(
+            ItemEntity(
+                name=display,
+                name_normalized=normalized,
+                kind=kind,
+                role=_one_of(_as_text(row.get("role")), ENTITY_ROLES, DEFAULT_ENTITY_ROLE),
+            )
+        )
+    return tuple(entities)
+
+
+# ---------------------------------------------------------------------------- coercion
+# The payload is schema-validated before it gets here, but ``parse_items`` is also
+# called directly by tests and by a replay of an answer an older schema cached, so
+# every read goes through one of these instead of trusting a shape.
+
+
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _as_sequence(value: Any) -> Iterable[Any]:
+    return value if isinstance(value, list) else ()
+
+
+def _as_text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _as_optional_text(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _as_confidence(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return DEFAULT_CONFIDENCE
+    return min(1.0, max(0.0, float(value)))
+
+
+def _one_of(value: str, allowed: Sequence[str], default: str) -> str:
+    folded = value.strip().casefold()
+    return folded if folded in allowed else default
+
+
+def _clean_optional(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = normalize_whitespace(value)
+    return text or None

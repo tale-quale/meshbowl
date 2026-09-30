@@ -437,3 +437,45 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** no file in the repository states 324 posts per day, `uv run pytest` and
   `uv run mypy src/meshbowl` are both unaffected and still green, and the only files in
   `git diff` are `docs/epics/frozen-corpus.md` and `CHANGELOG.md`.
+
+- [x] **[phase 3]** The canonicalizer stage, with no database in it (ADR-003, ADR-018,
+  ADR-019, ADR-064). Design: `docs/epics/canonicalizer.md`, sections "The prompt", "The
+  output schema", "Facets: the gate and the fallbacks", "Entities".
+  - new `src/meshbowl/pipeline/canonicalizer.py`. This module imports nothing from
+    `meshbowl.db`: it is pure functions over a vocabulary snapshot and a post
+  - `NEWS_SCHEMA`: the JSON schema from the epic. Confidence sits on each facet value,
+    not on each axis, because `news_facets.confidence` is per `(news, facet_value)`
+  - `build_prompt(vocabulary, post) -> LLMRequest`: `system` is instructions, the live
+    vocabulary with `label_ru`, and the schema — byte-identical for every post in a run so
+    the provider can cache it. `user` is the post text, its publish date and its outbound
+    links
+  - the channel name is **not** in the prompt. It invites the model to write channel
+    branding into a sentence that is supposed to be neutral
+  - `parse_items(raw, vocabulary, post)` returns items, proposals and counters, applying
+    in this order: normalize each slug through `tag_aliases`; look it up in active values;
+    on a miss apply the axis fallback — `domain` → `other` keeping the confidence,
+    `event_type` → `other`, `geo` → `global`, `industry` → drop the value
+  - more than 3 domains: keep the 3 highest confidences, not an error
+  - `fragment` is verified as a substring of the post text after whitespace
+    normalization. A quote that does not match leaves `fragment` null and increments a
+    counter. Offsets were rejected: models are unreliable at exact character indices, and
+    an unchecked quote hides a hallucination better than no quote at all
+  - entity names normalized NFKC, casefold, collapse whitespace, strip trailing
+    punctuation; deduplicated on `(kind, name_normalized)`, first spelling kept for
+    display. **No LLM entity resolution** — `Сбер` and `Сбербанк` stay separate, and
+    `entities.aliases` waits for its own decision
+  - a proposal carries the model's own slug and `label_ru`. The slug is lowercased and
+    stripped to ascii before it becomes a key
+  - `content_sha256` is sha256 of the canonical sentence plus the post permalink
+  - tests in new `tests/test_canonicalizer.py`, no database needed:
+    - a two-item answer parses to two items with the right facets and entities
+    - an answer naming `entertainment` becomes `domain=other` plus one proposal
+    - an answer naming `нейросети` becomes `ai` and proposes nothing
+    - one test per axis fallback: unknown `geo` becomes `global`, unknown `industry` is
+      dropped, unknown `event_type` becomes `other`
+    - four domains are trimmed to the three highest confidences
+    - a quote absent from the post text leaves `fragment` null and counts it
+    - an entity name that normalizes to empty is dropped and counted
+    - an empty `items` array is accepted
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and
+  `canonicalizer.py` imports nothing from `meshbowl.db`.

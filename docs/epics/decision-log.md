@@ -928,7 +928,57 @@ judgement, but leaves seven unformatted files as a permanent open argument about
 `B`, `SIM` and `UP` families for nothing in return. *Format Markdown too*: one style
 everywhere, paid for with the readability of the epic docs.
 
+**Amended by ADR-068:** the lint selection stands, and `[tool.ruff.lint]` gains an
+`allowed-confusables` list so the Cyrillic in this project's prompts stops failing
+RUF001 and RUF002. Everything else in this entry is unchanged.
+
 *(Accepted 2026-09-29, from the phase 0 `## Discovered` brainstorming session.)*
+
+### ADR-068 — Cyrillic is allowed to look like Latin · accepted
+`[tool.ruff.lint]` lists the 23 Cyrillic letters ruff treats as Latin lookalikes under
+`allowed-confusables`. RUF001, RUF002 and RUF003 stay selected, and keep their reach over
+every other script. Amends ADR-067.
+
+**Why this came up.** The canonicalizer is the first module whose *strings* are Russian:
+the prompt, the facet labels it renders, and the post fixtures its tests parse. Writing it
+produced 81 RUF001/RUF002 errors and not one true positive.
+
+**Ruff is narrower than it first looks, which is what makes the list bounded.** It does not
+flag every confusable character. It flags one only when the whole word around it is built
+from lookalikes, so ordinary Russian passes — `Сбер` fails and `представил` does not.
+Measured on the first version of the stage: 81 errors came from 8 distinct words, and 64 of
+those were `Сбер` on its own, the example company the epic's own schema sketch uses. The
+confusable set is fixed by ruff's table and not by our text: 23 Cyrillic letters, found by
+probing one letter per word. A list of 23 is written once and does not grow when a prompt
+is reworded.
+
+**What it costs, measured rather than asserted.** A Cyrillic letter inside a literal that
+is meant to be ASCII is a real bug, and a quiet one: `"оther"` with a Cyrillic `о` is not
+equal to `"other"`, and the two read identically in the source. The exposure here is the
+small set of internal keys — facet slugs, the `AXIS_FALLBACK` targets, entity kinds and
+roles — where a value typed or pasted out of a Russian document would miss its lookup
+instead of raising. So the swap was actually made: `AXIS_FALLBACK[domain]` was set to
+`"оther"`. Before this ADR ruff flagged that line; after it, `ruff check .` exits 0. Four
+canonicalizer tests failed either way, by name, because they assert the Latin spelling of
+the slug they expect. Ruff was the second line of defence against that class of bug, not
+the only one, and the tests covering those keys are the first.
+
+**Alternatives considered.** *Reword the 8 words*: keeps ADR-067's configuration exactly as
+written, and `Яндекс` in place of `Сбер` was verified clean — but it makes every later
+prompt edit a trap, since `Тест` and `сорт` would both fail, and it walks the code away
+from the example the epic uses. *Ignore RUF001 and RUF002 outright*: never comes back, and
+gives up the rules for Greek, full-width and every other script in return for nothing.
+*Escape each letter as a code point*: thirty lines of unreadable Russian prose.
+
+**The punctuation table is escaped, and that is a separate thing.**
+`_TRAILING_PUNCTUATION` in `canonicalizer.py` spells its ellipsis, guillemets and long
+dashes as `…`, `«`, `»`, `–` and `—`. A table of punctuation is
+easier to trust as code points than as glyphs, and the en dash was the one RUF001 hit in
+that file that had nothing to do with a Russian word.
+
+*(Accepted 2026-09-30, from the phase 3 implementation handover.)*
+
+---
 
 ## Evaluation
 
