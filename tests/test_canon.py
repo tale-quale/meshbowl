@@ -1,0 +1,565 @@
+"""`canon run` and `canon export` against the committed fixture snapshot.
+
+No test calls a real model: every answer comes from `FakeProvider`, wrapped in the real
+`CachedProvider` so the replay claims are tested against the production cache rather than
+a stand-in for it.
+
+These tests use `committing_session`, not `session`, because the run commits once per
+post on purpose. That is the behaviour under test, not an accident of it.
+
+The snapshot holds 19 posts across two channels, which is what makes the per-channel
+tests possible: `--channel` has something to leave alone.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from meshbowl.db.models import Channel, LLMCall, News, Post, TagCandidate
+from meshbowl.llm.base import LLMUsage
+from meshbowl.llm.cache import CachedProvider
+from meshbowl.llm.routing import Routing
+from meshbowl.pipeline.canon import (
+    Canonicalize,
+    VocabularyNotSeeded,
+    export_news,
+    load_vocabulary,
+    write_export,
+)
+from meshbowl.pipeline.corpus import CORPUS_ROOT, Snapshot, load_snapshot
+from meshbowl.pipeline.facets import Vocabulary, seed_facets
+from tests.conftest import FakeAnswer, FakeProvider
+
+FIXTURE_SNAPSHOT = "fixture_2026-09-21_2026-09-24"
+FIXTURE_POSTS = 19
+
+
+# ------------------------------------------------------------------------------ answers
+
+
+def facet(slug: str, confidence: float = 0.9) -> dict[str, Any]:
+    return {"slug": slug, "confidence": confidence}
+
+
+def news_item(
+    sentence: str,
+    *,
+    domain: Sequence[dict[str, Any]] | None = None,
+    industry: Sequence[dict[str, Any]] = (),
+    event_type: str = "release",
+    geo: str = "ru",
+    entities: Sequence[dict[str, str]] = (),
+    proposed: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """One item in the shape `NEWS_SCHEMA` demands, with the boring fields filled."""
+    return {
+        "canonical_sentence": sentence,
+        # Null rather than a quote: one canned answer serves all 19 posts, so any quote
+        # would fail the substring check on 18 of them and say nothing useful.
+        "fragment": None,
+        "domain": list(domain) if domain is not None else [facet("ai", 0.95)],
+        "industry": list(industry),
+        "event_type": facet(event_type),
+        "geo": facet(geo),
+        "entities": list(entities),
+        "proposed_tags": list(proposed),
+    }
+
+
+def answer(*items: dict[str, Any]) -> str:
+    return json.dumps({"items": list(items)}, ensure_ascii=False)
+
+
+TWO_ITEMS = answer(
+    news_item(
+        "Компания выпустила новую модель.",
+        entities=[{"name": "OpenAI", "kind": "company", "role": "subject"}],
+    ),
+    news_item(
+        "Регулятор ограничил использование моделей.",
+        event_type="regulation",
+        geo="eu",
+        entities=[{"name": "Еврокомиссия", "kind": "company", "role": "subject"}],
+    ),
+)
+
+WITH_PROPOSAL = answer(
+    news_item(
+        "Телеканал вручил премию.",
+        domain=[facet("entertainment", 0.8)],
+        proposed=[
+            {
+                "axis": "domain",
+                "slug": "entertainment",
+                "label_ru": "Развлечения",
+                "justification_ru": "Телевизионная премия",
+            }
+        ],
+    )
+)
+
+
+# ----------------------------------------------------------------------------- fixtures
+
+
+def fixture_snapshot() -> Snapshot:
+    return Snapshot(CORPUS_ROOT / FIXTURE_SNAPSHOT)
+
+
+@pytest_asyncio.fixture
+async def loaded(committing_session: AsyncSession) -> AsyncSession:
+    """The fixture snapshot in the database, with the vocabulary seeded beside it."""
+    await load_snapshot(committing_session, fixture_snapshot())
+    await seed_facets(committing_session, Vocabulary.load())
+    await committing_session.flush()
+    return committing_session
+
+
+def canonicalizer(
+    session: AsyncSession,
+    provider: CachedProvider,
+    *,
+    max_usd: Decimal | None = None,
+    concurrency: int = 4,
+) -> Canonicalize:
+    return Canonicalize(
+        provider,
+        session,
+        routing=Routing.load(),
+        concurrency=concurrency,
+        max_usd=max_usd,
+    )
+
+
+def cached(fake: FakeProvider, root: Path) -> CachedProvider:
+    """The real cache over a fake transport, so replay is tested, not simulated."""
+    return CachedProvider(fake, routing=Routing.load(), root=root, concurrency=4)
+
+
+async def news_ids_by_channel(session: AsyncSession) -> dict[str, list[int]]:
+    rows = (
+        await session.execute(
+            select(Channel.username, News.id)
+            .join(Post, Post.id == News.post_id)
+            .join(Channel, Channel.id == Post.channel_id)
+            .order_by(Channel.username, News.id)
+        )
+    ).all()
+    out: dict[str, list[int]] = {}
+    for username, news_id in rows:
+        out.setdefault(username, []).append(news_id)
+    return out
+
+
+# ---------------------------------------------------------------------------- the run
+
+
+async def test_a_run_writes_one_item_per_answer_item_for_every_post(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    report = await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    assert report.posts == FIXTURE_POSTS
+    assert report.called == FIXTURE_POSTS
+    assert report.cache_hits == 0
+    assert report.items == FIXTURE_POSTS * 2
+    assert report.items_per_post == pytest.approx(2.0)
+    assert report.failures == 0
+    assert report.skipped == {}
+    assert report.ok
+
+    stored = (await loaded.execute(select(News))).scalars().all()
+    assert len(stored) == FIXTURE_POSTS * 2
+    assert {row.event_type for row in stored} == {"release", "regulation"}
+    assert {row.geo for row in stored} == {"ru", "eu"}
+
+
+async def test_every_call_is_logged_against_its_post(loaded: AsyncSession, tmp_path: Path) -> None:
+    """Without these rows "the second run costs nothing" is a claim nobody can check."""
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    rows = (await loaded.execute(select(LLMCall))).scalars().all()
+    assert len(rows) == FIXTURE_POSTS
+    assert {row.ref_table for row in rows} == {"posts"}
+    assert all(row.from_cache is False for row in rows)
+    assert all(row.stage == "canonicalizer" for row in rows)
+
+
+async def test_a_post_already_canonicalized_is_out_of_scope_without_refresh(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    provider = cached(fake, tmp_path)
+    await canonicalizer(loaded, provider).run()
+
+    second = await canonicalizer(loaded, provider).run()
+    assert second.posts == 0
+    assert second.items == 0
+
+
+async def test_a_refresh_replays_from_the_cache_and_never_reaches_the_provider(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """The phase 3 exit criterion: a second run is free and produces the same bytes."""
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    provider = cached(fake, tmp_path)
+
+    first = await canonicalizer(loaded, provider).run()
+    before = await export_news(loaded)
+    calls_after_first = fake.calls
+
+    second = await canonicalizer(loaded, provider).run(refresh=True)
+    after = await export_news(loaded)
+
+    assert first.called == FIXTURE_POSTS
+    assert second.called == 0
+    assert second.cache_hits == FIXTURE_POSTS
+    assert fake.calls == calls_after_first
+    assert second.cost_usd == Decimal(0)
+    assert after == before
+
+
+async def test_a_post_with_no_text_is_skipped_without_a_call(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """3 posts in the frozen corpus are media only. They cost nothing and write nothing."""
+    post = (await loaded.execute(select(Post).order_by(Post.id).limit(1))).scalar_one()
+    post.text = ""
+    await loaded.flush()
+
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    report = await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    assert report.skipped == {"no_text": 1}
+    assert report.called == FIXTURE_POSTS - 1
+    assert fake.calls == FIXTURE_POSTS - 1
+
+
+async def test_a_dry_run_prices_the_work_and_calls_nothing(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    report = await canonicalizer(loaded, cached(fake, tmp_path)).run(dry_run=True)
+
+    assert fake.calls == 0
+    assert report.items == 0
+    assert report.estimated_cost_usd is not None
+    assert report.estimated_cost_usd > Decimal(0)
+    assert (await loaded.execute(select(News))).scalars().all() == []
+
+
+async def test_a_limit_stops_the_run_early(loaded: AsyncSession, tmp_path: Path) -> None:
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    report = await canonicalizer(loaded, cached(fake, tmp_path)).run(limit=3)
+
+    assert report.posts == 3
+    assert report.items == 6
+
+
+# -------------------------------------------------------------------- failures and cost
+
+
+async def test_a_failed_call_skips_its_post_and_the_run_continues(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """1,800 posts must not be lost to one of them."""
+    answers = [FakeAnswer(content="", status="error", error="502 from upstream")]
+    answers += [FakeAnswer(content=TWO_ITEMS)]
+    fake = FakeProvider(answers)
+    report = await canonicalizer(loaded, cached(fake, tmp_path), concurrency=1).run()
+
+    assert report.failures == 1
+    assert report.skipped == {"call_failed": 1}
+    assert report.items == (FIXTURE_POSTS - 1) * 2
+    errors = (
+        (await loaded.execute(select(LLMCall).where(LLMCall.status == "error"))).scalars().all()
+    )
+    assert len(errors) == 1
+
+
+async def test_a_failed_refresh_leaves_the_existing_news_in_place(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """A transport failure is not evidence that the old answer was wrong."""
+    good = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    await canonicalizer(loaded, cached(good, tmp_path)).run()
+    before = await export_news(loaded)
+
+    broken = FakeProvider(FakeAnswer(content="", status="error", error="502"))
+    report = await canonicalizer(loaded, cached(broken, tmp_path / "cold")).run(refresh=True)
+
+    assert report.failures == FIXTURE_POSTS
+    assert report.items == 0
+    assert await export_news(loaded) == before
+
+
+async def test_an_answer_that_fails_the_schema_is_rejected_not_written(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    fake = FakeProvider(FakeAnswer(content='{"items": [{"canonical_sentence": 7}]}'))
+    report = await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    assert report.skipped == {"bad_answer": FIXTURE_POSTS}
+    assert report.items == 0
+    assert (await loaded.execute(select(News))).scalars().all() == []
+
+
+async def test_an_expensive_answer_trips_the_dollar_ceiling_and_stops_the_run(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """The ceiling bounds the damage from a prompt edit that makes the model verbose."""
+    expensive = FakeAnswer(
+        content=TWO_ITEMS, usage=LLMUsage(input_tokens=50_000_000, output_tokens=1_000_000)
+    )
+    fake = FakeProvider(expensive)
+    report = await canonicalizer(
+        loaded, cached(fake, tmp_path), max_usd=Decimal("1.00"), concurrency=1
+    ).run()
+
+    assert report.budget_exceeded
+    assert not report.ok
+    assert report.cost_usd > Decimal("1.00")
+    # It stopped: the run did not walk all 19 posts at that price.
+    assert report.called < FIXTURE_POSTS
+    # And what it did finish stayed written.
+    assert (await loaded.execute(select(News))).scalars().all() != []
+
+
+async def test_a_cached_replay_cannot_trip_the_ceiling(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """Cache hits cost zero, so a replay of an expensive run is still free."""
+    expensive = FakeAnswer(
+        content=TWO_ITEMS, usage=LLMUsage(input_tokens=20_000_000, output_tokens=100_000)
+    )
+    provider = cached(FakeProvider(expensive), tmp_path)
+    await canonicalizer(loaded, provider, max_usd=Decimal("1000")).run()
+
+    replay = await canonicalizer(loaded, provider, max_usd=Decimal("0.01")).run(refresh=True)
+    assert replay.cost_usd == Decimal(0)
+    assert not replay.budget_exceeded
+    assert replay.ok
+
+
+# ---------------------------------------------------------------------- the vocabulary
+
+
+async def test_a_run_against_an_empty_vocabulary_refuses_and_names_the_seed_command(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    """A run with no vocabulary would propose all 38 values. The CLI turns this into exit 1."""
+    await load_snapshot(committing_session, fixture_snapshot())
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+
+    with pytest.raises(VocabularyNotSeeded) as raised:
+        await canonicalizer(committing_session, cached(fake, tmp_path)).run()
+
+    assert "facets seed" in str(raised.value)
+    assert fake.calls == 0
+
+
+async def test_the_vocabulary_snapshot_carries_the_axes_in_prompt_order(
+    loaded: AsyncSession,
+) -> None:
+    """Order comes from AXIS_KEYS, not from facets.id, so the prompt is database-independent."""
+    vocabulary = await load_vocabulary(loaded)
+
+    assert [axis.key for axis in vocabulary.axes] == ["domain", "industry", "event_type", "geo"]
+    domain = vocabulary.axis("domain")
+    assert domain is not None
+    assert domain.values[-1].slug == "other"
+    assert domain.resolve("нейросети") is not None
+    assert domain.resolve("нейросети") == domain.resolve("ai")
+
+
+async def test_an_inactive_value_misses_the_lookup_and_becomes_a_proposal(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """Deactivating a value is an admin decision, and a run has to honour it."""
+    from meshbowl.db.models import FacetValue
+
+    value = (
+        await loaded.execute(select(FacetValue).where(FacetValue.slug == "crypto"))
+    ).scalar_one()
+    value.is_active = False
+    await loaded.flush()
+
+    fake = FakeProvider(
+        FakeAnswer(content=answer(news_item("Что-то про крипту.", domain=[facet("crypto", 0.9)])))
+    )
+    await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    candidates = (await loaded.execute(select(TagCandidate.proposed_slug))).scalars().all()
+    assert "crypto" in candidates
+
+
+# ------------------------------------------------------------------- the tag candidates
+
+
+async def test_running_twice_leaves_the_candidate_counts_where_they_were(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """ADR-020 promotes at five items from three channels. A replay must not inflate that."""
+    provider = cached(FakeProvider(FakeAnswer(content=WITH_PROPOSAL)), tmp_path)
+    await canonicalizer(loaded, provider).run()
+    first = (
+        await loaded.execute(
+            select(TagCandidate.proposed_slug, TagCandidate.item_count, TagCandidate.channel_count)
+        )
+    ).all()
+
+    await canonicalizer(loaded, provider).run(refresh=True)
+    second = (
+        await loaded.execute(
+            select(TagCandidate.proposed_slug, TagCandidate.item_count, TagCandidate.channel_count)
+        )
+    ).all()
+
+    assert first == [("entertainment", FIXTURE_POSTS, 2)]
+    assert second == first
+
+
+async def test_a_proposal_that_disappears_removes_its_pending_candidate(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """Fixing a prompt should also clear what the old prompt proposed."""
+    await canonicalizer(
+        loaded, cached(FakeProvider(FakeAnswer(content=WITH_PROPOSAL)), tmp_path / "a")
+    ).run()
+    assert (await loaded.execute(select(TagCandidate.proposed_slug))).scalars().all() == [
+        "entertainment"
+    ]
+
+    report = await canonicalizer(
+        loaded, cached(FakeProvider(FakeAnswer(content=TWO_ITEMS)), tmp_path / "b")
+    ).run(refresh=True)
+
+    assert (await loaded.execute(select(TagCandidate.proposed_slug))).scalars().all() == []
+    assert report.candidates_removed == 1
+
+
+async def test_a_decided_candidate_survives_a_re_run(loaded: AsyncSession, tmp_path: Path) -> None:
+    """An admin's decision is history, and a run never deletes history."""
+    await canonicalizer(
+        loaded, cached(FakeProvider(FakeAnswer(content=WITH_PROPOSAL)), tmp_path / "a")
+    ).run()
+    candidate = (await loaded.execute(select(TagCandidate))).scalars().one()
+    candidate.status = "rejected"
+    await loaded.flush()
+
+    await canonicalizer(
+        loaded, cached(FakeProvider(FakeAnswer(content=TWO_ITEMS)), tmp_path / "b")
+    ).run(refresh=True)
+
+    survivor = (await loaded.execute(select(TagCandidate))).scalars().one()
+    assert survivor.status == "rejected"
+    # Its evidence is gone, so its counts are zero — but the row itself stays.
+    assert (survivor.item_count, survivor.channel_count) == (0, 0)
+
+
+# ------------------------------------------------------------------------- per channel
+
+
+async def test_re_running_one_channel_leaves_the_other_channels_news_untouched(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """A --channel run must not wipe the thirteen channels it was not asked about."""
+    provider = cached(FakeProvider(FakeAnswer(content=TWO_ITEMS)), tmp_path)
+    await canonicalizer(loaded, provider).run()
+    before = await news_ids_by_channel(loaded)
+    assert sorted(before) == ["exploitex", "neuroset_vidit"]
+
+    await canonicalizer(loaded, provider).run(["exploitex"], refresh=True)
+    after = await news_ids_by_channel(loaded)
+
+    assert after["neuroset_vidit"] == before["neuroset_vidit"]
+    # Renumbered, as ADR-038 expects — the count is what has to hold.
+    assert len(after["exploitex"]) == len(before["exploitex"])
+    assert after["exploitex"] != before["exploitex"]
+
+
+# ------------------------------------------------------------------------------ export
+
+
+async def test_exporting_twice_gives_identical_bytes(loaded: AsyncSession, tmp_path: Path) -> None:
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    assert await export_news(loaded) == await export_news(loaded)
+
+
+async def test_the_export_sorts_by_channel_then_message_id_then_index(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    rows = [json.loads(line) for line in (await export_news(loaded)).decode("utf-8").splitlines()]
+    keys = [(row["channel"], row["msg_id"], row["idx"]) for row in rows]
+
+    assert len(keys) == FIXTURE_POSTS * 2
+    assert keys == sorted(keys)
+    assert {row["idx"] for row in rows} == {0, 1}
+    assert len({row["channel"] for row in rows}) == 2
+
+
+async def test_the_export_carries_the_permalink_and_omits_ids_and_timestamps(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """Nothing a clock can change, because "identical twice" has to stay testable."""
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    first = json.loads((await export_news(loaded)).decode("utf-8").splitlines()[0])
+
+    assert first["permalink"].startswith("https://t.me/")
+    assert set(first) == {
+        "channel",
+        "msg_id",
+        "permalink",
+        "idx",
+        "canonical_sentence",
+        "fragment",
+        "lang",
+        "event_type",
+        "geo",
+        "content_sha256",
+        "facets",
+        "entities",
+    }
+    assert first["facets"] == [
+        {"axis": "domain", "slug": "ai", "confidence": pytest.approx(0.95)},
+        {"axis": "event_type", "slug": "release", "confidence": pytest.approx(0.9)},
+        {"axis": "geo", "slug": "ru", "confidence": pytest.approx(0.9)},
+    ]
+    assert first["entities"] == [
+        {
+            "kind": "company",
+            "name": "OpenAI",
+            "name_normalized": "openai",
+            "role": "subject",
+        }
+    ]
+
+
+async def test_an_export_with_no_news_is_empty_rather_than_an_error(
+    loaded: AsyncSession,
+) -> None:
+    assert await export_news(loaded) == b""
+
+
+def test_write_export_creates_the_directory_it_needs(tmp_path: Path) -> None:
+    target = write_export(b"one\n", tmp_path / "nested" / "news.jsonl")
+
+    assert target.read_bytes() == b"one\n"

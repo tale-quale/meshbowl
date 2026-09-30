@@ -15,6 +15,11 @@ __pycache__/
 # Data
 eval/llm_cache/
 eval/runs/*.json
+# The news-layer export (ADR-063). Not its size -- 2.6 MB for ~3,000 items -- but the
+# fact that the size scales with the channel count, which is headed from 14 toward 40
+# and beyond, and git history cannot be pruned afterwards. ADR-039 owns run-to-run
+# diffing in eval/runs/, and a local `diff` of two exports covers the rest.
+eval/exports/
 models/
 *.log
 

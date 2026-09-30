@@ -2,62 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** `canon run` and `canon export` (ADR-063, ADR-066). Design:
-  `docs/epics/canonicalizer.md`, sections "Commands", "Re-running", "Errors and edge
-  cases".
-  - persistence beside the stage: one transaction **per post** that deletes that post's
-    `news` rows and inserts the new items, `news_facets`, `entities` (insert-or-get on
-    `(kind, name_normalized)`), `news_entities`, `tag_candidates` and
-    `tag_candidate_items`
-  - per post, not per snapshot: a `--channel` run must not wipe the other thirteen
-    channels, and a run that dies halfway must leave a coherent database. The delete
-    cascades, so no orphan survives. Renumbered ids are expected — ADR-038 keyed gold
-    labels to `content_sha256` for this reason
-  - after the run, **recompute** `tag_candidates.item_count` and `channel_count` from
-    `tag_candidate_items`, never increment. A replay that inflated them would break
-    ADR-020's five-items-from-three-channels threshold
-  - delete `pending` candidates left with zero items, so fixing a prompt also clears what
-    the old one proposed. Never delete an `accepted`, `merged` or `rejected` row: that is
-    history
-  - `Canonicalize.run`: posts in scope are those with no `news` rows, unless `--refresh`.
-    Honours `--channel` and `--limit`. Concurrency default 8 via an `asyncio.Semaphore`
-  - a running cost total is checked against `--max-usd`, defaulting to
-    `budget.max_usd_per_run`. Crossing it stops the run cleanly with a non-zero exit, the
-    way `corpus capture` stops on a spent request budget. Cache hits cost zero so a replay
-    cannot trip it
-  - `--dry-run` counts the posts it would call and prices them from their character
-    counts, calling nothing
-  - refuse to start when `facet_values` is empty, naming `facets seed`. A run against an
-    empty vocabulary would propose all 38 values
-  - `CanonReport`: posts, called, cache hits, items, items per post, skipped with
-    reasons, the `domain=other` share, fragment mismatches, dropped entities, failures,
-    and cost. Printed the way `_print_capture` prints a capture
-  - a call that fails after its retries writes one `llm_calls` error row, skips that post
-    and lets the run continue. 1,800 posts must not be lost to one of them
-  - `export_news(session)`: sorted by canonical username, then `msg_id`, then `idx`;
-    sorted keys, `separators=(",", ":")`, `ensure_ascii=False` — the same rules
-    `posts.jsonl` follows, because without them "identical twice" is untestable. Carries
-    the post permalink; omits row ids and timestamps, which no run can reproduce
-  - `cli.py`: `meshbowl canon run` and `meshbowl canon export` with the flags above
-  - `.gitignore`: `eval/exports/`, beside the existing `eval/llm_cache/` and
-    `eval/runs/*.json` rules, with a comment naming ADR-063 and the reason — the file
-    scales with the channel count, and git history cannot be pruned later
-  - tests against the committed fixture snapshot, with `FakeProvider`:
-    - `canon run` then `canon run --refresh` gives identical export bytes, and the second
-      makes zero provider calls
-    - exporting twice gives identical bytes, and the sort holds across channel, msg id
-      and idx
-    - running twice leaves `item_count` and `channel_count` unchanged
-    - a proposal that disappears from the answer removes its `pending` candidate
-    - a candidate marked `rejected` survives a re-run
-    - re-running one channel leaves the other channel's `news` ids untouched
-    - an empty `facet_values` gives a non-zero exit naming the seed command
-    - a fake provider returning expensive usage trips `--max-usd` and exits non-zero
-  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and against
-  `eval/corpus/fixture_2026-09-21_2026-09-24` a `canon run` followed by
-  `canon run --refresh` produces byte-identical `canon export` output with zero provider
-  calls on the second pass.
-
 - [ ] **[phase 3]** Canonicalize the frozen corpus and record what it actually cost.
   - `corpus load 2026-09-14_2026-09-27 --schema canon_v1`, then
     `facets seed --schema canon_v1`, then `canon run --schema canon_v1`
@@ -75,331 +19,12 @@
   **Done when:** the whole corpus is canonicalized for under a dollar, the second run
   reports zero cost with a byte-identical export, and `CHANGELOG.md` holds the measured
   numbers beside the estimates.
-
-- [x] **[phase 0]** The check list names the commands, not a test count (ADR-059).
-  - `CLAUDE.md`, `## Checks`: strip the test-count comment from the `uv run pytest`
-    line. The `uv run mypy src/meshbowl` comment stays exactly as it is
-  - add one line under the code block: the current test count lives in `CHANGELOG.md`,
-    one entry per change, and is deliberately not repeated here
-  - no test, no `conftest.py` hook, no pytest or mypy config change. ADR-059 rejects
-    the machine-checked floor, so adding one is out of scope
-  **Done when:** no line in `CLAUDE.md` states a test count, both check commands are
-  unchanged, and `uv run pytest` and `uv run mypy src/meshbowl` both still pass.
-
-- [x] **[phase 1]** A tolerated silent fetch says so, at warning (ADR-060).
-  Design: `docs/epics/throttle-detection.md`, section "What a tolerated fetch says".
-  - `sources/throttle.py`, `record_no_response`: new keyword-only `error: str | None
-    = None`, mirroring how `record_slow_response` takes `duration_ms` and `median_ms`
-  - below the threshold, log `silent_fetch_tolerated` at **warning** with `host`,
-    `consecutive_fails`, `threshold` and `error`, then return `None`. Field names
-    mirror the slow path's `consecutive_slow` / `threshold`
-  - a comment in each of the two methods names the other and the level split, so the
-    asymmetry reads as deliberate at the call site, not only in the ADR
-  - no shared `_tolerated` helper: it would take a level argument plus both field
-    sets, which hides the difference ADR-060 is about
-  - the tripping fetch still logs `circuit_breaker_open` only, and still sets
-    `ThrottleSignal.NO_RESPONSE`. The ADR-050 invariant does not move: a signal in
-    `fetch_log` means the breaker opened
-  - `sources/tme_web.py:518`: pass `error=f"{type(exc).__name__}: {exc}"` — the same
-    string already built for `FetchOutcome.error`, so the two cannot disagree
-  - no new config key, no change to `breaker.fail_threshold`
-  - tests in `tests/test_throttle.py`, using `structlog.testing.capture_logs` — the
-    first log assertions in this repo:
-    - the first two silent fetches each log `silent_fetch_tolerated` at warning, and
-      the count rises 1 then 2 with the threshold alongside
-    - the error text reaches the line
-    - the third silent fetch logs `circuit_breaker_open` and no tolerated line
-    - **backfill for ADR-057**: a tolerated slow fetch logs `slow_fetch_tolerated` at
-      info, with its count, `duration_ms` and `median_ms`. Nothing proved this line
-      existed, which is how the silent one stayed missing
-  - test in `tests/test_tme_adapter.py`: a silent fetch's tolerated line carries the
-    exception text the adapter saw
-  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
-  src/meshbowl` exits 0, and deleting either tolerated log line makes a test fail
-  naming the event.
-
-- [x] **[phase 2]** A complete snapshot is read-only, and `finished_at` means complete
-  (ADR-061). Design: `docs/epics/frozen-corpus.md`, section "Nothing left to do".
-  - `Manifest.complete` property: non-empty `channels`, and every name in `channels`
-    has a stop in `StopReason.COMPLETE`. Judged over `manifest.channels`, never over
-    this run's `--channel` list — otherwise `capture --channel alpha` would call a
-    14-channel snapshot complete after one channel
-  - `Capture.run`: a gate after `_claim` and `_existing_manifest`, **before** the
-    channel list is extended and before `finished_at` is cleared. It fires when a
-    manifest exists, every requested name is already in `manifest.channels`, and
-    `manifest.complete` holds. It builds the report, calls `clear_lock`, and returns
-    without writing `manifest.json` at all
-  - the gate reads `stops`, not `finished_at`: one authority, and an old-code manifest
-    can carry a stale `finished_at` beside complete stops
-  - report on the gate path comes from the journal — `pages` and `posts_seen` from
-    `PageRecord.posts_parsed`, `bytes` from the records, `stop` from `stops`,
-    `fetched` = 0. `posts_in_window` and `posts_written` are counted by reading the
-    committed `posts.jsonl`, so `CaptureReport` means "what the snapshot holds after
-    this run" on both paths. The gate path replays no file under `raw/` and rewrites
-    no `posts.jsonl`
-  - `Snapshot.write_manifest`: serialize, compare with the file's bytes, skip an
-    identical write. Return `bool` so a test can assert it without mtime games.
-    `write_lock` is unchanged — a heartbeat that skipped an identical write would stop
-    proving liveness, and the marker is git-ignored
-  - `manifest.finished_at` is stamped at the end of the run only when
-    `Manifest.complete` holds. `report.finished_at` stays unconditional: it is the
-    run's own end time, which `cli.py:109` needs for the elapsed line. A comment at
-    both sites says the two fields differ on purpose
-  - the existing clear at `corpus.py:692` stays. Under the new rule it is already null
-    on an incomplete snapshot, so it only normalizes manifests written by the old code,
-    and a run reaching it has work to do
-  - `duration_ms: null` on a replayed page record is left alone. Those pages have no
-    measured duration, so the key is correct and a partial resume writing it is a real
-    write
-  - tests in `tests/test_corpus.py`:
-    - a complete snapshot re-run leaves `manifest.json` byte-identical and issues zero
-      requests
-    - its report still names every channel with page and post counts from the journal
-    - a run breaking out on `circuit_open` leaves `manifest.finished_at` null
-    - a resume finishing the last channel stamps `finished_at`
-    - `write_manifest` returns False and changes nothing when the payload matches,
-      True when it differs
-    - a complete 14-channel snapshot asked for a 15th channel proceeds and does work
-    - an old-code manifest — complete stops, stale `finished_at` — is recognised as
-      complete and not rewritten
-    - the existing mid-run assertion "a run in progress has no end" still passes
-  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
-  src/meshbowl` exits 0, and `corpus capture` against the committed
-  `eval/corpus/2026-09-14_2026-09-27` leaves `git status` clean while still printing
-  the per-channel counts and "snapshot complete". `corpus verify` on it still exits 0.
-
-- [x] **[phase 2]** Correct the corpus volume and size numbers (ADR-062).
-  Design: `docs/epics/frozen-corpus.md`, section "Measured expectations, and what
-  actually happened". Documentation only — no code behaviour changes.
-  - `configs/channels.yaml`: replace every `posts_per_day` with the measured value, so
-    the column sums to 131 instead of 323 — exploitex 39→13, black_triangle_tg 6→5,
-    yandex 4→2, whackdoor 38→20, provod 44→19, remedia 34→11, neuraldvig 9→4,
-    bugfeature 5→4, concertzaal 41→11, neuroset_vidit 3→3, technomotel 54→15,
-    ipumpbrain 8→6, kod_ru 35→15, cyberpolice_rus 3→3
-  - the field stays an integer and keeps its name. Neither it nor `subscribers` is
-    parsed into `SeedChannel` (`collector.py:60`), so renaming something no code reads
-    would be churn
-  - rewrite the header comment: the rates come from the 14-day corpus of 2026-09-28,
-    not the one-page probe, and the probe was high because it extrapolated a daily rate
-    from one page's time span while channels post in daytime bursts
-  - `CHANGELOG.md`: an entry recording the correction and pointing at ADR-062
-  - **no test.** A test asserting these rates still match the corpus would fail on
-    ordinary channel drift — the mistake ADR-059 rejected in the test-count floor
-  Already written by the brainstorming session, do not redo: ADR-062 in
-  `decision-log.md`, the pointers added to ADR-040, ADR-052 and ADR-013, the epic's
-  measured-expectations table, and the phase 2 figures in `PLAN.md`.
-  **Done when:** `configs/channels.yaml` sums to 131 posts/day, `uv run pytest` is
-  green and `uv run mypy src/meshbowl` exits 0 — both unaffected, which is the point —
-  and no file outside `configs/` and `CHANGELOG.md` needs touching.
-
-- [x] **[phase 3]** The facet vocabulary lives in the database, and `domain` has an
-  escape hatch (ADR-064). Design: `docs/epics/canonicalizer.md`, sections "Facets: the
-  gate and the fallbacks" and "Commands".
-  - `configs/facets.yaml`: add `{slug: other, label_ru: "Другое"}` as the last `domain`
-    value, with a comment saying `domain` is required and needs the same escape hatch
-    `event_type` already has. No migration: `facet_values.slug` is plain text with a
-    per-axis uniqueness constraint and no CHECK
-  - new `src/meshbowl/pipeline/facets.py`: `FacetSpec`, `FacetValueSpec` and
-    `Vocabulary.load(path)` reading the YAML, mirroring how `ScrapeLimits.load` reads
-    `configs/scraping.yaml`
-  - `load` raises `ValueError` naming the alias when an alias points at a slug the file
-    does not define. A dangling alias would silently swallow a facet assignment
-  - `seed_facets(session, vocabulary)`: upsert `facets` on `key`, `facet_values` on
-    `(facet_id, slug)`, `tag_aliases` on `(facet_id, alias)`. It inserts and updates and
-    **never deletes** — an admin may have added a value the file does not know about
-  - `cli.py`: `meshbowl facets seed [--schema NAME]`, reusing `prepare_schema`. Prints
-    one line per axis with its value count
-  - tests in new `tests/test_facets.py`:
-    - the loaded config gives 4 axes, and `domain` has 13 values including `other`
-    - `is_multi`, `is_required` and `max_values` reach the rows
-    - seeding twice leaves the row counts of all three tables unchanged
-    - a `facet_values` row inserted directly into the database survives a re-seed
-    - an alias naming an undefined slug raises at load, and the message names the alias
-  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and
-  `meshbowl facets seed` run twice leaves `facets`, `facet_values` and `tag_aliases`
-  identical.
-
-- [x] **[phase 2]** One capture owns a snapshot, and says so in a heartbeat (ADR-058).
-  Design: `docs/epics/frozen-corpus.md`, section "One writer at a time".
-  - `pipeline/corpus.py`: a `CaptureLock` dataclass — `host`, `pid`, `started_at`,
-    `heartbeat_at` — with `to_json` / `from_json` like `PageRecord`
-  - `Snapshot`: `lock_path` (`capture.lock` in the root), `read_lock`, `write_lock`
-    and `clear_lock`. `write_lock` goes through a temp file and `os.replace`, reusing
-    the pattern `write_manifest` already uses
-  - `STALE_LOCK_S = 120.0`, with the arithmetic in a comment: one bucket wait plus one
-    HTTP timeout is ~25s at the backfill rate, so this is a fourfold margin
-  - `Capture.run` claims the snapshot before anything else, including before the first
-    `write_manifest`. A marker with a heartbeat younger than `STALE_LOCK_S` raises a
-    new `CaptureInProgress` carrying host, pid and the age of the heartbeat. An older
-    one is overwritten and the run proceeds
-  - the heartbeat is refreshed once per page in `_walk`, replayed or fetched, not only
-    at channel boundaries
-  - **ownership check**: refreshing the heartbeat re-reads the marker first. A marker
-    whose `host`/`pid` is no longer ours raises `CaptureInProgress` and stops the run,
-    so a wrongful takeover costs one page rather than the snapshot
-  - `clear_lock` on every controlled exit: a finished run, and a run that breaks out on
-    `circuit_open` or `budget_exhausted`. A crash leaves the marker on purpose
-  - `cli.py`: `CaptureInProgress` prints one line naming the host, the pid and how long
-    ago the heartbeat moved, and exits non-zero. It is not a traceback
-  - `.gitignore`: `eval/corpus/*/capture.lock`. Everything in a snapshot except `raw/`
-    is committed today, so without this the marker would be
-  - `read_archive` gains an orphan pass: raw files under `raw/` that no manifest record
-    names become `ArchiveProblem(name, "not in the manifest")`. `verify` already turns
-    any problem into a non-zero exit. Measured 2026-09-28: both committed snapshots are
-    clean, 164 of 164 and 2 of 2, so nothing existing starts failing
-  - tests in `tests/test_corpus.py`, with the existing fake clock and no real second
-    process:
-    - a capture writes the marker at the start and removes it at the end
-    - a second capture against a fresh marker raises `CaptureInProgress` and issues
-      zero requests
-    - a marker older than `STALE_LOCK_S` is taken over, and the run resumes normally
-    - a capture whose marker is replaced mid-run stops with `CaptureInProgress`
-    - a run stopping on `circuit_open` still clears the marker
-    - `verify` fails on a raw file absent from the manifest, and the message names it
-    - a crash leaves the marker behind — assert it survives an exception from `_walk`
-  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
-  src/meshbowl` exits 0, `corpus verify` still exits 0 on both committed snapshots, and
-  `git status` stays clean after a capture run — the marker never shows up as an
-  untracked file.
-
-- [x] **[phase 1]** A slow page trips the breaker only after three in a row (ADR-057).
-  Design: `docs/epics/throttle-detection.md`.
-  - `configs/scraping.yaml`: new `detection.slow_consecutive: 3`, with a comment
-    saying why it is not `breaker.fail_threshold`. `slow_factor` stays 3.0
-  - `ScrapeLimits`: `slow_consecutive: int = 3`, read from `detection` in `load`
-  - `CircuitBreaker`: `_slow_key(host)` and `record_slow_response(host) -> float | None`,
-    mirroring `record_no_response` — increment with a 24h TTL, return `None` below the
-    threshold, and on reaching it delete the key and `trip(host, SLOW_RESPONSE)`
-  - `record_success` deletes the slow key as well as the trips and fails keys, so the
-    three must be consecutive
-  - `tme_web._guard`: when the signal is `SLOW_RESPONSE`, go through
-    `record_slow_response` instead of `trip`. A tolerated slow fetch returns the page
-    with `throttle_signal` left as `None`, and does **not** call `record_success` —
-    that would clear the counter it just incremented. Every other signal keeps
-    tripping on the first one
-  - a tolerated slow fetch logs `slow_fetch_tolerated` at info with `host`,
-    `duration_ms`, `median_ms` and the consecutive count, so two silent stalls are not
-    invisible. The `circuit_breaker_open` warning is unchanged: it already carries the
-    signal and `consecutive_trips`
-  - `ThrottleDetector.classify` is unchanged and must stay that way: it already keeps
-    every signalled fetch out of the baseline, which is what stops tolerated slowness
-    from raising the median
-  - `PageRecord` in `pipeline/corpus.py`: add `duration_ms: int | None = None`, in
-    `to_json` and read through `raw.get` in `from_json`. Capture fills it from
-    `page.outcome.duration_ms`. `MANIFEST_VERSION` does not change
-  - tests in `tests/test_throttle.py`: two slow fetches leave the breaker closed and
-    the third opens it; a healthy fetch between them resets the count; a 429 still
-    trips on the first; a tolerated slow fetch is absent from the baseline, so three
-    slow fetches in a row cannot raise the median out from under the detector
-  - tests in `tests/test_tme_adapter.py`: a tolerated slow page comes back with
-    `throttle_signal is None` and a real `duration_ms`; the tripping one carries
-    `slow_response`
-  - test in `tests/test_corpus.py`: a captured page records its `duration_ms`, and a
-    manifest written before this field still loads
-  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
-  src/meshbowl` exits 0, and the committed `eval/corpus/2026-09-14_2026-09-27`
-  snapshot still passes `corpus verify` with no `duration_ms` in its manifest.
-
-- [x] **[phase 0]** Close the schema drift and guard against the next one (ADR-056).
-  - `src/meshbowl/db/models.py`: add to `News.__table_args__`
-    `Index("ix_news_embedding_hnsw", "embedding", postgresql_using="hnsw",
-    postgresql_ops={"embedding": "vector_cosine_ops"})`. Migration `0001` is not
-    touched
-  - new `tests/test_schema.py` with a session-scoped fixture that builds a database
-    from the migrations:
-    - name `f"{settings.postgres_db}_migrations"`, dropped `WITH (FORCE)` and
-      recreated at the start of the session, so an edited migration cannot pass
-      against a leftover already stamped at head
-    - `alembic upgrade head` runs as a subprocess with `POSTGRES_DB` set to that
-      name. `migrations/env.py` is not changed
-    - the database is left behind after the run, so a failure can be inspected
-    - skip, not fail, when Postgres is unreachable — same message as
-      `test_database_url` in `tests/conftest.py`
-  - the test itself connects to that database, configures a `MigrationContext` with
-    `compare_type=True` to match `env.py`, calls
-    `alembic.autogenerate.compare_metadata(context, Base.metadata)` and asserts the
-    result is empty. On failure the message lists the operations, so the reader sees
-    which object drifted
-  - record the added suite time in `CHANGELOG.md` against the 12.6s baseline and the
-    2-4s estimate of ADR-056
-  **Done when:** `uv run pytest` is green with that test live, `uv run mypy
-  src/meshbowl` exits 0, `uv run alembic check` exits 0, and reverting the one-line
-  `Index` declaration makes the new test fail with `remove_index` named in its output.
-
-- [x] **[phase 2]** Snapshot files and the `corpus capture` command (ADR-036,
-  ADR-052, ADR-054, ADR-055). Design: `docs/epics/frozen-corpus.md`.
-  - new `src/meshbowl/pipeline/corpus.py`: snapshot paths, the manifest model, and
-    `write_posts_jsonl` / `read_posts_jsonl`
-  - `posts.jsonl` serialization is `RawPost` in full, **including `views` and
-    `reactions`**: one line per post, sorted by `canonical_username` then `msg_id`,
-    JSON with `sort_keys=True`, `separators=(",", ":")`, `ensure_ascii=False`,
-    timestamps as ISO-8601 UTC
-  - `manifest.json` records per page: `url`, `cursor`, `fetched_at`, `status_code`,
-    `bytes`, `sha256` of the stored `.gz`, `parser_version`; and per run: `window`
-    (`from`/`to` as UTC dates), `channels`, `started_at`, `finished_at`, `adapter`,
-    `rate_per_s`
-  - `cli.py`: `corpus capture [--from DATE] [--to DATE] [--channel USERNAME]...`,
-    defaulting to the 14 complete UTC days before today, at the backfill rate
-  - capture walks one channel at a time: fetch, gzip the exact bytes to
-    `raw/<channel>/<cursor>.html.gz`, append the page to the manifest, flush it
-    through a temp file plus atomic rename, then follow `next_before`
-  - stop a channel when the page's newest post is older than the window start, when
-    the cursor stops moving, or on any throttle signal
-  - capture writes **no** database row, not even `fetch_log`
-  - alias usernames resolve to canonical before fetching: `zadrot` and `d_code` are
-    never captured separately
-  - `.gitignore`: `eval/corpus/*/raw/`, with the test snapshot below excluded from
-    that ignore
-  - tests over the 16 fixtures with a mocked transport and a fake clock: the walk
-    stops at the window edge; a page straddling the boundary contributes only its
-    in-window posts to `posts.jsonl`; serializing the same posts twice gives
-    identical bytes; a repeated cursor stops that channel
-  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
-  src/meshbowl` exits 0, and `corpus capture` against the mocked transport produces a
-  snapshot directory whose `manifest.json` sha256 values match the files on disk.
-
-- [x] **[phase 2]** Resume an interrupted capture (ADR-054).
-  - re-running `corpus capture` on an existing snapshot id reads `manifest.json`,
-    skips every `(channel, cursor)` pair already recorded, and continues each channel
-    from the lowest cursor it reached
-  - a capture with nothing left to do makes no request and says the snapshot is
-    complete
-  - tests: interrupt after N pages, re-run, assert no URL is requested twice and the
-    final manifest equals the uninterrupted one; a finished snapshot re-run issues
-    zero requests; a manifest truncated mid-write is never produced — assert the temp
-    file plus rename path by killing between pages
-  **Done when:** `uv run pytest` is green with those tests live and `uv run mypy
-  src/meshbowl` exits 0.
-
-- [x] **[phase 2]** `corpus load` and `corpus verify` (ADR-039, ADR-053).
-  - `corpus load <id> [--schema NAME]` reads `posts.jsonl` and inserts its posts
-    through the existing `upsert_posts`, so `content_sha256`, `is_ad` and `erid` are
-    computed by the same code a live sweep uses. No network. `--schema` targets a
-    scratch schema; the default is the configured database
-  - channels missing from the database are created from the snapshot, reusing
-    `resolve_channel`'s identity rules
-  - `corpus verify <id>` re-parses every file under `raw/`, applies the same window
-    filter, and compares the result to the committed `posts.jsonl` byte for byte.
-    It also checks each raw file against its manifest sha256. Non-zero exit on any
-    mismatch
-  - commit a tiny snapshot as a test fixture — two channels, a handful of posts, with
-    its `raw/` committed as the one exception to the ignore rule
-  - tests: `load` fills the derived columns identically to a sweep of the same posts;
-    `load` twice is idempotent; `verify` passes on the fixture snapshot; `verify`
-    fails when a byte in a stored `.gz` is flipped; `verify` fails when `posts.jsonl`
-    is edited
-  **Done when:** `uv run pytest` is green with those tests live, `uv run mypy
-  src/meshbowl` exits 0, and `corpus verify` on the fixture snapshot exits 0 twice in
-  a row.
-
-- [x] **[phase 2]** Capture the real 14-day snapshot and commit it.
-  - run `corpus capture` against the live source at 1 req/5s, resuming if it stops
-  - commit `posts.jsonl` and `manifest.json` only
-  - record in `CHANGELOG.md` the actual pages, posts, duration and raw size against
-    the estimates of 230-485 pages, ~4,500 posts, 20-40 min and 5-10.5 MB
-  - append any measurement that contradicts a decision to `## Discovered`
-  **Done when:** `corpus verify <id>` exits 0 on the real snapshot, run twice, and
-  `corpus load <id>` into a scratch schema stores every post in `posts.jsonl`.
+  **Waiting on:** `OPENROUTER_API_KEY` is empty in `.env`, so no call can be made, and
+  this is the first item that spends real money — about $0.37 by `canon run --dry-run`
+  over the loaded corpus. Everything up to the call is verified: `corpus load` puts
+  1,839 posts in, `facets seed` fills the vocabulary, and `--dry-run` counts 1,836
+  callable posts and 3 with no text, which matches the epic exactly. Needs the key set
+  and a go-ahead to spend.
 
 ## Discovered
 
@@ -425,3 +50,27 @@
   `z_velocity` from that table, so the first `+1h` samples are being lost for
   every post crawled until it is built. 215 posts swept on 2026-09-28 carry views
   and 1049 reaction counts in the fixtures alone.
+
+- [phase 3] The `system` prompt measures ~1,869 tokens, against the "roughly 1,200
+  tokens" the canonicalizer epic states for the static prefix — 4,486 characters, of
+  which the JSON schema is 1,787 and the instructions 1,439. Serializing the schema
+  compactly instead of with `indent=2` already removed 2,828 characters (~1,178 tokens,
+  39% of the prompt); what is left is the instructions plus 38 vocabulary values with
+  their Russian labels, which is exactly what the design asks the prompt to carry.
+  `canon run --dry-run` over the 19-post fixture prices the whole corpus at about $0.37
+  uncached, against the epic's $0.28, so the one-dollar exit criterion still holds.
+
+- [phase 3] A live call takes far longer than the epic assumed. Over 5 real calls to
+  `deepseek/deepseek-v4-flash-0731`: latency 2.2s min, ~20.6s median, 44.3s max. The
+  epic's "~12 minutes at 8 in flight" implies roughly 3s per call, so 1,836 posts is
+  more like 1 to 2.5 hours. Chunked concurrency makes it worse than the arithmetic:
+  `Canonicalize.run` waits for the slowest call in each chunk of 8 before starting the
+  next, and with this spread the slowest call dominates. A streaming pool that keeps 8
+  permanently in flight would not.
+
+- [phase 3] Output length varies far more than `--dry-run` assumes. Over the same 5
+  calls output tokens ran 134 to 2,619, against the flat 350 per post
+  `ESTIMATED_OUTPUT_TOKENS_PER_POST` uses. Measured cost was ~$0.0003 per call, so the
+  corpus lands near $0.55 rather than the $0.3663 the dry run predicts, and both are
+  under the one-dollar exit criterion. Both providers in the pinned order were used
+  (DeepInfra and OpenInference), so the ADR-033 pinning works with fallbacks off.

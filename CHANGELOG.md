@@ -1,5 +1,74 @@
 # Changelog
 
+## 2026-09-30 — `canon run` and `canon export`: the stage gets a database and a ledger
+
+`src/meshbowl/pipeline/canon.py` is the half of the canonicalizer that talks to Postgres.
+The stage beside it still imports nothing from `meshbowl.db`, which is what keeps the gate
+and the fallbacks testable without one.
+
+**One transaction per post, and it commits.** Not per run. A `--channel` run must not wipe
+the thirteen channels it was not asked about, and a run killed at minute eleven of twelve
+has to leave what it finished. The delete cascades to `news_facets`, `news_entities` and
+`tag_candidate_items`, so no orphan survives. Row ids are renumbered, which ADR-038 planned
+for by keying gold labels to `content_sha256`. Committing per post needed a second test
+fixture: `committing_session` joins the outer transaction with `create_savepoint`, so code
+under test takes the production path and the rollback still leaves the next test a clean
+database. The existing `session` fixture is untouched, and so are the 294 tests using it.
+
+**Counts are recomputed from evidence, never incremented.** After a run,
+`tag_candidates.item_count` and `channel_count` are recalculated from `tag_candidate_items`.
+A test runs twice and asserts the numbers do not move, because ADR-020 promotes at five
+items from three channels and a replay that inflated them would break that threshold. A
+`pending` candidate left with no items is deleted, so fixing a prompt also clears what the
+old prompt proposed; an `accepted`, `merged` or `rejected` row is never deleted and never
+has its status touched. Both have a test.
+
+**One bad post costs one post.** A call that fails after its retries writes its `llm_calls`
+error row, leaves that post's existing `news` rows alone — a transport failure is not
+evidence that the old answer was wrong — and the run continues. An answer that fails the
+schema is rejected the same way rather than written as zero items. A post with no text is
+skipped without a call at all.
+
+Scope is "posts with no `news` rows", not `posts.canonicalized_at`. A post the model
+legitimately returned nothing for therefore comes back into scope next run: with an
+unchanged prompt the cache answers it for free, and with a changed prompt it *should* be
+re-examined. `--refresh` takes everything in scope regardless.
+
+The run goes out in chunks of `--concurrency` (default 8) and writes between chunks. A
+chunk bounds both the requests in flight and the answers held in memory, and it keeps the
+processing order fixed so a failing run is reproducible; the export sorts its own output, so
+nothing about determinism rests on that order. A running total is charged against
+`--max-usd`, defaulting to `budget.max_usd_per_run`; crossing it stops the run cleanly with
+a non-zero exit and keeps what was already written. Cache hits cost zero, so a replay of an
+expensive run cannot trip it — there is a test for exactly that. `--dry-run` builds the real
+prompts, which is free, and prices them from their character counts without calling
+anything.
+
+`canon export` writes JSONL sorted by canonical username, then message id, then item index,
+with sorted keys, `separators=(",", ":")` and `ensure_ascii=False` — the rules `posts.jsonl`
+already follows, because without them "identical twice" is untestable. Facets and entities
+inside an item are sorted too: Postgres promises nothing about row order. Row ids and
+timestamps are omitted and the post permalink goes in instead. `eval/exports/` is
+git-ignored (ADR-063): not for its size, but because the size scales with a channel count
+headed from 14 toward 40.
+
+The phase 3 exit criterion is tested end to end against the committed 19-post fixture
+snapshot, through the real `CachedProvider` over a fake transport: a run, then a
+`--refresh`, gives byte-identical export output, zero provider calls and zero cost on the
+second pass.
+
+One measurement worth recording. The `system` prompt came out at ~3,047 tokens against the
+epic's "roughly 1,200". Serializing the schema compactly rather than with `indent=2` removed
+2,828 characters — about 1,178 tokens, 39% of the prompt — for no loss of information, and
+`canonical_json` had already settled those separators as this project's one serialization.
+What remains is ~1,869 tokens of instructions plus 38 vocabulary values with Russian labels,
+which is what the design asks the prompt to carry. `canon run --dry-run` prices the whole
+corpus at about $0.37 uncached against the epic's $0.28, so the one-dollar exit criterion
+still holds with room. The gap is in `## Discovered` under phase 3.
+
+318 tests pass, up from 294. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
+
 ## 2026-09-30 — A post becomes news items, and Cyrillic stops failing the linter
 
 `src/meshbowl/pipeline/canonicalizer.py` is the stage: a prompt out, checked items back.

@@ -1,0 +1,764 @@
+"""Canonicalization against a database: read posts, call the model, write news.
+
+Design in ``docs/epics/canonicalizer.md``, sections "Commands", "Re-running" and
+"Errors and edge cases"; the decisions are ADR-020, ADR-038, ADR-063 and ADR-066. The
+stage itself — the prompt, the gate, the fallbacks — is :mod:`meshbowl.pipeline.canonicalizer`,
+which touches no database at all. This module is the half that does.
+
+Four rules govern the writes, and each one is here because a replay has to be safe.
+
+**One transaction per post.** Not per run. A ``--channel`` run must not wipe the other
+thirteen channels, and a run killed at minute eleven of twelve has to leave what it
+finished. The delete cascades to ``news_facets``, ``news_entities`` and
+``tag_candidate_items``, so no orphan survives it. Row ids are renumbered, which is
+expected: ADR-038 keyed gold labels to ``content_sha256`` for exactly this reason.
+
+**Counts are recomputed, never incremented.** ``tag_candidates.item_count`` and
+``channel_count`` are recalculated from ``tag_candidate_items`` after the run. ADR-020
+promotes a candidate at five items from three channels, and that threshold is worthless
+if a replay walks the numbers upward.
+
+**A decided candidate is history.** A ``pending`` row left with no items is deleted, so
+fixing a prompt also clears what the old one proposed. An ``accepted``, ``merged`` or
+``rejected`` row is never deleted and never has its status touched.
+
+**One bad post costs one post.** A call that fails after its retries writes its
+``llm_calls`` error row, leaves that post's existing ``news`` rows alone, and the run
+continues. 1,800 posts must not be lost to one of them.
+
+Scope is "posts with no ``news`` rows", not ``posts.canonicalized_at``. That is
+deliberate: a post the model legitimately returned zero items for has no rows, so it is
+re-examined on the next run. With an unchanged prompt the cache answers it for nothing;
+with a changed prompt it should be re-examined, which is the whole point of ADR-037.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import structlog
+from sqlalchemy import Select, delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from meshbowl.db.models import (
+    Channel,
+    Entity,
+    Facet,
+    FacetValue,
+    News,
+    NewsEntity,
+    NewsFacet,
+    Post,
+    TagAlias,
+    TagCandidate,
+    TagCandidateItem,
+)
+from meshbowl.llm.base import (
+    DEFAULT_CONCURRENCY,
+    LLMProvider,
+    LLMRequest,
+    LLMResult,
+    LLMUsage,
+    gather_completions,
+    parse_answer,
+)
+from meshbowl.llm.log import record_calls
+from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
+from meshbowl.pipeline.canonicalizer import (
+    AXIS_FALLBACK,
+    AXIS_KEYS,
+    DOMAIN,
+    NEWS_SCHEMA,
+    STAGE,
+    CanonCounters,
+    CanonPost,
+    NewsItem,
+    ParsedPost,
+    TagProposal,
+    VocabularyAxis,
+    VocabularySnapshot,
+    VocabularyValue,
+    build_prompt,
+    parse_items,
+)
+
+log = structlog.get_logger(__name__)
+
+EXPORT_ROOT = Path(__file__).resolve().parents[3] / "eval" / "exports"
+"""Git-ignored (ADR-063). The file scales with the channel count, and git history
+cannot be pruned afterwards."""
+
+DEFAULT_EXPORT_NAME = "news.jsonl"
+
+SEED_COMMAND = "meshbowl facets seed"
+
+#: Characters per token for this corpus, from the measurement in the epic: 780,315
+#: characters of post text came to roughly 325,000 tokens. Used only by ``--dry-run``.
+CHARS_PER_TOKEN = 2.4
+
+#: Output tokens a post is assumed to produce, for ``--dry-run`` only. Derived from the
+#: epic's own figures rather than guessed: ~$0.28 uncached for 1,836 posts, of which the
+#: input side accounts for ~$0.16, leaving ~644,000 output tokens over 1,836 posts.
+ESTIMATED_OUTPUT_TOKENS_PER_POST = 350
+
+#: The slug an unplaceable item lands on. Its share is the honest measure of how
+#: much of this corpus is not tech news at all (ADR-064).
+_DOMAIN_OTHER = AXIS_FALLBACK[DOMAIN]
+
+SKIP_NO_TEXT = "no_text"
+SKIP_BAD_ANSWER = "bad_answer"
+SKIP_CALL_FAILED = "call_failed"
+
+
+class VocabularyNotSeeded(RuntimeError):
+    """``facet_values`` is empty, so every value the model picks would be a proposal."""
+
+    def __init__(self) -> None:
+        super().__init__(f"the facet vocabulary is empty; run `{SEED_COMMAND}` first")
+
+
+# -------------------------------------------------------------------------- vocabulary
+
+
+async def load_vocabulary(session: AsyncSession) -> VocabularySnapshot:
+    """Read the live vocabulary: active values only, plus every alias.
+
+    Axes come back in ``AXIS_KEYS`` order rather than in ``facets.id`` order, so the
+    prompt does not depend on which database seeded first. Values keep their id order,
+    which is the order ``configs/facets.yaml`` lists them in — that is how ``other``
+    ends up last, where it reads as the escape hatch it is.
+
+    Inactive values are left out on purpose. Naming a deactivated value has to miss the
+    lookup, so it produces the axis fallback and a proposal instead of a silent write.
+    """
+    axes = (
+        await session.execute(
+            select(
+                Facet.id,
+                Facet.key,
+                Facet.label_ru,
+                Facet.is_multi,
+                Facet.is_required,
+                Facet.max_values,
+            )
+        )
+    ).all()
+    values = (
+        await session.execute(
+            select(FacetValue.facet_id, FacetValue.id, FacetValue.slug, FacetValue.label_ru)
+            .where(FacetValue.is_active.is_(True))
+            .order_by(FacetValue.id)
+        )
+    ).all()
+    aliases = (
+        await session.execute(
+            select(TagAlias.facet_id, TagAlias.alias, FacetValue.slug).join(
+                FacetValue, FacetValue.id == TagAlias.facet_value_id
+            )
+        )
+    ).all()
+
+    by_facet: dict[int, list[VocabularyValue]] = {}
+    for facet_id, value_id, slug, label_ru in values:
+        by_facet.setdefault(facet_id, []).append(
+            VocabularyValue(id=value_id, slug=slug, label_ru=label_ru)
+        )
+    alias_map: dict[int, dict[str, str]] = {}
+    for facet_id, alias, slug in aliases:
+        alias_map.setdefault(facet_id, {})[alias] = slug
+
+    rows = {key: row for row in axes for key in [row[1]]}
+    return VocabularySnapshot(
+        axes=tuple(
+            VocabularyAxis(
+                id=rows[key][0],
+                key=key,
+                label_ru=rows[key][2],
+                is_multi=rows[key][3],
+                is_required=rows[key][4],
+                max_values=rows[key][5],
+                values=tuple(by_facet.get(rows[key][0], ())),
+                aliases=dict(sorted(alias_map.get(rows[key][0], {}).items())),
+            )
+            for key in AXIS_KEYS
+            if key in rows
+        )
+    )
+
+
+# ------------------------------------------------------------------------------- scope
+
+
+def _scope_query(channels: Sequence[str] | None, refresh: bool) -> Select[tuple[Post, str]]:
+    """Posts to canonicalize, in a stable order so a run is reproducible."""
+    query = (
+        select(Post, Channel.username)
+        .join(Channel, Channel.id == Post.channel_id)
+        .order_by(Channel.username, Post.msg_id)
+    )
+    if channels:
+        query = query.where(Channel.username.in_(list(channels)))
+    if not refresh:
+        query = query.where(~select(News.id).where(News.post_id == Post.id).exists())
+    return query
+
+
+async def posts_in_scope(
+    session: AsyncSession,
+    channels: Sequence[str] | None = None,
+    *,
+    limit: int | None = None,
+    refresh: bool = False,
+) -> list[CanonPost]:
+    """The posts a run would work on, as the stage wants them."""
+    query = _scope_query(channels, refresh)
+    if limit is not None:
+        query = query.limit(limit)
+    rows = (await session.execute(query)).all()
+    return [
+        CanonPost(
+            id=post.id,
+            permalink=post.url,
+            published_at=post.published_at,
+            text=post.text or "",
+            links=tuple(post.links or ()),
+        )
+        for post, _username in rows
+    ]
+
+
+# ------------------------------------------------------------------------------- write
+
+
+async def replace_news(
+    session: AsyncSession, post: CanonPost, parsed: ParsedPost, *, now: datetime
+) -> list[int]:
+    """Delete this post's ``news`` and write the parsed items in its place.
+
+    The caller owns the transaction boundary. Returns the new row ids in item order.
+    """
+    await session.execute(delete(News).where(News.post_id == post.id))
+    news_ids = [await _insert_item(session, post, item, now=now) for item in parsed.items]
+    await _write_entities(session, parsed.items, news_ids, now=now)
+    await _write_proposals(session, parsed.proposals, news_ids, now=now)
+    await session.execute(update(Post).where(Post.id == post.id).values(canonicalized_at=now))
+    return news_ids
+
+
+async def _insert_item(
+    session: AsyncSession, post: CanonPost, item: NewsItem, *, now: datetime
+) -> int:
+    row = News(
+        post_id=post.id,
+        idx=item.idx,
+        canonical_sentence=item.canonical_sentence,
+        fragment=item.fragment,
+        lang=item.lang,
+        event_type=item.event_type,
+        geo=item.geo,
+        content_sha256=item.content_sha256,
+        created_at=now,
+    )
+    session.add(row)
+    await session.flush()
+    if item.facets:
+        session.add_all(
+            [
+                NewsFacet(
+                    news_id=row.id,
+                    facet_value_id=facet.value_id,
+                    confidence=facet.confidence,
+                    source="llm",
+                )
+                for facet in item.facets
+            ]
+        )
+        await session.flush()
+    return row.id
+
+
+async def _write_entities(
+    session: AsyncSession,
+    items: Sequence[NewsItem],
+    news_ids: Sequence[int],
+    *,
+    now: datetime,
+) -> None:
+    """Insert-or-get every entity of the post, then link each item to its own.
+
+    One insert and one select for the whole post rather than a round trip per name:
+    a digest post naming twelve companies is otherwise twenty-four queries.
+    """
+    wanted: dict[tuple[str, str], str] = {}
+    for item in items:
+        for entity in item.entities:
+            wanted.setdefault((entity.kind, entity.name_normalized), entity.name)
+    if not wanted:
+        return
+
+    statement = insert(Entity).values(
+        [
+            {"kind": kind, "name": name, "name_normalized": normalized, "created_at": now}
+            for (kind, normalized), name in wanted.items()
+        ]
+    )
+    # Nothing to update: the first spelling seen stays the display name, and an
+    # existing row may carry aliases a later decision added (ADR: entities.aliases).
+    await session.execute(
+        statement.on_conflict_do_nothing(index_elements=[Entity.kind, Entity.name_normalized])
+    )
+    found = (
+        await session.execute(
+            select(Entity.kind, Entity.name_normalized, Entity.id).where(
+                Entity.name_normalized.in_([normalized for _kind, normalized in wanted])
+            )
+        )
+    ).all()
+    ids = {(kind, normalized): entity_id for kind, normalized, entity_id in found}
+
+    links = [
+        NewsEntity(
+            news_id=news_id,
+            entity_id=ids[(entity.kind, entity.name_normalized)],
+            role=entity.role,
+        )
+        for item, news_id in zip(items, news_ids, strict=True)
+        for entity in item.entities
+        if (entity.kind, entity.name_normalized) in ids
+    ]
+    if links:
+        session.add_all(links)
+        await session.flush()
+
+
+async def _write_proposals(
+    session: AsyncSession,
+    proposals: Sequence[TagProposal],
+    news_ids: Sequence[int],
+    *,
+    now: datetime,
+) -> None:
+    """Upsert each candidate, then record which items proposed it.
+
+    ``status``, ``first_seen_at`` and a label already recorded are never overwritten.
+    An admin's decision is the one thing in this table a run must not touch.
+    """
+    if not proposals:
+        return
+    statement = insert(TagCandidate).values(
+        [
+            {
+                "facet_id": proposal.facet_id,
+                "proposed_slug": proposal.slug,
+                "proposed_label_ru": proposal.label_ru,
+                "justification_ru": proposal.justification_ru,
+                "first_seen_at": now,
+                "last_seen_at": now,
+                "created_at": now,
+                "updated_at": now,
+            }
+            for proposal in proposals
+        ]
+    )
+    await session.execute(
+        statement.on_conflict_do_update(
+            index_elements=[TagCandidate.facet_id, TagCandidate.proposed_slug],
+            set_={
+                "last_seen_at": statement.excluded.last_seen_at,
+                "updated_at": statement.excluded.updated_at,
+                "proposed_label_ru": func.coalesce(
+                    TagCandidate.proposed_label_ru, statement.excluded.proposed_label_ru
+                ),
+                "justification_ru": func.coalesce(
+                    TagCandidate.justification_ru, statement.excluded.justification_ru
+                ),
+            },
+        )
+    )
+    keys = [(proposal.facet_id, proposal.slug) for proposal in proposals]
+    rows = (
+        await session.execute(
+            select(TagCandidate.facet_id, TagCandidate.proposed_slug, TagCandidate.id).where(
+                TagCandidate.proposed_slug.in_([slug for _facet_id, slug in keys])
+            )
+        )
+    ).all()
+    ids = {(facet_id, slug): candidate_id for facet_id, slug, candidate_id in rows}
+
+    evidence = [
+        {"candidate_id": ids[(proposal.facet_id, proposal.slug)], "news_id": news_ids[idx]}
+        for proposal in proposals
+        for idx in proposal.item_indexes
+        if (proposal.facet_id, proposal.slug) in ids and idx < len(news_ids)
+    ]
+    if evidence:
+        # A post can propose the same value from two items; the pair is the primary key.
+        await session.execute(insert(TagCandidateItem).values(evidence).on_conflict_do_nothing())
+
+
+async def recompute_candidate_counts(session: AsyncSession) -> int:
+    """Recalculate every candidate's counts from its evidence. Returns rows deleted.
+
+    Recomputed rather than incremented, so a replay of the same posts leaves the
+    numbers where they were (ADR-020). Runs once after a run, not per post: the
+    ``--channel`` case still has to leave the other channels' evidence counted.
+    """
+    orphaned = (
+        ~select(TagCandidateItem.candidate_id)
+        .where(TagCandidateItem.candidate_id == TagCandidate.id)
+        .exists()
+    )
+
+    # A pending row nobody proposes any more is gone: fixing a prompt should also
+    # clear what the old prompt asked for. A decided row stays, counts zeroed.
+    doomed = (
+        await session.execute(
+            select(func.count())
+            .select_from(TagCandidate)
+            .where(TagCandidate.status == "pending", orphaned)
+        )
+    ).scalar_one()
+    await session.execute(delete(TagCandidate).where(TagCandidate.status == "pending", orphaned))
+
+    counted = (
+        select(
+            TagCandidateItem.candidate_id.label("candidate_id"),
+            func.count().label("item_count"),
+            func.count(func.distinct(Post.channel_id)).label("channel_count"),
+        )
+        .join(News, News.id == TagCandidateItem.news_id)
+        .join(Post, Post.id == News.post_id)
+        .group_by(TagCandidateItem.candidate_id)
+        .subquery()
+    )
+    await session.execute(
+        update(TagCandidate)
+        .where(TagCandidate.id == counted.c.candidate_id)
+        .values(item_count=counted.c.item_count, channel_count=counted.c.channel_count)
+    )
+    await session.execute(
+        update(TagCandidate).where(orphaned).values(item_count=0, channel_count=0)
+    )
+    await session.flush()
+    return doomed
+
+
+# ------------------------------------------------------------------------------ report
+
+
+@dataclass(slots=True)
+class CanonReport:
+    """What one run did, in the numbers phase 3 is judged on."""
+
+    posts: int = 0
+    called: int = 0
+    cache_hits: int = 0
+    items: int = 0
+    domain_other_items: int = 0
+    failures: int = 0
+    candidates_removed: int = 0
+    skipped: dict[str, int] = field(default_factory=dict)
+    counters: CanonCounters = field(default_factory=CanonCounters)
+    cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    estimated_cost_usd: Decimal | None = None
+    budget_exceeded: bool = False
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    finished_at: datetime | None = None
+
+    def skip(self, reason: str) -> None:
+        self.skipped[reason] = self.skipped.get(reason, 0) + 1
+
+    @property
+    def canonicalized(self) -> int:
+        """Posts that produced a decision, whether or not it produced items."""
+        return self.posts - sum(self.skipped.values())
+
+    @property
+    def items_per_post(self) -> float:
+        """Above roughly 2.5 means the model is splitting one event into several."""
+        return self.items / self.canonicalized if self.canonicalized else 0.0
+
+    @property
+    def domain_other_share(self) -> float:
+        """How much of this corpus is not tech news at all (ADR-064)."""
+        return self.domain_other_items / self.items if self.items else 0.0
+
+    @property
+    def duration_s(self) -> float:
+        end = self.finished_at or datetime.now(UTC)
+        return (end - self.started_at).total_seconds()
+
+    @property
+    def ok(self) -> bool:
+        return not self.budget_exceeded
+
+
+# --------------------------------------------------------------------------------- run
+
+
+class Canonicalize:
+    """Runs the canonicalizer over the posts already in a database.
+
+    The model calls go out in chunks of ``concurrency`` and the writes happen one post
+    at a time between chunks. A chunk is simpler than a full pipeline and bounds both
+    the requests in flight and the answers held in memory, and it keeps the processing
+    order fixed, which makes a failing run reproducible. The export sorts its own
+    output, so nothing about determinism rests on this order.
+    """
+
+    def __init__(
+        self,
+        provider: LLMProvider,
+        session: AsyncSession,
+        *,
+        routing: Routing | None = None,
+        concurrency: int = DEFAULT_CONCURRENCY,
+        max_usd: Decimal | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        self._provider = provider
+        self._session = session
+        self._routing = routing or Routing.load()
+        self._concurrency = max(1, concurrency)
+        self._budget = CostBudget.from_routing(self._routing, max_usd)
+        self._now = now
+
+    def _moment(self) -> datetime:
+        return self._now or datetime.now(UTC)
+
+    async def run(
+        self,
+        channels: Sequence[str] | None = None,
+        *,
+        limit: int | None = None,
+        refresh: bool = False,
+        dry_run: bool = False,
+    ) -> CanonReport:
+        vocabulary = await load_vocabulary(self._session)
+        if vocabulary.is_empty:
+            raise VocabularyNotSeeded
+
+        posts = await posts_in_scope(self._session, channels, limit=limit, refresh=refresh)
+        report = CanonReport(posts=len(posts), started_at=self._moment())
+
+        callable_posts = []
+        for post in posts:
+            if post.has_text:
+                callable_posts.append(post)
+            else:
+                report.skip(SKIP_NO_TEXT)
+
+        if dry_run:
+            report.estimated_cost_usd = self._estimate(vocabulary, callable_posts)
+            report.finished_at = self._moment()
+            return report
+
+        for chunk in _chunks(callable_posts, self._concurrency):
+            requests = [build_prompt(vocabulary, post) for post in chunk]
+            results = await self._complete(requests)
+            if not await self._absorb(chunk, results, vocabulary, report):
+                break
+
+        report.candidates_removed = await recompute_candidate_counts(self._session)
+        await self._session.commit()
+        report.finished_at = self._moment()
+        return report
+
+    async def _complete(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:
+        return await gather_completions(self._provider.complete, requests, self._concurrency)
+
+    async def _absorb(
+        self,
+        posts: Sequence[CanonPost],
+        results: Sequence[LLMResult],
+        vocabulary: VocabularySnapshot,
+        report: CanonReport,
+    ) -> bool:
+        """Log, write and charge one chunk. False when the budget says stop."""
+        for post, result in zip(posts, results, strict=True):
+            await record_calls(self._session, [result], "posts", post.id)
+            if result.from_cache:
+                report.cache_hits += 1
+            else:
+                report.called += 1
+
+            if not result.ok:
+                # The post keeps whatever it already had: a transport failure is not
+                # evidence that the old answer was wrong.
+                report.failures += 1
+                report.skip(SKIP_CALL_FAILED)
+                log.warning("canon_call_failed", post_id=post.id, error=result.error)
+                await self._session.commit()
+                continue
+
+            answer = parse_answer(result.content, NEWS_SCHEMA)
+            if not answer.ok:
+                report.failures += 1
+                report.skip(SKIP_BAD_ANSWER)
+                log.warning("canon_answer_rejected", post_id=post.id, error=answer.error)
+                await self._session.commit()
+                continue
+
+            parsed = parse_items(answer.payload, vocabulary, post)
+            await replace_news(self._session, post, parsed, now=self._moment())
+            await self._session.commit()
+
+            report.items += len(parsed.items)
+            report.domain_other_items += sum(
+                1 for item in parsed.items if _DOMAIN_OTHER in item.domains
+            )
+            report.counters.merge(parsed.counters)
+
+            try:
+                self._budget.charge(result.cost_usd)
+            except BudgetExceeded as exc:
+                report.cost_usd = self._budget.spent
+                report.budget_exceeded = True
+                log.warning("canon_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
+                return False
+            report.cost_usd = self._budget.spent
+        return True
+
+    def _estimate(self, vocabulary: VocabularySnapshot, posts: Sequence[CanonPost]) -> Decimal:
+        """Price the run from character counts, calling nothing.
+
+        The prompts are built for real — that is free — so the input side is measured
+        rather than guessed. Only the output side is an assumption.
+        """
+        stage = self._routing.stage(STAGE)
+        total = Decimal(0)
+        for post in posts:
+            request = build_prompt(vocabulary, post)
+            usage = _estimated_usage(request)
+            total += self._routing.price(stage.model, usage)
+        return total
+
+
+def _estimated_usage(request: LLMRequest) -> LLMUsage:
+    characters = len(request.system) + len(request.user)
+    return LLMUsage(
+        input_tokens=int(characters / CHARS_PER_TOKEN),
+        output_tokens=ESTIMATED_OUTPUT_TOKENS_PER_POST,
+    )
+
+
+def _chunks(posts: Sequence[CanonPost], size: int) -> Iterable[Sequence[CanonPost]]:
+    for start in range(0, len(posts), size):
+        yield posts[start : start + size]
+
+
+# ------------------------------------------------------------------------------ export
+
+
+async def export_news(session: AsyncSession) -> bytes:
+    """The news layer as JSONL: for the same rows, always the same bytes.
+
+    Sorted by canonical username, then message id, then item index, with sorted keys,
+    no separator whitespace and ``ensure_ascii=False`` — the rules ``posts.jsonl``
+    already follows, because without them "identical twice" is untestable.
+
+    Row ids and timestamps are left out: no run can reproduce them. The post permalink
+    goes in instead, which is the thing a reader actually wants.
+    """
+    rows = (
+        await session.execute(
+            select(News, Post.url, Post.msg_id, Channel.username)
+            .join(Post, Post.id == News.post_id)
+            .join(Channel, Channel.id == Post.channel_id)
+            .order_by(Channel.username, Post.msg_id, News.idx)
+        )
+    ).all()
+    if not rows:
+        return b""
+
+    news_ids = [news.id for news, _url, _msg_id, _username in rows]
+    facets = await _facets_by_news(session, news_ids)
+    entities = await _entities_by_news(session, news_ids)
+
+    lines = [
+        _json_line(
+            {
+                "channel": username,
+                "msg_id": msg_id,
+                "permalink": url,
+                "idx": news.idx,
+                "canonical_sentence": news.canonical_sentence,
+                "fragment": news.fragment,
+                "lang": news.lang,
+                "event_type": news.event_type,
+                "geo": news.geo,
+                "content_sha256": news.content_sha256,
+                "facets": facets.get(news.id, []),
+                "entities": entities.get(news.id, []),
+            }
+        )
+        for news, url, msg_id, username in rows
+    ]
+    return "".join(f"{line}\n" for line in lines).encode("utf-8")
+
+
+def _json_line(payload: Mapping[str, object]) -> str:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+async def _facets_by_news(
+    session: AsyncSession, news_ids: Sequence[int]
+) -> dict[int, list[dict[str, object]]]:
+    """Facets per item, sorted by axis then slug.
+
+    Sorted rather than left in row order: Postgres makes no promise about the order it
+    returns rows in, and the export has to be byte-stable across runs.
+    """
+    rows = (
+        await session.execute(
+            select(NewsFacet.news_id, Facet.key, FacetValue.slug, NewsFacet.confidence)
+            .join(FacetValue, FacetValue.id == NewsFacet.facet_value_id)
+            .join(Facet, Facet.id == FacetValue.facet_id)
+            .where(NewsFacet.news_id.in_(list(news_ids)))
+            .order_by(NewsFacet.news_id, Facet.key, FacetValue.slug)
+        )
+    ).all()
+    out: dict[int, list[dict[str, object]]] = {}
+    for news_id, axis, slug, confidence in rows:
+        out.setdefault(news_id, []).append({"axis": axis, "slug": slug, "confidence": confidence})
+    return out
+
+
+async def _entities_by_news(
+    session: AsyncSession, news_ids: Sequence[int]
+) -> dict[int, list[dict[str, object]]]:
+    """Entities per item, sorted by kind then normalized name."""
+    rows = (
+        await session.execute(
+            select(
+                NewsEntity.news_id,
+                Entity.kind,
+                Entity.name,
+                Entity.name_normalized,
+                NewsEntity.role,
+            )
+            .join(Entity, Entity.id == NewsEntity.entity_id)
+            .where(NewsEntity.news_id.in_(list(news_ids)))
+            .order_by(NewsEntity.news_id, Entity.kind, Entity.name_normalized)
+        )
+    ).all()
+    out: dict[int, list[dict[str, object]]] = {}
+    for news_id, kind, name, normalized, role in rows:
+        out.setdefault(news_id, []).append(
+            {"kind": kind, "name": name, "name_normalized": normalized, "role": role}
+        )
+    return out
+
+
+def write_export(payload: bytes, path: Path | None = None) -> Path:
+    """Write the export, defaulting to ``eval/exports/news.jsonl``."""
+    target = path or (EXPORT_ROOT / DEFAULT_EXPORT_NAME)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
+    return target

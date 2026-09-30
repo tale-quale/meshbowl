@@ -127,6 +127,32 @@ async def session(test_database_url: str) -> AsyncIterator[AsyncSession]:
         await engine.dispose()
 
 
+@pytest_asyncio.fixture
+async def committing_session(test_database_url: str) -> AsyncIterator[AsyncSession]:
+    """Like ``session``, but the code under test may call ``commit`` itself.
+
+    ``canon run`` commits once per post on purpose (ADR-063), so a test of it cannot use
+    a session whose whole point is that nothing is ever committed. ``create_savepoint``
+    turns each of those commits into a savepoint release inside the outer transaction, so
+    the code takes the path it takes in production and the rollback still leaves the next
+    test a clean database.
+    """
+    engine = create_async_engine(test_database_url)
+    connection = await engine.connect()
+    transaction = await connection.begin()
+    try:
+        async with AsyncSession(
+            bind=connection,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        ) as bound:
+            yield bound
+    finally:
+        await transaction.rollback()
+        await connection.close()
+        await engine.dispose()
+
+
 # ---------------------------------------------------------------------------------- llm
 
 #: Tokens a canned answer reports when the test does not care about the numbers.

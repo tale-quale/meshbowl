@@ -13,6 +13,8 @@ import logging
 import re
 import sys
 from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
 
 import structlog
 from sqlalchemy import text
@@ -22,6 +24,17 @@ from meshbowl.config import get_settings
 from meshbowl.db.base import Base
 from meshbowl.db.models import Channel  # noqa: F401  (import registers all tables)
 from meshbowl.db.session import dispose_engine, session_scope
+from meshbowl.llm.base import DEFAULT_CONCURRENCY
+from meshbowl.llm.cache import CachedProvider
+from meshbowl.llm.openrouter import OpenRouterProvider
+from meshbowl.llm.routing import Routing
+from meshbowl.pipeline.canon import (
+    Canonicalize,
+    CanonReport,
+    VocabularyNotSeeded,
+    export_news,
+    write_export,
+)
 from meshbowl.pipeline.collector import Collector, SweepReport, seed_channels
 from meshbowl.pipeline.corpus import (
     CORPUS_ROOT,
@@ -267,6 +280,100 @@ async def cmd_facets_seed(schema: str | None) -> int:
     return 0
 
 
+# ------------------------------------------------------------------------------- canon
+
+
+def build_llm_provider(
+    routing: Routing, concurrency: int
+) -> tuple[CachedProvider, OpenRouterProvider]:
+    """The cache wrapped around OpenRouter, which is how every stage gets free replay.
+
+    The cache is a decorator and not a feature of the provider (ADR-065), so this is the
+    one place that composes them. Both halves come back: the wrapper is what a stage
+    calls, and the inner one is what owns the HTTP client and has to be closed.
+    """
+    inner = OpenRouterProvider(get_settings(), routing, concurrency=concurrency)
+    return CachedProvider(inner, routing=routing, concurrency=concurrency), inner
+
+
+async def cmd_canon_run(
+    schema: str | None,
+    channels: list[str] | None,
+    limit: int | None,
+    concurrency: int,
+    max_usd: Decimal | None,
+    refresh: bool,
+    dry_run: bool,
+) -> int:
+    """Canonicalize posts already in the database. No network for posts (ADR-063)."""
+    routing = Routing.load()
+    provider, transport = build_llm_provider(routing, concurrency)
+    try:
+        async with session_scope() as session:
+            if schema:
+                await prepare_schema(session, schema)
+            canonicalize = Canonicalize(
+                provider,
+                session,
+                routing=routing,
+                concurrency=concurrency,
+                max_usd=max_usd,
+            )
+            try:
+                report = await canonicalize.run(
+                    channels or None, limit=limit, refresh=refresh, dry_run=dry_run
+                )
+            except VocabularyNotSeeded as exc:
+                # An expected answer, not a fault: one line, no traceback.
+                print(exc)
+                return 1
+    finally:
+        await transport.aclose()
+    _print_canon(report, dry_run=dry_run)
+    return 0 if report.ok else 1
+
+
+def _print_canon(report: CanonReport, *, dry_run: bool) -> None:
+    if dry_run:
+        posts = report.posts - sum(report.skipped.values())
+        print(f"{posts} post(s) would be called, estimated ${report.estimated_cost_usd:.4f}")
+        _print_skipped(report)
+        return
+    print(
+        f"{report.posts} post(s): {report.called} called, {report.cache_hits} cached, "
+        f"{report.items} items ({report.items_per_post:.2f} per post)"
+    )
+    print(
+        f"domain=other: {report.domain_other_share:.1%} of items; "
+        f"fragment mismatches: {report.counters.fragment_mismatches}; "
+        f"dropped entities: {report.counters.dropped_entities}"
+    )
+    _print_skipped(report)
+    if report.candidates_removed:
+        print(f"{report.candidates_removed} stale pending tag candidate(s) removed")
+    print(f"\ncost ${report.cost_usd:.4f}, {report.duration_s:.0f}s")
+    if report.budget_exceeded:
+        print("stopped: the dollar ceiling for this run is spent — raise --max-usd to finish")
+
+
+def _print_skipped(report: CanonReport) -> None:
+    if report.skipped:
+        reasons = ", ".join(f"{count} {reason}" for reason, count in sorted(report.skipped.items()))
+        print(f"skipped: {reasons}")
+
+
+async def cmd_canon_export(schema: str | None, out: Path | None) -> int:
+    """Write the news layer as JSONL. Same rows in, same bytes out (ADR-063)."""
+    async with session_scope() as session:
+        if schema:
+            await prepare_schema(session, schema)
+        payload = await export_news(session)
+    target = write_export(payload, out)
+    items = payload.count(b"\n")
+    print(f"{items} item(s) -> {target}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshbowl")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -332,6 +439,61 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help="seed into this scratch schema instead of the configured database (ADR-039)",
     )
+
+    canon = commands.add_parser("canon", help="the canonicalizer (phase 3)")
+    canon_commands = canon.add_subparsers(dest="canon_command", required=True)
+
+    canon_run = canon_commands.add_parser(
+        "run", help="turn stored posts into news items; no network for posts"
+    )
+    canon_run.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="run against this scratch schema instead of the configured database (ADR-039)",
+    )
+    canon_run.add_argument(
+        "--channel",
+        action="append",
+        dest="channels",
+        metavar="USERNAME",
+        help="canonicalize only this channel; repeatable. Leaves every other channel alone",
+    )
+    canon_run.add_argument("--limit", type=int, metavar="N", help="stop after N posts")
+    canon_run.add_argument(
+        "--concurrency",
+        type=int,
+        default=DEFAULT_CONCURRENCY,
+        metavar="N",
+        help=f"model calls in flight (default {DEFAULT_CONCURRENCY})",
+    )
+    canon_run.add_argument(
+        "--max-usd",
+        type=Decimal,
+        metavar="X",
+        help="stop once this much has been spent (default: budget.max_usd_per_run)",
+    )
+    canon_run.add_argument(
+        "--refresh",
+        action="store_true",
+        help="re-canonicalize posts that already have news rows",
+    )
+    canon_run.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="count and price the posts it would call, calling nothing",
+    )
+
+    canon_export = canon_commands.add_parser(
+        "export", help="write the news layer as JSONL, sorted and byte-stable"
+    )
+    canon_export.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="export from this scratch schema instead of the configured database (ADR-039)",
+    )
+    canon_export.add_argument(
+        "--out", type=Path, metavar="PATH", help="write here instead of eval/exports/news.jsonl"
+    )
     return parser
 
 
@@ -351,6 +513,18 @@ def main(argv: list[str] | None = None) -> int:
                 return await cmd_corpus_verify(args.snapshot_id)
             if args.command == "facets":
                 return await cmd_facets_seed(args.schema)
+            if args.command == "canon":
+                if args.canon_command == "run":
+                    return await cmd_canon_run(
+                        args.schema,
+                        args.channels,
+                        args.limit,
+                        args.concurrency,
+                        args.max_usd,
+                        args.refresh,
+                        args.dry_run,
+                    )
+                return await cmd_canon_export(args.schema, args.out)
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:
             await dispose_engine()

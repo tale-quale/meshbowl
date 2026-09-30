@@ -479,3 +479,60 @@ Search it by keyword and read only the matching item. Never read it whole.
     - an empty `items` array is accepted
   **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and
   `canonicalizer.py` imports nothing from `meshbowl.db`.
+
+- [x] **[phase 3]** `canon run` and `canon export` (ADR-063, ADR-066). Design:
+  `docs/epics/canonicalizer.md`, sections "Commands", "Re-running", "Errors and edge
+  cases".
+  - persistence beside the stage: one transaction **per post** that deletes that post's
+    `news` rows and inserts the new items, `news_facets`, `entities` (insert-or-get on
+    `(kind, name_normalized)`), `news_entities`, `tag_candidates` and
+    `tag_candidate_items`
+  - per post, not per snapshot: a `--channel` run must not wipe the other thirteen
+    channels, and a run that dies halfway must leave a coherent database. The delete
+    cascades, so no orphan survives. Renumbered ids are expected — ADR-038 keyed gold
+    labels to `content_sha256` for this reason
+  - after the run, **recompute** `tag_candidates.item_count` and `channel_count` from
+    `tag_candidate_items`, never increment. A replay that inflated them would break
+    ADR-020's five-items-from-three-channels threshold
+  - delete `pending` candidates left with zero items, so fixing a prompt also clears what
+    the old one proposed. Never delete an `accepted`, `merged` or `rejected` row: that is
+    history
+  - `Canonicalize.run`: posts in scope are those with no `news` rows, unless `--refresh`.
+    Honours `--channel` and `--limit`. Concurrency default 8 via an `asyncio.Semaphore`
+  - a running cost total is checked against `--max-usd`, defaulting to
+    `budget.max_usd_per_run`. Crossing it stops the run cleanly with a non-zero exit, the
+    way `corpus capture` stops on a spent request budget. Cache hits cost zero so a replay
+    cannot trip it
+  - `--dry-run` counts the posts it would call and prices them from their character
+    counts, calling nothing
+  - refuse to start when `facet_values` is empty, naming `facets seed`. A run against an
+    empty vocabulary would propose all 38 values
+  - `CanonReport`: posts, called, cache hits, items, items per post, skipped with
+    reasons, the `domain=other` share, fragment mismatches, dropped entities, failures,
+    and cost. Printed the way `_print_capture` prints a capture
+  - a call that fails after its retries writes one `llm_calls` error row, skips that post
+    and lets the run continue. 1,800 posts must not be lost to one of them
+  - `export_news(session)`: sorted by canonical username, then `msg_id`, then `idx`;
+    sorted keys, `separators=(",", ":")`, `ensure_ascii=False` — the same rules
+    `posts.jsonl` follows, because without them "identical twice" is untestable. Carries
+    the post permalink; omits row ids and timestamps, which no run can reproduce
+  - `cli.py`: `meshbowl canon run` and `meshbowl canon export` with the flags above
+  - `.gitignore`: `eval/exports/`, beside the existing `eval/llm_cache/` and
+    `eval/runs/*.json` rules, with a comment naming ADR-063 and the reason — the file
+    scales with the channel count, and git history cannot be pruned later
+  - tests against the committed fixture snapshot, with `FakeProvider`:
+    - `canon run` then `canon run --refresh` gives identical export bytes, and the second
+      makes zero provider calls
+    - exporting twice gives identical bytes, and the sort holds across channel, msg id
+      and idx
+    - running twice leaves `item_count` and `channel_count` unchanged
+    - a proposal that disappears from the answer removes its `pending` candidate
+    - a candidate marked `rejected` survives a re-run
+    - re-running one channel leaves the other channel's `news` ids untouched
+    - an empty `facet_values` gives a non-zero exit naming the seed command
+    - a fake provider returning expensive usage trips `--max-usd` and exits non-zero
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, and against
+  `eval/corpus/fixture_2026-09-21_2026-09-24` a `canon run` followed by
+  `canon run --refresh` produces byte-identical `canon export` output with zero provider
+  calls on the second pass.
+
