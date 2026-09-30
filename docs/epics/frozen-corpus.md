@@ -304,7 +304,7 @@ built on, and dropping them would hide why the gap exists (ADR-062).
 
 | | estimated | observed |
 |---|---|---|
-| Posts per day across 14 channels | 324 | 131 |
+| Posts per day across 14 channels | 323 | 131 |
 | Pages for 14 days | 230 to 485 | 164 |
 | Duration at 1 req/5s | 20 to 40 min | ~14 min crawling, 20 min wall clock |
 | Raw HTML, gzipped | 5 to 10.5 MB | 3.78 MB (20.2 MB plain) |

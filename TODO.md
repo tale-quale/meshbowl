@@ -445,11 +445,6 @@
 
 ## Discovered
 
-- [phase 2] The measured-expectations table in `docs/epics/frozen-corpus.md` gives the
-  estimated posts-per-day across 14 channels as 324. The `posts_per_day` column in
-  `configs/channels.yaml` actually summed to 323 before ADR-062 corrected it, and
-  ADR-062's own text also says 323. Counted from the file, one channel at a time.
-
 - [phase 9] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open
   breaker and the request budget are shared across processes, but

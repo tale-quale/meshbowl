@@ -412,3 +412,28 @@ Search it by keyword and read only the matching item. Never read it whole.
   src/meshbowl`, `uv run ruff check .`, `uv run ruff format --check .` — the pytest count
   is unchanged, no `.md` file under `docs/` appears in `git diff`, and `## Checks` in
   `CLAUDE.md` lists all four commands.
+
+- [x] **[phase 2]** The estimate column in the corpus table says 323, not 324.
+  Documentation only — one number, no code and no behaviour changes.
+  - `docs/epics/frozen-corpus.md`, section "Measured expectations, and what actually
+    happened": in the `| Posts per day across 14 channels |` row, the estimated value
+    becomes `323`. The observed value `131` is correct and does not move
+  - the value is verified, not guessed: the pre-ADR-062 `posts_per_day` column in
+    `configs/channels.yaml` at commit `297ecf8` sums to 323 (39, 6, 4, 38, 44, 34, 9, 5,
+    41, 3, 54, 8, 35, 3). ADR-062 and `CHANGELOG.md` already say 323; only the table
+    disagreed
+  - nothing else in that table moves. The other four estimates were each checked against
+    their source and agree: 485 pages, 20 to 40 minutes, 5 to 10.5 MB, ~4,500 posts. No
+    figure derives from the wrong one either — 323 x 14 is 4,522, which is still "roughly
+    4,500 lines"
+  - do not touch `configs/channels.yaml`, which correctly sums to 131, and do not touch
+    ADR-062, which is right as written
+  - `CHANGELOG.md`: an entry recording the correction and pointing at ADR-062
+  - **no ADR and no `PLAN.md` line.** This is a transcription slip, not a decision.
+    ADR-062 already owns the number; a second entry would be a second authoritative
+    location for one fact
+  - **no test.** A test pinning a frozen historical estimate is the floor ADR-059
+    rejected
+  **Done when:** no file in the repository states 324 posts per day, `uv run pytest` and
+  `uv run mypy src/meshbowl` are both unaffected and still green, and the only files in
+  `git diff` are `docs/epics/frozen-corpus.md` and `CHANGELOG.md`.

@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-09-29 — The corpus estimate table says 323 posts per day
+
+One number in `docs/epics/frozen-corpus.md` disagreed with every other place that states
+it. The "Measured expectations, and what actually happened" table gave the estimated posts
+per day across 14 channels as 324; ADR-062 and the changelog entry beside it both say 323.
+The pre-ADR-062 `posts_per_day` column in `configs/channels.yaml` at commit `297ecf8` is
+the source, and its fourteen values sum to 323 — 39, 6, 4, 38, 44, 34, 9, 5, 41, 3, 54, 8,
+35, 3. The table was a transcription slip, so the table is what moved.
+
+The observed value, 131, is correct and did not move. The other four estimates were each
+checked against their source and agree: 485 pages, 20 to 40 minutes, 5 to 10.5 MB, roughly
+4,500 posts. Nothing derives from the wrong figure either — 323 x 14 is 4,522, still
+"roughly 4,500 lines". `configs/channels.yaml` is untouched: its current column correctly
+sums to 131, the observed rate.
+
+No ADR and no `PLAN.md` line. ADR-062 already owns this number, and a second entry would be
+a second authoritative location for one fact. No test either: pinning a frozen historical
+estimate is the floor ADR-059 rejected.
+
+
 ## 2026-09-29 — Ruff is in the gate, and the formatter leaves Markdown alone
 
 Ruff has been a dev dependency since phase 0, with a deliberate lint selection — `E`, `F`,
