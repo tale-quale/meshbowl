@@ -39,7 +39,7 @@ taste, so it comes before the first LLM stage — not after.
 
 **Done when:** `eval/corpus/<id>/` replays to identical normalized posts twice.
 
-## Phase 3 — Canonicalizer and the LLM layer · next
+## Phase 3 — Canonicalizer and the LLM layer · done
 
 Designs in `docs/epics/llm-layer.md` and `docs/epics/canonicalizer.md`.
 
@@ -57,7 +57,12 @@ Designs in `docs/epics/llm-layer.md` and `docs/epics/canonicalizer.md`.
 **Done when:** the whole frozen corpus is canonicalized for under a dollar, and a
 second run costs nothing and produces byte-identical output.
 
-## Phase 4 — Vertical slice
+Measured: 1,482 items for $0.1276 in 30 minutes, on `qwen/qwen3.7-flash` with thinking
+off (ADR-069) and a bounded response (ADR-070). Replay is free and byte-identical from
+the third run, not the second: a failed call is never cached, so it is re-attempted, and
+a cap failure is not deterministic. `## Discovered` holds that and the item-count gap.
+
+## Phase 4 — Vertical slice · next
 
 crawl → canonicalize → embed → store, on one channel, end to end.
 

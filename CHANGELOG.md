@@ -1,5 +1,99 @@
 # Changelog
 
+## 2026-09-30 — The frozen corpus is canonicalized, for 13 cents
+
+1,839 posts in, 1,482 news items out, `$0.1276` and 30 minutes. The phase 3 exit criterion
+was one dollar, so it clears with a factor of eight to spare. Getting there took two
+abandoned runs and two decisions, and the numbers that came back disagree with the
+estimates in both directions.
+
+### What it cost, against what was estimated
+
+| | estimated | measured |
+|---|---|---|
+| Posts calling the model | 1,836 of 1,839 | 1,836 of 1,839 |
+| Cost | $0.15 cached to $0.28 uncached; ADR-040 said $0.14 | **$0.1276** |
+| Duration at 8 in flight | ~12 min | **30.3 min** (1,819s) |
+| News items | ~3,000, so ~1.6 per post | **1,482, so 0.81 per post** |
+| `domain=other` share | ~40% from a 16-post sample | **41.2%** |
+| Replay | zero cost, seconds | $0.0000 and 216s, once converged |
+
+Cost landed where ADR-040 guessed, by a route nobody predicted. Duration is 2.5x the
+estimate. The item count is half, and that is the number worth arguing about.
+
+### Two runs were thrown away first
+
+The first run went out on `deepseek/deepseek-v4-flash-0731` and was stopped after 16 posts.
+It billed **4,503 output tokens per call** and returned about 9% of them as content: one
+post of 1,265 characters produced 13,442 output tokens and two items totalling 197
+characters. The rest was reasoning — generated, billed, never returned. Projected: $10.62
+and 10.3 hours. ADR-069 repinned the stage to `qwen/qwen3.7-flash` on Alibaba with thinking
+off, measured on one post at 5.1x the output tokens and 3.9x the money for content of the
+same size.
+
+That run also uncovered a worse problem than its own cost. The price table was stale: the
+`deepseek-v4-flash-0731` output rate was recorded as $0.18/Mtok and is really **$1.28**,
+7.1x low, with the input rate wrong the other way. ADR-065 computes cost from that table
+and never from what the provider reports, which keeps history stable and makes a stale row
+into fiction — the stopped run reported $0.0150 having spent about $0.0925. All four rows
+were re-verified on 2026-09-30. Sonnet 5 and gpt-5-nano were already right.
+
+The second run, on the new pin, reached 64 posts at $0.000097 each and then stalled on a
+post of 43 characters that produced **237,288 characters** of truncated JSON. Nothing
+bounded it: `max_output_tokens` was `None`, and httpx's timeout is applied per read, so a
+response that keeps trickling bytes never trips it however long it runs. ADR-070 added both
+bounds — a 4,000-token cap and a 120-second deadline for the whole attempt — and stopped
+retrying a body truncated at the cap, since the cap is deterministic and retrying paid three
+times for one useless answer. The effective cap is in the cache key, because a truncated
+answer is a different answer.
+
+### What the corpus actually holds
+
+1,368 posts produced at least one item; **471 produced none**. Only one of those is a cap
+failure. The other 470 — 26% of the posts with text — are the model returning an empty array
+under the prompt's own rule: no news here, an ad or a stream announcement or a meme or an
+opinion without an event. Among posts that produced anything, the yield is 1.08 items each.
+Per-channel it ranges from 0.53 (`neuraldvig`) to 1.63 (`cyberpolice_rus`), so it is not a
+uniform effect. Whether those 470 really are not news is unchecked, and no counter separates
+"correctly empty" from "wrongly empty"; that is in `## Discovered`.
+
+`domain=other` came out at **41.2%**, against the ~40% a 16-post sample suggested. That is
+the one estimate in this whole exercise that held, and it is the number ADR-064 said would
+decide two later questions: whether clustering excludes `other`, and whether the vocabulary
+needs an entertainment axis or the channel list needs pruning.
+
+1,880 distinct entities with 3,539 links. 124 tag candidates, of which **18 already clear
+ADR-020's bar of five items from three channels**, the largest at 127 items across 9
+channels. The admin queue that decides them is phase 8, so the evidence accumulates as
+ADR-063 intended — but 18 pending decisions on day one says the seed vocabulary is missing
+values this corpus needs.
+
+Every `fragment` is null, on all 1,482 items. The epic makes that field load-bearing: it
+exists so a hallucinated sentence cannot hide behind a hallucinated quote. Both models took
+the prompt's "if there is no suitable quote, put null" every time, so the substring check has
+never rejected anything and `fragment_mismatches` reads 0, which looks like success and is
+not.
+
+### Replay is free, from the third run
+
+Pass 1 to pass 2: no line changed, 23 added, $0.0015. Pass 2 to pass 3: byte-identical,
+$0.0000. The gap is that ADR-037 stores only schema-valid responses, so a failed call is
+re-attempted every run — and a cap failure turns out not to be deterministic. Of the 16
+posts that hit the cap in pass 1, 15 succeeded in pass 2 and contributed those 23 items. So
+"the second run costs nothing with a byte-identical export" holds from the third run and
+cannot hold from the second while any post fails. The retry is earning its place; the
+criterion is what was written too tightly.
+
+One thing had to be cleaned by hand. A post whose call fails keeps the `news` rows an earlier
+run wrote — deliberately, because a transport failure is not evidence the old answer was
+wrong — so after the first bounded run one item on post 43 was still output from the earlier
+uncapped run. The export held 1,460 items from two configurations where a fresh run would
+have produced 1,459. Nothing flags that; it was found by comparing a row's `created_at`
+against the run's start.
+
+326 tests pass, up from 318. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
+
 ## 2026-09-30 — `canon run` and `canon export`: the stage gets a database and a ledger
 
 `src/meshbowl/pipeline/canon.py` is the half of the canonicalizer that talks to Postgres.

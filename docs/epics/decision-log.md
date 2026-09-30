@@ -460,6 +460,13 @@ providers at quantizations from fp4 to bf16 and prices from $0.05 to $0.44 in �
 Pin DeepInfra or OpenInference (both fp8, both support structured outputs, both
 cheapest tier).
 
+**Amended by ADR-069 for the canonicalizer.** That stage runs `qwen/qwen3.7-flash` on
+Alibaba with thinking off, because DeepSeek V4 Flash billed 4,503 output tokens a call to
+return about 9% of them as content. The table above is also out of date: the
+`deepseek-v4-flash-0731` rates were re-verified on 2026-09-30 as 0.01 / 1.28, not
+0.065 / 0.18. Everything else in this entry stands, including the pinning rule itself —
+ADR-069 records where it could not be kept.
+
 ### ADR-034 — No batch endpoints in v1 · accepted
 Keep the `LLMProvider` interface batch-capable; ship v1 synchronous.
 
@@ -977,6 +984,130 @@ easier to trust as code points than as glyphs, and the en dash was the one RUF00
 that file that had nothing to do with a Russian word.
 
 *(Accepted 2026-09-30, from the phase 3 implementation handover.)*
+
+### ADR-069 — The canonicalizer runs Qwen3.7 Flash with thinking off · accepted
+The canonicalizer stage moves from `deepseek/deepseek-v4-flash-0731` to
+`qwen/qwen3.7-flash`, pinned to the only endpoint that serves it, Alibaba, with
+`reasoning: {enabled: false}` on every request. `StageRouting` gains a `reasoning`
+tri-state: `None` sends nothing and leaves the model's default, `false` turns thinking
+off. Amends ADR-033 for this stage only; the arbiter, editor and channel profiler still
+name the DeepSeek model and have not been measured. The four price rows were re-verified
+against the live OpenRouter model list on 2026-09-30.
+
+**What the first corpus run measured.** The run was started against the frozen corpus and
+stopped after 16 posts. DeepSeek V4 Flash billed 1,922 input and **4,503 output tokens per
+call** at 161s mean latency. Across 23 real answers the returned JSON was 5% to 18% of the
+billed output, median about 9%: one post of 1,265 characters produced 13,442 output tokens
+and two news items totalling 197 characters. The missing 90% is reasoning — tokens the
+model generates, bills for, and never returns as content. That put the corpus at **$10.62
+and 10.3 hours at 8 in flight**, against ADR-040's $0.14, the epic's $0.28 and its ~12
+minutes. The one-dollar exit criterion was not close.
+
+**Thinking off was measured, not assumed.** One call per mode on the same post, same
+model: thinking off returned 1,030 output tokens in 10.4s for $0.000187; thinking on
+returned 5,244 output tokens in 49.0s for $0.000735. **5.1x the output tokens and 3.9x the
+money, for content of the same size** — 3,446 characters against 3,366. Whatever the
+thinking bought on that post, it was not more answer. At those rates the corpus lands near
+$0.34 and 40 minutes, which clears the criterion with room.
+
+**The price table was stale, and that is the more dangerous half of this.** The
+`deepseek-v4-flash-0731` output rate was recorded as $0.18/Mtok and is really $1.28 — 7.1x
+low. ADR-065 computes cost from that table and never from the figure the provider reports,
+which keeps the history stable but means a stale row makes it fiction. The stopped run
+reported $0.0150 and had actually spent about $0.0925, and the projection it produced was
+$1.72 against a real $10.62. The input rate was wrong the other way, $0.065 recorded
+against $0.01 live. Sonnet 5 and gpt-5-nano were checked against the same response and
+were already right. No test can catch this: pinning the live price would need a network
+call, and no test in this repository makes one. The mitigation is the date in the comment
+and re-verifying when a cost surprises.
+
+**A pin without a dated version, knowingly.** ADR-033 says models are pinned to dated
+releases and never floating aliases. OpenRouter lists no dated variant of
+`qwen/qwen3.7-flash` — the catalogue has `qwen3.7-flash`, `qwen3.7-max` and
+`qwen3.7-plus`, and the only `-latest` style ids are prefixed `~`, which this one is not.
+So the rule is broken here because it cannot be kept, not because it stopped mattering. The
+exposure is that Alibaba can change what that id serves underneath us. It is accepted for
+now because the A/B below has to run anyway, and it re-measures exactly what would drift.
+
+**Why the single provider is not the ADR-033 risk it looks like.** That decision pins
+providers because DeepSeek V4 Flash is served by 29 of them at an 8x price spread and six
+without structured outputs. `qwen/qwen3.7-flash` has exactly one endpoint, Alibaba, with
+structured outputs and a toggleable `reasoning` parameter. There is no spread to pick from,
+so `provider_order: [Alibaba]` with fallbacks off states the only choice rather than
+selecting among many. The flip side is that one provider is one point of failure, with no
+second endpoint to fall back to even if fallbacks were allowed.
+
+**Alternatives considered.** *Cap `max_output_tokens`*: bounds the bill, but clips a
+genuinely long answer into a schema failure and silently trades posts for budget — it
+treats the symptom, since the reasoning tokens are generated either way. *Turn reasoning
+off on DeepSeek and keep it*: plausible and untested, and it leaves the 7.1x output rate,
+which is 10x Qwen's. *Raise the criterion to $2*: no code change, but $10.62 is not $2, and
+the 10-hour duration kills the fast iteration loop this phase exists to create.
+
+**This pin is provisional and the comparison is owed.** Three entries sit in `## Discovered`
+under phase 3: Qwen3.7 Flash against Qwen3.8 Flash and DeepSeek V4.1 Flash on the same
+corpus, and Qwen3.7 Flash with thinking against without. The second one has a measurement
+on a single post and nothing on output quality, which is the part that actually decides it.
+Until those run, "Qwen3.7 Flash, thinking off" is the cheapest thing that clears the
+criterion, not the best thing available.
+
+*(Accepted 2026-09-30, from the phase 3 corpus run.)*
+
+### ADR-070 — A response is bounded in tokens and in time · accepted
+`StageRouting` gains `max_output_tokens` and `total_timeout_s`. The canonicalizer sets
+them to 4,000 tokens and 120 seconds. A response truncated at the cap is **not** retried.
+The effective cap goes into the cache key. Extends ADR-033 and ADR-037.
+
+**What happened.** The first Qwen3.7 Flash run over the frozen corpus reached 64 posts at
+$0.000097 each and 4.8s mean latency — $0.18 and about 20 minutes projected, comfortably
+inside the phase 3 criterion — and then stopped dead. One post produced a **237,288
+character truncated JSON response**. The post was not large: the stalled chunk of 8 held
+posts of 43 to 663 characters, so this was the model looping, not a hard input. Seven
+minutes went into generating it, the body failed to parse, and the provider retried and
+began generating it again.
+
+**Nothing bounded it, for two separate reasons.** `max_output_tokens` was `None` for this
+stage, so no `max_tokens` was ever sent. And httpx's `timeout` — 90s here — is applied to
+connect, read, write and pool individually, which makes it a gap-between-bytes timeout and
+not a deadline. A response that keeps trickling bytes never trips it, however long it runs.
+Those are different failures and each one needed its own answer, which is why both bounds
+land together rather than one standing in for the other.
+
+**Why the cap is 4,000 and the deadline 120s.** Measured output on this stage is 367 tokens
+per call; a ten-item digest post would be perhaps 2,000. 4,000 is roughly ten times the
+mean and still stops a 100,000-token loop at once. Generating the full cap takes about 73s
+at the observed rate, so 120s sits past any legitimate call while still bounding the
+pathological one. A normal call meets neither bound.
+
+**Truncation is not retried, and that is the part worth keeping.** A body cut off by our own
+cap will be cut off at the same place on the next attempt, because the cap is deterministic
+and the temperature is 0. Retrying it pays three times for one useless answer, and turns a
+73-second failure into a 3.6-minute one. `finish_reason: length` is the signal, and it comes
+back as a non-retryable error. Every other schema failure stays retryable, because those do
+sometimes come back clean.
+
+**The cap is in the cache key.** A truncated answer is a different answer. `output_cap` is
+one function in `routing.py` that both `build_body` and `cache_key` call, so the body and
+the key cannot disagree about what bound applied — the failure that would otherwise be
+possible is a capped run serving an uncapped cached answer, or the reverse, with no way to
+tell from the file. Changing the cap therefore invalidates the cache, exactly as changing
+the prompt does (ADR-037).
+
+**What this costs.** A post that genuinely needs more than 4,000 output tokens now fails its
+schema check and is skipped, and the run reports it. That is the trade ADR-066 already
+describes for a failed post, and the alternative — an unbounded response — was measured at
+seven minutes and $0.013 per attempt for nothing. The cap treats an over-long answer as an
+error rather than truncating it into the database, which is right: half a JSON document is
+not a partial answer, it is no answer.
+
+**Alternatives considered.** *The cap alone*: fixes the observed failure, but leaves a
+response that hangs below the cap unbounded in time. *The deadline alone*: bounds the wall
+clock but not the bill, since the tokens are generated either way, and it cannot tell a
+loop from a slow provider. *Lower the read timeout*: does nothing, because the mechanism is
+a steady stream and not a silence. *Raise `MAX_ATTEMPTS` down to 1 for this stage*: would
+mask both problems by giving up sooner on failures that really are transient.
+
+*(Accepted 2026-09-30, from the phase 3 corpus run.)*
 
 ---
 

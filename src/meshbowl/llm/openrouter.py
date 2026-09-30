@@ -46,7 +46,7 @@ from meshbowl.llm.base import (
     parse_answer,
     prompt_sha256,
 )
-from meshbowl.llm.routing import Routing, StageRouting
+from meshbowl.llm.routing import Routing, StageRouting, output_cap
 
 log = structlog.get_logger(__name__)
 
@@ -161,12 +161,21 @@ class OpenRouterProvider:
     async def _attempt(
         self, stage: StageRouting, request: LLMRequest, body: dict[str, Any]
     ) -> _Attempt:
+        post = self._client.post(
+            "/chat/completions",
+            json=body,
+            timeout=stage.timeout_s or DEFAULT_TIMEOUT_S,
+        )
         try:
-            response = await self._client.post(
-                "/chat/completions",
-                json=body,
-                timeout=stage.timeout_s or DEFAULT_TIMEOUT_S,
-            )
+            if stage.total_timeout_s is None:
+                response = await post
+            else:
+                # httpx's timeout is per read, so a response that keeps trickling bytes
+                # runs forever. This is the deadline for the whole attempt (ADR-070).
+                response = await asyncio.wait_for(post, stage.total_timeout_s)
+        except TimeoutError:
+            # Retryable: the next attempt may well land inside the deadline.
+            return _Attempt(error=f"attempt exceeded {stage.total_timeout_s}s")
         except httpx.HTTPError as exc:
             return _Attempt(error=f"{type(exc).__name__}: {exc}")
 
@@ -187,6 +196,17 @@ class OpenRouterProvider:
         provider = _text_or_none(payload.get("provider"))
         if content is None:
             return _Attempt(usage=usage, provider=provider, error="no message content in response")
+
+        if _finish_reason_of(payload) == "length":
+            # Our own cap cut this off, so it will be cut off again at the same place.
+            # Retrying a deterministic truncation just pays for it three times.
+            return _Attempt(
+                content=content,
+                usage=usage,
+                provider=provider,
+                error=f"response hit the {output_cap(stage, request)}-token cap",
+                retryable=False,
+            )
 
         parsed = parse_answer(content, request.schema)
         if not parsed.ok:
@@ -233,8 +253,14 @@ def build_body(stage: StageRouting, request: LLMRequest) -> dict[str, Any]:
             "type": "json_schema",
             "json_schema": {"name": SCHEMA_NAME, "strict": True, "schema": request.schema},
         }
-    if request.max_output_tokens is not None:
-        body["max_tokens"] = request.max_output_tokens
+    if stage.reasoning is not None:
+        # Off is not cosmetic: a reasoning model bills what it thinks with, and the
+        # canonicalizer measured 4,503 output tokens a call to return ~9% of them as
+        # content (ADR-069).
+        body["reasoning"] = {"enabled": stage.reasoning}
+    cap = output_cap(stage, request)
+    if cap is not None:
+        body["max_tokens"] = cap
     return body
 
 
@@ -247,6 +273,17 @@ def _content_of(payload: Any) -> str | None:
     message = choices[0].get("message") if isinstance(choices[0], dict) else None
     content = message.get("content") if isinstance(message, dict) else None
     return content if isinstance(content, str) else None
+
+
+def _finish_reason_of(payload: Any) -> str | None:
+    """Why the model stopped. ``"length"`` means it ran into ``max_tokens``."""
+    if not isinstance(payload, dict):
+        return None
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    reason = choices[0].get("native_finish_reason") or choices[0].get("finish_reason")
+    return reason if isinstance(reason, str) else None
 
 
 def _usage_of(payload: Any) -> LLMUsage:

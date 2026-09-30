@@ -13,6 +13,7 @@ checked against a figure computed by hand.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from decimal import Decimal
@@ -108,35 +109,45 @@ def test_the_stage_entries_carry_routing_only(routing: Routing) -> None:
 
 def test_routing_keeps_the_pins_the_config_declares(routing: Routing) -> None:
     stage = routing.stage(CANONICALIZER)
-    assert stage.model == "deepseek/deepseek-v4-flash-0731"
-    assert stage.provider_order == ("DeepInfra", "OpenInference")
+    assert stage.model == "qwen/qwen3.7-flash"
+    assert stage.provider_order == ("Alibaba",)
     assert stage.allow_fallbacks is False
     assert stage.structured_outputs is True
     assert stage.temperature == 0.0
+    # Thinking off, measured rather than assumed: on the same post it cost 5.1x the
+    # output tokens and 3.9x the money for the same content (ADR-069).
+    assert stage.reasoning is False
 
 
 # ------------------------------------------------------------------------------- cost
 
 
 def test_cost_matches_a_hand_computed_figure(routing: Routing) -> None:
-    """DeepSeek V4 Flash at $0.065 / $0.18 per million tokens.
+    """Qwen3.7 Flash at $0.03 / $0.13 per million tokens.
 
     1,000,000 in and 1,000,000 out is exactly one of each rate, so the expected
     number can be read straight off ``configs/models.yaml``.
     """
     million = routing.price(
-        "deepseek/deepseek-v4-flash-0731",
+        "qwen/qwen3.7-flash",
         LLMUsage(input_tokens=1_000_000, output_tokens=1_000_000),
     )
-    assert million == Decimal("0.245")
+    assert million == Decimal("0.16")
 
     # 1,200 in + 300 out, the canonicalizer's expected shape per post:
-    # 1200 * 0.065/1e6 + 300 * 0.18/1e6 = 0.000078 + 0.000054
+    # 1200 * 0.03/1e6 + 300 * 0.13/1e6 = 0.000036 + 0.000039
     per_post = routing.price(
-        "deepseek/deepseek-v4-flash-0731",
+        "qwen/qwen3.7-flash",
         LLMUsage(input_tokens=1_200, output_tokens=300),
     )
-    assert per_post == Decimal("0.000132")
+    assert per_post == Decimal("0.000075")
+
+    # The corrected DeepSeek rate, pinned because getting it wrong is what hid the
+    # real cost of the first corpus run: 0.18 recorded against 1.28 live (ADR-069).
+    assert routing.price(
+        "deepseek/deepseek-v4-flash-0731",
+        LLMUsage(input_tokens=1_000_000, output_tokens=1_000_000),
+    ) == Decimal("1.29")
 
 
 def test_cached_tokens_are_recorded_but_not_discounted(routing: Routing) -> None:
@@ -195,9 +206,9 @@ def test_the_request_body_carries_the_provider_order_and_allow_fallbacks(
     """The two pins that fail invisibly when they are missing (ADR-033)."""
     body = build_body(routing.stage(CANONICALIZER), make_request())
 
-    assert body["provider"]["order"] == ["DeepInfra", "OpenInference"]
+    assert body["provider"]["order"] == ["Alibaba"]
     assert body["provider"]["allow_fallbacks"] is False
-    assert body["model"] == "deepseek/deepseek-v4-flash-0731"
+    assert body["model"] == "qwen/qwen3.7-flash"
     assert body["temperature"] == 0.0
     assert body["response_format"]["json_schema"]["schema"] == SCHEMA
 
@@ -209,6 +220,99 @@ def test_a_stage_without_structured_outputs_sends_no_response_format(
 
     assert "response_format" not in body
     assert body["provider"]["allow_fallbacks"] is False
+
+
+def test_the_body_pins_thinking_off_for_the_canonicalizer(routing: Routing) -> None:
+    """A reasoning model bills what it thinks with, and never returns it (ADR-069)."""
+    body = build_body(routing.stage(CANONICALIZER), make_request())
+
+    assert body["reasoning"] == {"enabled": False}
+
+
+def test_a_stage_that_declares_no_thinking_mode_sends_no_reasoning_field(
+    routing: Routing,
+) -> None:
+    """``None`` means leave the model's own default alone, not turn it off."""
+    assert routing.stage("renderer").reasoning is None
+    assert "reasoning" not in build_body(routing.stage("renderer"), make_request())
+
+
+# ------------------------------------------------------------------------ the two bounds
+
+
+def test_the_stage_cap_reaches_the_body_as_max_tokens(routing: Routing) -> None:
+    """Nothing else bounds a response: one 43-character post produced 237,288
+    characters of truncated JSON, three times over (ADR-070)."""
+    stage = routing.stage(CANONICALIZER)
+    assert stage.max_output_tokens == 4_000
+    assert stage.total_timeout_s == 120.0
+    assert build_body(stage, make_request())["max_tokens"] == 4_000
+
+
+def test_a_request_overrides_the_stage_cap(routing: Routing) -> None:
+    body = build_body(routing.stage(CANONICALIZER), make_request(max_output_tokens=50))
+
+    assert body["max_tokens"] == 50
+
+
+def test_a_stage_with_no_cap_sends_no_max_tokens(routing: Routing) -> None:
+    assert routing.stage("renderer").max_output_tokens is None
+    assert "max_tokens" not in build_body(routing.stage("renderer"), make_request())
+
+
+def test_the_cap_is_in_the_cache_key_because_it_changes_the_answer(
+    routing: Routing,
+) -> None:
+    """A truncated answer is a different answer, so it cannot share a key."""
+    assert cache_key(routing, make_request()) != cache_key(
+        routing, make_request(max_output_tokens=50)
+    )
+
+
+async def test_a_response_truncated_at_the_cap_is_not_retried(routing: Routing) -> None:
+    """Our own cap cuts at the same place every time; retrying pays for it three times."""
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        envelope = _envelope('{"items": [{"canonical_sen')
+        envelope["choices"][0]["finish_reason"] = "length"
+        return httpx.Response(200, json=envelope)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert calls == 1
+    assert not result.ok
+    assert "4000-token cap" in (result.error or "")
+
+
+async def test_an_attempt_past_the_deadline_is_an_error_and_is_retried(
+    routing: Routing,
+) -> None:
+    """httpx's timeout is per read, so a response that keeps trickling runs forever."""
+    attempts = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        await asyncio.sleep(0.5)  # longer than the deadline this test pins
+        return httpx.Response(200, json=_envelope(ANSWER))
+
+    impatient = replace(
+        routing,
+        stages={
+            **routing.stages,
+            CANONICALIZER: replace(routing.stage(CANONICALIZER), total_timeout_s=0.05),
+        },
+    )
+    async with _provider(impatient, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert attempts == MAX_ATTEMPTS
+    assert not result.ok
+    assert "exceeded 0.05s" in (result.error or "")
 
 
 async def test_the_pins_reach_the_wire(routing: Routing) -> None:
@@ -223,10 +327,8 @@ async def test_the_pins_reach_the_wire(routing: Routing) -> None:
         result = await provider.complete(make_request())
 
     assert result.ok
-    assert seen[0]["provider"] == {
-        "order": ["DeepInfra", "OpenInference"],
-        "allow_fallbacks": False,
-    }
+    assert seen[0]["provider"] == {"order": ["Alibaba"], "allow_fallbacks": False}
+    assert seen[0]["reasoning"] == {"enabled": False}
 
 
 # ------------------------------------------------------------------------- the provider
@@ -242,7 +344,7 @@ async def test_a_good_answer_comes_back_priced_and_attributed(routing: Routing) 
     assert (result.status, result.content) == ("ok", ANSWER)
     assert result.usage == LLMUsage(input_tokens=1_200, output_tokens=300, cached_tokens=0)
     assert result.provider == "DeepInfra"
-    assert result.cost_usd == Decimal("0.000132")
+    assert result.cost_usd == Decimal("0.000075")
     assert result.from_cache is False
     assert result.stage == CANONICALIZER
 
@@ -443,7 +545,7 @@ async def test_a_hit_reports_the_stored_tokens_so_the_cold_cost_stays_answerable
     hit = await provider.complete(make_request())
 
     assert hit.cost_usd == Decimal(0)
-    assert provider.cold_cost([first, hit]) == Decimal("0.000264")
+    assert provider.cold_cost([first, hit]) == Decimal("0.000150")
 
 
 async def test_the_cache_file_is_sharded_by_the_first_two_characters(

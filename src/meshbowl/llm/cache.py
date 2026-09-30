@@ -52,7 +52,7 @@ from meshbowl.llm.base import (
     parse_answer,
     prompt_sha256,
 )
-from meshbowl.llm.routing import Routing
+from meshbowl.llm.routing import Routing, output_cap
 
 log = structlog.get_logger(__name__)
 
@@ -150,7 +150,7 @@ def cache_key(routing: Routing, request: LLMRequest) -> str:
                 "system": request.system,
                 "user": request.user,
                 "schema": request.schema,
-                "max_output_tokens": request.max_output_tokens,
+                "max_output_tokens": output_cap(stage, request),
             }
         ).encode("utf-8")
     ).hexdigest()

@@ -26,7 +26,7 @@ from typing import Any
 
 import yaml
 
-from meshbowl.llm.base import LLMUsage
+from meshbowl.llm.base import LLMRequest, LLMUsage
 
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs" / "models.yaml"
 
@@ -70,7 +70,21 @@ class StageRouting:
     #: response_format it never asked for would be sent on its behalf.
     structured_outputs: bool = False
     temperature: float = 0.0
+    #: Passed to httpx, which applies it to connect, read, write and pool alike. It is
+    #: therefore a gap-between-bytes timeout, not a deadline: a slow but continuous
+    #: response never trips it. ``total_timeout_s`` is the deadline (ADR-070).
     timeout_s: float | None = None
+    #: Wall clock for one attempt, end to end. Bounds the case ``timeout_s`` cannot see.
+    total_timeout_s: float | None = None
+    #: Ceiling on the response, in tokens. Nothing else bounds one: a 43-character post
+    #: produced 237,288 characters of truncated JSON, three times over (ADR-070). A
+    #: request may override it; the stage value is the floor under every call.
+    max_output_tokens: int | None = None
+    #: Thinking mode. ``None`` sends nothing and leaves the model's own default;
+    #: ``False`` turns it off. A reasoning model bills the tokens it thinks with even
+    #: though they never come back as content, which is what ADR-069 measured. Keeping
+    #: it a plain tri-state is what makes the thinking on/off A/B a config flip.
+    reasoning: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +147,9 @@ def _stage(name: str, entry: Any) -> StageRouting:
     if not isinstance(entry, dict) or "model" not in entry:
         raise ValueError(f"stage {name!r} needs a `model`")
     timeout = entry.get("timeout_s")
+    total_timeout = entry.get("total_timeout_s")
+    cap = entry.get("max_output_tokens")
+    reasoning = entry.get("reasoning")
     return StageRouting(
         stage=name,
         model=str(entry["model"]),
@@ -141,7 +158,22 @@ def _stage(name: str, entry: Any) -> StageRouting:
         structured_outputs=bool(entry.get("structured_outputs", False)),
         temperature=float(entry.get("temperature", 0.0)),
         timeout_s=None if timeout is None else float(timeout),
+        total_timeout_s=None if total_timeout is None else float(total_timeout),
+        max_output_tokens=None if cap is None else int(cap),
+        reasoning=None if reasoning is None else bool(reasoning),
     )
+
+
+def output_cap(stage: StageRouting, request: LLMRequest) -> int | None:
+    """The token ceiling this call actually gets: the request's, else the stage's.
+
+    One function rather than the same ``or`` in two files, because the body and the
+    cache key have to agree. A cap changes the answer — a truncated response is a
+    different answer — so it belongs in the key as much as the temperature does.
+    """
+    if request.max_output_tokens is not None:
+        return request.max_output_tokens
+    return stage.max_output_tokens
 
 
 @dataclass(slots=True)

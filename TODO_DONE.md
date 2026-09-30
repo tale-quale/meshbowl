@@ -536,3 +536,21 @@ Search it by keyword and read only the matching item. Never read it whole.
   `canon run --refresh` produces byte-identical `canon export` output with zero provider
   calls on the second pass.
 
+- [x] **[phase 3]** Canonicalize the frozen corpus and record what it actually cost.
+  - `corpus load 2026-09-14_2026-09-27 --schema canon_v1`, then
+    `facets seed --schema canon_v1`, then `canon run --schema canon_v1`
+  - re-run with `--refresh` and assert zero cost and a byte-identical export
+  - record in `CHANGELOG.md` against the estimates of ~3,000 items, $0.15 with prompt
+    caching to $0.28 without it, and ~12 minutes at 8 in flight: posts, calls, cache
+    hits, items, items per post, the `domain=other` share, fragment mismatches, dropped
+    entities, failures, cost and duration
+  - the phase 3 exit criterion is one dollar. If the real cost exceeds it, stop and
+    report the numbers rather than tuning the prompt to fit
+  - append to `## Discovered` any measurement that contradicts a decision — in
+    particular items per post above 2.5, which would mean the model is splitting one
+    event into several, or a `domain=other` share far from the ~40% the 16-post sample
+    suggested
+  **Done when:** the whole corpus is canonicalized for under a dollar, the second run
+  reports zero cost with a byte-identical export, and `CHANGELOG.md` holds the measured
+  numbers beside the estimates.
+
