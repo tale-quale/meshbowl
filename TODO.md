@@ -2,6 +2,72 @@
 
 ## Now
 
+- [ ] **[phase 3]** A post with an unverified quote gets a second try on DeepSeek V4.1
+  Flash (ADR-094, ADR-095). Design: `docs/epics/canonicalizer.md`, section "The second try".
+  - `configs/models.yaml`: a new stage `canonicalizer_retry` with the settings of
+    `probe_deepseek41` (`deepseek/deepseek-v4.1-flash`, `provider_order: [DeepInfra]`, no
+    fallbacks, structured outputs, temperature 0, reasoning off, 4,000 tokens, 120 s) and a
+    comment naming ADR-094. The probe arms stay. The stage name is a constant beside
+    `STAGE` in `pipeline/canonicalizer.py`
+  - `Canonicalize` in `pipeline/canon.py`: when a first call is `ok`, its answer parses and
+    `parse_items` counts at least one fragment mismatch, start one second call — the same
+    `build_prompt` request with the stage replaced — in the same sliding window, so it
+    takes a slot and `--concurrency` still bounds the calls in flight. The post is not
+    written until that call is absorbed
+  - the second answer is written in place of the first only when its call is `ok`, it
+    parses, it has at least one item and no fragment mismatch. Otherwise the first answer
+    is written exactly as today. One `replace_news` per post, never two; never a third call
+  - both calls are logged to `llm_calls` (`ref_table='posts'`, the post's id, their own
+    stage) and charged, a rejected or failed second call included (ADR-087). `called` and
+    `cache_hits` count both calls
+  - the ceiling: a first call whose charge crosses it starts no second call and its first
+    answer is written; a post whose second call is open when the ceiling is hit gets its
+    first answer written, and that second answer is dropped unlogged and uncharged (ADR-076)
+  - `CanonReport` gains the posts tried again and the second answers accepted; the pass line
+    of `canon run` prints them, e.g. `second try: 107 posts, 104 accepted`. Items,
+    `domain=other` and the counters come from the answer that was written
+  - `--dry-run`, `canon probe`, the prompt and the database schema are not changed
+  - tests with `FakeProvider`: a mismatch starts exactly one second call with stage
+    `canonicalizer_retry`; a fully verified second answer is the one in `news`; a second
+    answer that is empty, has a mismatch, is rejected or whose call failed leaves the first
+    answer in `news`; a post with no mismatch, an empty first answer and a failed first
+    call start no second call; both calls have an `llm_calls` row and both are charged; the
+    open calls never exceed `concurrency` with second calls in flight; the two ceiling cases
+    above; a second run from the cache writes the same export bytes
+  - docs: drop "designed, not built yet" from the heading of "The second try" and from the
+    line in `PLAN.md`; the "Errors and edge cases" row loses "Once ADR-094 is built"
+  - **one run of the whole frozen corpus** into a fresh scratch schema `canon_v4`,
+    `--max-usd 0.50`, then a second pass for failed calls. First calls are expected from the
+    cache. Record in `CHANGELOG.md` against `canon_v3` (1,575 items, 93.2% verified, 37.0%
+    `domain=other`, $0.1347): items, verified share, `domain=other`, posts tried again,
+    second answers accepted, cost and calls per stage from `canon_v4.llm_calls`, failures,
+    and the item count of the accepted posts before and after
+  - **stop and report, do not tune,** if `canon_v4` has a verified share under 97%, or the
+    `canonicalizer_retry` calls cost more than $0.07
+  **Done when:** the four checks of `CLAUDE.md` pass, the `canon_v4` numbers are in
+  `CHANGELOG.md` with the test count, and neither stop rule fired.
+
+- [ ] **[phase 3]** Measure cheaper endpoints for the second try (ADR-096). Only after the
+  item above is closed. A measurement: no code change, and no config change is committed.
+  - read the live OpenRouter endpoint list of `deepseek/deepseek-v4.1-flash`. Price one
+    typical second call, 1,430 input and 320 output tokens, at each endpoint that supports
+    structured outputs; DeepInfra is the baseline (0.14 in / 0.42 out on 2026-10-04). Take
+    up to three endpoints cheaper than DeepInfra, cheapest first. If none is cheaper,
+    record the list in `CHANGELOG.md` and close the item
+  - for each one: set `provider_order` of `canonicalizer_retry` to that provider alone in
+    the working copy, `corpus load` the frozen corpus into a fresh scratch schema named
+    after the provider, and `canon run` it with `--max-usd 0.20`. The provider order is in
+    the cache key, so first calls replay from the cache and second calls are new
+  - record one table in `CHANGELOG.md`, DeepInfra's `canon_v4` row first: provider, its
+    quantization as listed, live price in and out, posts tried again, second answers
+    accepted, verified share of the schema, failed second calls, median latency of the
+    second calls, and the cost of the second calls. The price table is keyed by model id
+    (ADR-065) and holds DeepInfra's row, so compute each cost from the tokens in
+    `llm_calls` and that endpoint's live price, and say so beside the table
+  - restore `provider_order: [DeepInfra]`; `git status` shows `configs/models.yaml` unchanged
+  **Done when:** the table is in `CHANGELOG.md`. Then stop: the choice of provider is the
+  owner's, and this item stays unticked until they answer.
+
 ## Discovered
 
 - [phase 9] [design] The token bucket is per process; the breaker and the daily budget
@@ -20,24 +86,6 @@
   `z_velocity` from that table, so the first `+1h` samples are being lost for
   every post crawled until it is built. 215 posts swept on 2026-09-28 carry views
   and 1049 reaction counts in the fixtures alone.
-
-
-- [phase 3] [design] A/B the canonicalizer model on the frozen corpus: `qwen/qwen3.7-flash`
-  (pinned today by ADR-069) against `qwen/qwen3.8-flash` and
-  `deepseek/deepseek-v4.1-flash`. Live prices per Mtok on 2026-09-30, in/out: qwen3.7
-  0.03/0.13, qwen3.8 0.15/0.47, deepseek-v4.1 0.0198/0.396 on OpenInference — 5x and
-  3.6x the output rate of the pin. Endpoints differ in a way that matters: qwen3.8 is
-  Alibaba only like qwen3.7, while deepseek-v4.1 has 34 endpoints from 0.0198 to 0.60
-  in with three that drop structured outputs, so it needs the ADR-033 provider pass that
-  qwen does not. All three support `response_format` and a toggleable `reasoning`. Needs
-  brainstorming to become a `## Now` item: what is compared (cost, duration, items per
-  post, `domain=other` share, and some judgement of sentence quality), on what sample,
-  and what decides it. Cost is the easy half and the only half measured so far. ADR-072's
-  probe runs both of these models on the posts where the pin fails a gate and records the
-  answers, so this entry gets its evidence first and may be settled without a full-corpus
-  run at all. What it no longer inherits is a judging method: the rules once written into
-  ADR-069 were superseded by ADR-072, which deliberately decides nothing. Reading the probe
-  file is itself the next brainstorming session.
 
 
 - [phase 3] [design] The arbiter, editor and channel profiler still name

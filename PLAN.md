@@ -73,6 +73,8 @@ verified, `domain=other` 35.2%.
 ADR-078 drops the channel's own promotion links from the prompt and adds rule 9. Shipped
 2026-10-03, corpus re-run in `canon_v3`: 1,575 items for $0.1347, 93.2% verified,
 `domain=other` 37.0%.
+ADR-094 gives a post with an unverified quote a second try on DeepSeek V4.1 Flash; Qwen3.7
+Flash stays the model for every post (ADR-095). Designed 2026-10-04, not built yet.
 
 ## Phase 4 — Vertical slice · next
 

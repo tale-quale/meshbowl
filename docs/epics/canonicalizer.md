@@ -557,7 +557,7 @@ coherent database rather than an empty one.
 | Model returns an empty array | Accepted. Some posts really are not news |
 | Model names a dead facet value | Axis fallback, plus a `tag_candidates` row |
 | Model returns more than 3 domains | Keep the 3 with the highest confidence, record nothing as an error |
-| Fragment is not in the post text | `fragment` stays null, the run counts it |
+| Fragment is not in the post text | `fragment` stays null, the run counts it. Once ADR-094 is built: the post gets a second try first, see "The second try" |
 | Entity name is empty after normalizing | Entity dropped, the run counts it |
 | Call fails after its retries | Post skipped with an `llm_calls` error row; the run continues and names the count |
 | Dollar ceiling reached | Run stops cleanly, non-zero exit, the report says how far it got |
@@ -696,6 +696,53 @@ cost and latency — plus this stage's own baseline answer for the same post. A 
 should need that one file and nothing else. It is committed, unlike `eval/exports/`: 150 posts
 times three arms does not grow with the channel count, and it is the evidence behind a model
 decision.
+
+---
+
+## The second try (ADR-094) — designed, not built yet
+
+Qwen3.7 Flash answers every post. When its answer holds an item whose quote the post does
+not contain, the same prompt goes once to `deepseek/deepseek-v4.1-flash`, and the better
+answer is stored. It fixes what the probe measured: 113 posts of `canon_v2` had such a
+quote, and this model returned a fully verified answer for 111 of them.
+
+**The trigger.** The first call succeeded, its answer parsed, and `parse_items` counted at
+least one fragment mismatch. Nothing else starts a second call: not an empty answer, not a
+failed call, not a rejected answer, not a long post with no items.
+
+**The second call.** `build_prompt` output unchanged, with the stage set to
+`canonicalizer_retry`: `deepseek/deepseek-v4.1-flash`, `provider_order: [DeepInfra]`, no
+fallbacks, structured outputs, temperature 0, reasoning off, 4,000 tokens, 120 s — the
+settings of the `probe_deepseek41` arm. One second call per post, never a third.
+
+**The rule.** The second answer replaces the first only when its call succeeded, it parsed,
+it has at least one item and no item has a fragment mismatch. In every other case the first
+answer is written exactly as today, null fragment included. The post is written once, with
+the answer that won; the report's items, `domain=other` and counters come from that answer.
+
+**In the window.** A second call takes a slot of the sliding window like any call, so
+`--concurrency` still bounds the requests in flight. The post is not written until its
+second call is absorbed. The first answer is held in memory meanwhile.
+
+**Logging and money.** Both calls get an `llm_calls` row with `ref_table='posts'` and the
+post's id; the stage column tells them apart. Both are charged (ADR-087) and both are
+cached, so a replay is still free and byte-identical. `--dry-run` prices first calls only.
+
+**The ceiling.** When the charge of a first call crosses the ceiling, no second call is
+started and the first answer is written. A post whose second call is still open when the
+ceiling is hit gets its first answer written too; the second answer is dropped unlogged and
+uncharged, like every other call discarded at the ceiling (ADR-076).
+
+**The report.** Two new numbers: posts tried again, and second answers accepted. The pass
+line of `canon run` prints them. No column records which model wrote an item: a post with an
+`ok` row of stage `canonicalizer_retry` and no null `fragment` is one the second answer won.
+
+**Expected.** About 6% of posts get a second call, at about $0.00031 each: about $0.035 on
+a corpus run of $0.13. The verified share should move from 93.2% to about 99%.
+
+**Not built.** A second try for long empty posts: DeepSeek's items there were mostly brand
+promotion. DeepSeek for every post: 4 to 5 times the price. A cheaper endpoint: measured
+after this ships, chosen by the owner (ADR-096).
 
 ---
 

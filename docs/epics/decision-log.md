@@ -405,7 +405,7 @@ follows ADR-033.)*
 
 ### ADR-069 — The canonicalizer runs Qwen3.7 Flash with thinking off · accepted
 
-**Short:** The canonicalizer runs `qwen/qwen3.7-flash` on Alibaba with reasoning off; the pin is provisional and has no dated version; the price table was re-verified. Rejected: DeepSeek V4 Flash (reasoning tokens, $10.62 per corpus); a `max_output_tokens` cap alone; raising the cost criterion.
+**Short:** The canonicalizer runs `qwen/qwen3.7-flash` on Alibaba with reasoning off; the pin is provisional and has no dated version; the price table was re-verified. Rejected: DeepSeek V4 Flash (reasoning tokens, $10.62 per corpus); a `max_output_tokens` cap alone; raising the cost criterion. The provisional status ends with ADR-095, and ADR-094 adds a second model for posts with an unverified quote.
 
 The canonicalizer stage moves from `deepseek/deepseek-v4-flash-0731` to
 `qwen/qwen3.7-flash`, pinned to the only endpoint that serves it, Alibaba, with
@@ -677,6 +677,86 @@ and ADR-063 keeps the news layer as the one authority.
 ### ADR-093 — `corpus load` writes the aliases of its channels from the seed file · accepted
 
 **Short:** `corpus load` files, for every channel found in `posts.jsonl`, the aliases `configs/channels.yaml` lists under that canonical username, after all channels are resolved, with and without `--schema`; a name clash or an unreadable seed file fails the load and writes nothing; the output line prints the aliases held and the aliases created. Rejected: aliases recorded in the manifest (a new manifest version and a hand edit of two read-only snapshots, ADR-061, for 2 aliases and 4 posts); `seed-channels --schema` as a separate step (a forgotten step fails silently, which is the defect); skipping a clashing alias with a warning (the same silent defect, raised in review).
+
+### ADR-094 — A post with an unverified quote gets a second try on DeepSeek V4.1 Flash · accepted
+
+**Short:** In `canon run`, a post whose first answer holds an item with an unverified quote is asked again, same prompt, on `deepseek/deepseek-v4.1-flash` (stage `canonicalizer_retry`, DeepInfra, reasoning off); the second answer replaces the first only when it has at least one item and every quote verifies, otherwise the first is stored as today. Rejected: a second try also for long empty posts (DeepSeek's items there are mostly brand promotion, about 5 real news posts of 43); DeepSeek for the whole corpus (4 to 5 times the price on every post, which does not hold at 200+ channels); accepting a second answer that is merely better (no rule for "better" without hand labels).
+
+**Understanding.**
+
+- `canon run` gives a post a second try when Qwen3.7 Flash writes a quote the post does not
+  contain.
+- 113 posts of `canon_v2` had such a quote. In the probe of ADR-072, DeepSeek V4.1 Flash
+  returned at least one item with every quote verified on 111 of them.
+- It is for the later stages: the digest needs a real quote behind every item.
+- The cost has to grow slowly with the channel count. Qwen3.7 Flash stays the model for
+  every post; only the failures pay for a second model.
+- Success: the verified share rises from 93.2% to about 99%, for about $0.035 more per
+  corpus run, roughly 26% on top of $0.13.
+- Not built: a full-corpus run on a more expensive model, a second try for long empty
+  posts, thinking mode, Qwen3.8 Flash.
+
+**What the probe file showed.** 156 posts, three arms, read on 2026-10-04 from
+`eval/probes/2026-09-14_2026-09-27_2026-10-04.jsonl`.
+
+| Arm | Gate 1 posts fixed, of 113 | Unverified items | Gate 2 posts with items, of 43 | Mean output tokens, gate 1 |
+|---|---|---|---|---|
+| `qwen/qwen3.8-flash` | 98 | 12 of 119 | 14 | 337 |
+| `deepseek/deepseek-v4.1-flash` | 111 | 0 of 139 | 16 | 320 |
+| `qwen/qwen3.7-flash`, reasoning on | 40 | 69 of 118 | 6 | 3,797 |
+
+"Fixed" is an answer with at least one item and every quote verified — the acceptance rule
+of this decision. The two posts DeepSeek did not fix came back empty. Its mean call was
+1,432 input tokens and $0.00031.
+
+**Why only gate 1.** On the 43 long empty posts DeepSeek wrote 20 items for 16 posts, 15 of
+them `domain=other`. Read one by one, most are brand promotion: a bank as festival partner
+(three posts), an accelerator intake, a prize car, a 5G exhibition, a holiday-planning
+guide. About five posts are real news — the `.RU` domain registration rules, a VCIOM survey
+on AI use, a fraud warning. 21 of the 43 stayed empty in all three arms. So the empty answer
+of Qwen3.7 Flash is mostly right, and a second model there adds more noise than news. The
+owner chose gate 1 only, and accepts losing about five posts per 1,800.
+
+**Why not the whole corpus on DeepSeek.** The probe selected posts because the pin fails on
+them, so it says nothing about the 1,680 posts where the pin works; a full run would have
+measured that for about $0.66. The owner declined it: a model at 4 to 5 times the price on
+every post is not an option at 200+ channels, whatever the run showed. The second try needs
+no such run, because it sends DeepSeek exactly the kind of post the probe measured.
+
+**Assumptions.**
+
+- The second model is the probe's own arm: `deepseek/deepseek-v4.1-flash` on DeepInfra,
+  reasoning off, 4,000 output tokens, 120 s. The id is floating, as with Qwen3.7 Flash
+  (ADR-069).
+- It is its own stage, `canonicalizer_retry`, so `llm_calls` separates the two models.
+- Second calls share the window of ADR-076 and count toward `--concurrency`.
+- Every second call is logged, cached and charged to the dollar ceiling, also when its
+  answer is rejected (ADR-087).
+- A second call that fails leaves the first answer in place. DeepInfra being down costs
+  nothing but the fix.
+- No schema change. A post with an `ok` row of stage `canonicalizer_retry` and no null
+  `fragment` is a post the second answer won.
+- `--dry-run` prices the first calls only.
+- `canon probe` is unchanged.
+
+**Risks.**
+
+- The probe ran on the `canon_v2` prompt; ADR-078 changed the prompt after it. The 111 of
+  113 may differ on `canon_v3` posts. The `canon_v4` run measures it.
+- About 7% of items will be written by another model, and DeepSeek wrote 139 items where
+  Qwen3.7 Flash wrote 121. Whether two writing styles affect clustering is unmeasured.
+- Neither model id is a dated release, so either can change under its name.
+
+*(Accepted 2026-10-04, from the brainstorming session on the model A/B entry of
+`## Discovered`. Extends ADR-069 and ADR-072.)*
+
+### ADR-095 — The model comparison is closed: Qwen3.7 Flash with thinking off stays · accepted
+
+**Short:** The canonicalizer's first model stays `qwen/qwen3.7-flash` with reasoning off, and the pin of ADR-069 is no longer provisional; the probe file of ADR-072 was the evidence and no full-corpus A/B is run. Rejected: reasoning on (40 of 113 gate 1 posts fixed, 11 times the output tokens, three calls at the 8,000-token cap); Qwen3.8 Flash (98 of 113, weaker than DeepSeek V4.1 Flash at a similar price); a full-corpus run of DeepSeek V4.1 Flash (about $0.66, declined by the owner: the price does not hold at 200+ channels); a run of both challengers (about $1.30).
+
+### ADR-096 — Cheaper endpoints for the second try are measured before any switch · accepted
+
+**Short:** The second try of ADR-094 ships on DeepInfra, the endpoint the probe measured; up to three cheaper OpenRouter endpoints of `deepseek/deepseek-v4.1-flash` with structured outputs are then run on the same posts and recorded, and the owner picks the provider from that table. Rejected: starting on the cheapest endpoint (quantization differs per host and is undisclosed, ADR-033, and no cheaper endpoint has answered a single post); skipping the test (requested by the owner, and the endpoints span 0.003 to 0.45 in and 0.18 to 3.12 out).
 
 ## Evaluation
 
