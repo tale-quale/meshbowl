@@ -818,6 +818,50 @@ export and this decision leaves them alone.
 *(Accepted 2026-10-03, from the brainstorming session on the `## Discovered` entry about
 chunk pacing.)*
 
+### ADR-077 — A tag candidate's text ignores write order · accepted
+
+**Short:** A pending tag candidate keeps the `proposed_label_ru` and the `justification_ru` that sort first in code-point order, each field picked separately; a decided candidate's text is frozen. Rejected: the text of the earliest post (the upsert must compare post dates); storing every proposal's wording (a migration for a screen that does not exist); leaving first-seen (text differs between cold runs); keeping the two fields as a pair from one proposal (a pair can have an empty half, more logic).
+
+Amends ADR-076, whose risk note left this text alone. Design: `docs/epics/canonicalizer.md`,
+"Tag proposals" and four rows of "Testing".
+
+**Understanding.**
+
+- A tag candidate kept the first non-null label and justification it was given.
+- Since ADR-076 posts are written in finish order, so two cold runs could keep different text.
+- It is for the admin who reads the tag-candidate queue in phase 8, and for run comparison.
+- Constraints: the rule of entity names in ADR-076; no schema change; no LLM cost.
+- Success: two runs from an empty schema, in any write order, keep the same text.
+- Non-goals: the best wording; every wording; the text in the export; counts and evidence.
+
+**Assumptions.**
+
+1. "Sorts first" is code-point order: `LEAST` with `COLLATE "C"` on both sides.
+2. `LEAST` skips nulls, so an empty value never replaces text and never blocks it.
+3. Existing rows may change their text on the next run. No migration, no backfill.
+4. Inside one post the first non-empty text among its items still wins; the answer fixes it.
+5. `canon probe` and the export are not touched.
+6. The tests use no network.
+
+**Decisions.**
+
+- *The text that sorts first.* Alternatives are in the Short paragraph. It removes the
+  difference for one changed upsert, and storing every wording stays open for phase 8.
+- *The two fields are picked separately.* Alternative: a tied pair from one proposal, so the
+  justification always matches its label. The slug already fixes the meaning, the admin
+  decides from the evidence items, and a pair with an empty half would need a further rule.
+- *A decided candidate's text is frozen.* `LEAST` applies only while `status` is `pending`.
+  Alternative: apply it to every row. The admin decided on the text they read; it is history,
+  like the row. `last_seen_at` still moves.
+
+**Risks acknowledged.** The guarantee covers runs from an empty schema. A stored text only
+moves to a smaller string, so a row that outlives a prompt change can keep a wording no
+current post proposes, until its last item goes. First-seen had the same limit. The label
+and the justification of one row can come from two posts.
+
+*(Accepted 2026-10-03, from the brainstorming session on the `## Discovered` entry about
+the candidate's kept text.)*
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

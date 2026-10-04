@@ -258,6 +258,33 @@ The model supplies both a slug and a Russian label, because the vocabulary's own
 convention is English slugs with `label_ru` beside them. The slug is lowercased and
 stripped to ascii before it becomes a key.
 
+**The kept label and justification are the ones that sort first, not the first ones seen
+(ADR-077).** Many posts propose the same slug, each with its own `label_ru` and
+`justification_ru`, and the row holds one of each. The upsert keeps the smaller string in
+code-point order, the rule entity names follow: `LEAST(tag_candidates.proposed_label_ru,
+excluded.proposed_label_ru)` with `COLLATE "C"` on both sides, and the same for
+`justification_ru`. Three things follow from that expression:
+
+- The two fields are picked **separately**, so the label and the justification of one row
+  can come from two different posts. Both describe the same slug, and the admin decides
+  from the evidence items, so a pair that is not from one proposal costs little.
+- `LEAST` skips nulls. A proposal with no text never erases text, and a row with no label
+  takes the first one offered.
+- The text of a **decided** candidate — `accepted`, `merged` or `rejected` — is frozen. The
+  upsert applies `LEAST` only while `status` is `pending`. What the admin read when they
+  decided is history, like the row itself.
+
+Inside one post nothing changes: the first non-empty label and justification among its
+items win, which is fixed by the answer and so by the cache.
+
+The rule is arbitrary on purpose, as it is for entities. "First seen" depended on the order
+posts are written in, and `canon run` writes in finish order. The text is not in the
+export, so no byte comparison saw the difference; the phase 8 admin queue would have.
+
+The guarantee is for runs from an empty schema. A stored text only ever moves to a smaller
+string, so a row that outlives a prompt change can keep a wording no current post proposes.
+That was true of "first seen" too, and the row is deleted when its last item goes.
+
 `item_count` and `channel_count` are **recomputed** from `tag_candidate_items` after each
 run, never incremented. A re-run of the same posts must not double a count, and ADR-020's
 promotion rule — five items from three channels within fourteen days — is worthless if
@@ -506,6 +533,10 @@ responses.
 | Finish order does not reach the export | Two empty schemas, the fake provider used without the cache decorator, the same posts released in opposite orders; the two exports are byte-identical. The fixture has two posts that spell one entity differently |
 | The display name ignores order | Two posts spell one entity `OpenAI` and `Openai`; written in either order the row's `name` is `OpenAI`. One post carrying both spellings gives the same |
 | An entity update touches only the name | A row with `aliases` set meets a smaller spelling; `name` changes, `aliases` and `created_at` do not |
+| A candidate's text ignores order | Two posts propose one slug with labels `Игры` and `Гейминг` and two different justifications; written in either order the row keeps `Гейминг` and the justification that sorts first (ADR-077) |
+| The two fields are picked separately | Post A has the smaller label and the larger justification, post B the reverse; the row keeps A's label and B's justification |
+| An empty text never wins | One post proposes a slug with no label, another with one; in either order the row keeps the label |
+| A decided candidate keeps its text | A `rejected` row meets a smaller label; `proposed_label_ru` and `justification_ru` do not change, `last_seen_at` does |
 | The ceiling stops new calls | After the charge that crosses the ceiling no new call starts: calls started are at most calls absorbed plus `concurrency - 1`, where a failed call counts as absorbed. The calls open at that moment run to completion — the fake records each one finishing, none cancelled — and write no `news` and no `llm_calls` row |
 | A failed call does not stop the window | One call fails among 6; the other 5 are written and the report counts one failure |
 
