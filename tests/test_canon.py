@@ -13,23 +13,27 @@ tests possible: `--channel` has something to leave alone.
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Coroutine, Sequence
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meshbowl.db.models import Channel, LLMCall, News, Post, TagCandidate
-from meshbowl.llm.base import LLMUsage
+from meshbowl.cli import prepare_schema
+from meshbowl.db.models import Channel, Entity, LLMCall, News, Post, TagCandidate
+from meshbowl.llm.base import LLMProvider, LLMRequest, LLMResult, LLMUsage
 from meshbowl.llm.cache import CachedProvider
-from meshbowl.llm.routing import Routing
+from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
 from meshbowl.pipeline.canon import (
     Canonicalize,
+    CanonReport,
     VocabularyNotSeeded,
     export_news,
     load_vocabulary,
@@ -127,7 +131,7 @@ async def loaded(committing_session: AsyncSession) -> AsyncSession:
 
 def canonicalizer(
     session: AsyncSession,
-    provider: CachedProvider,
+    provider: LLMProvider,
     *,
     max_usd: Decimal | None = None,
     concurrency: int = 4,
@@ -369,6 +373,282 @@ async def test_a_cached_replay_cannot_trip_the_ceiling(
     assert replay.cost_usd == Decimal(0)
     assert not replay.budget_exceeded
     assert replay.ok
+
+
+# ---------------------------------------------------------------------------- the window
+
+#: Long enough that only a hang reaches it. The one clock in the window tests.
+HANG_TIMEOUT_S = 30
+
+
+class WindowProvider(FakeProvider):
+    """A fake that holds a call open until the test releases it.
+
+    Driven by events and counters, never by `sleep`: a call announces itself on
+    `started`, waits on its own gate, and records that it finished. Calls are numbered
+    in the order they start, which is the run's stable post order, so `answer_for` can
+    give one post its own answer.
+    """
+
+    def __init__(
+        self,
+        answer_for: Callable[[int], FakeAnswer] | None = None,
+        *,
+        held: Callable[[int], bool] = lambda index: True,
+    ) -> None:
+        super().__init__()
+        self._answer_for = answer_for or (lambda index: FakeAnswer(content=TWO_ITEMS))
+        self._held = held
+        self._gates: list[asyncio.Event] = []
+        self.started: asyncio.Queue[int] = asyncio.Queue()
+        self.open = 0
+        self.max_open = 0
+        self.finished: list[int] = []
+        self.cancelled = 0
+
+    async def complete(self, request: LLMRequest) -> LLMResult:
+        index = len(self.requests)
+        self.requests.append(request)
+        gate = asyncio.Event()
+        if not self._held(index):
+            gate.set()
+        self._gates.append(gate)
+        self.open += 1
+        self.max_open = max(self.max_open, self.open)
+        self.started.put_nowait(index)
+        try:
+            await gate.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        finally:
+            self.open -= 1
+        self.finished.append(index)
+        return self.result_for(request, self._answer_for(index))
+
+    def release(self, index: int) -> None:
+        self._gates[index].set()
+
+
+async def driven(
+    run: Coroutine[Any, Any, CanonReport], driver: Coroutine[Any, Any, None]
+) -> CanonReport:
+    """Run `canon run` beside the coroutine that releases its calls."""
+    releasing = asyncio.create_task(driver)
+    try:
+        report = await run
+        await releasing
+        return report
+    finally:
+        releasing.cancel()
+        await asyncio.gather(releasing, return_exceptions=True)
+
+
+async def release_one_at_a_time(
+    provider: WindowProvider, *, posts: int, concurrency: int, newest_first: bool = False
+) -> None:
+    """Wait for a full window, then release one call and wait for its replacement.
+
+    A new call starting is the proof that the released one was absorbed, so the order
+    of the releases is the order the posts are written in.
+    """
+    held = [await provider.started.get() for _ in range(concurrency)]
+    unstarted = posts - concurrency
+    while held:
+        provider.release(held.pop(-1 if newest_first else 0))
+        if unstarted:
+            held.append(await provider.started.get())
+            unstarted -= 1
+
+
+def entity_item(name: str) -> dict[str, Any]:
+    return news_item(
+        "Компания выпустила новую модель.",
+        entities=[{"name": name, "kind": "company", "role": "subject"}],
+    )
+
+
+async def posts_with_news(session: AsyncSession) -> int:
+    return (await session.execute(select(func.count(func.distinct(News.post_id))))).scalar_one()
+
+
+async def test_a_slow_call_does_not_hold_back_the_calls_behind_it(
+    loaded: AsyncSession,
+) -> None:
+    """Under groups the sixth call waits for the first, which waits for the sixth."""
+    provider = WindowProvider(held=lambda index: index == 0)
+
+    async def release_the_first_when_the_sixth_starts() -> None:
+        while await provider.started.get() != 5:
+            pass
+        provider.release(0)
+
+    async with asyncio.timeout(HANG_TIMEOUT_S):
+        report = await driven(
+            canonicalizer(loaded, provider, concurrency=2).run(limit=6),
+            release_the_first_when_the_sixth_starts(),
+        )
+
+    assert report.called == 6
+    assert provider.finished[-1] == 0
+    assert await posts_with_news(loaded) == 6
+
+
+async def test_the_window_never_holds_more_than_concurrency_open_calls(
+    loaded: AsyncSession,
+) -> None:
+    provider = WindowProvider()
+    report = await driven(
+        canonicalizer(loaded, provider, concurrency=3).run(limit=8),
+        release_one_at_a_time(provider, posts=8, concurrency=3),
+    )
+
+    assert provider.max_open == 3
+    assert provider.calls == 8
+    assert report.called == 8
+    assert await posts_with_news(loaded) == 8
+
+
+async def test_the_order_calls_finish_in_does_not_reach_the_export(
+    committing_session: AsyncSession,
+) -> None:
+    """No cache between the run and the fake, so only the write order differs (ADR-076)."""
+    spellings = {0: "Openai", 1: "OpenAI"}
+
+    def answer_for(index: int) -> FakeAnswer:
+        return FakeAnswer(content=answer(entity_item(spellings.get(index, "OpenAI"))))
+
+    async def export_of_a_run(schema: str, *, newest_first: bool) -> tuple[bytes, list[int]]:
+        await prepare_schema(committing_session, schema)
+        await load_snapshot(committing_session, fixture_snapshot())
+        await seed_facets(committing_session, Vocabulary.load())
+        await committing_session.flush()
+        provider = WindowProvider(answer_for)
+        await driven(
+            canonicalizer(committing_session, provider, concurrency=2).run(limit=6),
+            release_one_at_a_time(provider, posts=6, concurrency=2, newest_first=newest_first),
+        )
+        return await export_news(committing_session), provider.finished
+
+    oldest, oldest_order = await export_of_a_run("canon_window_oldest", newest_first=False)
+    newest, newest_order = await export_of_a_run("canon_window_newest", newest_first=True)
+
+    # The two posts that spell the entity differently were written in opposite orders.
+    assert oldest_order == [0, 1, 2, 3, 4, 5]
+    assert newest_order == [1, 2, 3, 4, 5, 0]
+    assert len(oldest.splitlines()) == 6
+    assert oldest == newest
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        [answer(entity_item("Openai")), answer(entity_item("OpenAI"))],
+        [answer(entity_item("OpenAI")), answer(entity_item("Openai"))],
+        [answer(entity_item("Openai"), entity_item("OpenAI"))],
+    ],
+    ids=["larger spelling first", "smaller spelling first", "both in one post"],
+)
+async def test_an_entitys_display_name_is_the_spelling_that_sorts_first(
+    loaded: AsyncSession, answers: list[str]
+) -> None:
+    fake = FakeProvider([FakeAnswer(content=content) for content in answers])
+    await canonicalizer(loaded, fake, concurrency=1).run(limit=len(answers))
+
+    names = (
+        (await loaded.execute(select(Entity.name).where(Entity.name_normalized == "openai")))
+        .scalars()
+        .all()
+    )
+    assert names == ["OpenAI"]
+
+
+async def test_a_smaller_spelling_changes_the_name_and_nothing_else(
+    loaded: AsyncSession,
+) -> None:
+    """An existing row may carry aliases a later decision added. They are not ours."""
+    long_ago = datetime(2026, 1, 1, tzinfo=UTC)
+    stored = Entity(
+        kind="company",
+        name="openai",
+        name_normalized="openai",
+        aliases=["Open AI"],
+        created_at=long_ago,
+        updated_at=long_ago,
+    )
+    loaded.add(stored)
+    await loaded.flush()
+
+    fake = FakeProvider(FakeAnswer(content=answer(entity_item("OpenAI"))))
+    await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+    await loaded.refresh(stored)
+
+    assert stored.name == "OpenAI"
+    assert stored.aliases == ["Open AI"]
+    assert stored.created_at == long_ago
+    assert stored.updated_at == long_ago
+
+
+async def test_at_the_ceiling_no_call_starts_and_the_open_ones_finish_unwritten(
+    loaded: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The open calls are awaited, not cancelled: the cache keeps what was paid for."""
+    expensive = FakeAnswer(
+        content=TWO_ITEMS, usage=LLMUsage(input_tokens=50_000_000, output_tokens=1_000_000)
+    )
+    provider = WindowProvider(lambda index: expensive)
+    crossed = asyncio.Event()
+    charge = CostBudget.charge
+
+    def watched_charge(budget: CostBudget, amount: Decimal) -> None:
+        try:
+            charge(budget, amount)
+        except BudgetExceeded:
+            crossed.set()
+            raise
+
+    monkeypatch.setattr(CostBudget, "charge", watched_charge)
+    open_at_the_ceiling: list[int] = []
+
+    async def release_the_rest_after_the_ceiling() -> None:
+        for _ in range(3):
+            await provider.started.get()
+        provider.release(0)
+        await crossed.wait()
+        open_at_the_ceiling.append(provider.open)
+        provider.release(1)
+        provider.release(2)
+
+    report = await driven(
+        canonicalizer(loaded, provider, max_usd=Decimal("1.00"), concurrency=3).run(),
+        release_the_rest_after_the_ceiling(),
+    )
+
+    assert report.budget_exceeded
+    assert report.called == 1
+    # 19 posts were in scope, and none started after the charge that crossed.
+    assert provider.calls <= report.called + 3 - 1
+    assert provider.calls == 3
+    assert open_at_the_ceiling == [2]
+    assert sorted(provider.finished) == [0, 1, 2]
+    assert provider.cancelled == 0
+    assert await posts_with_news(loaded) == 1
+    assert len((await loaded.execute(select(LLMCall))).scalars().all()) == 1
+
+
+async def test_a_failed_call_does_not_stop_the_window(loaded: AsyncSession) -> None:
+    def answer_for(index: int) -> FakeAnswer:
+        if index == 2:
+            return FakeAnswer(content="", status="error", error="502 from upstream")
+        return FakeAnswer(content=TWO_ITEMS)
+
+    provider = WindowProvider(answer_for, held=lambda index: False)
+    report = await canonicalizer(loaded, provider, concurrency=2).run(limit=6)
+
+    assert report.called == 6
+    assert report.failures == 1
+    assert report.skipped == {"call_failed": 1}
+    assert await posts_with_news(loaded) == 5
 
 
 # ---------------------------------------------------------------------- the vocabulary

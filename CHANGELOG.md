@@ -1,5 +1,39 @@
 # Changelog
 
+## 2026-10-03 — `canon run` keeps a sliding window, and an entity's name ignores write order
+
+ADR-076. `canon run` no longer sends calls in groups and waits for the slowest one. It keeps
+up to `concurrency` calls open and replaces each finished call at once. Posts are written in
+the order their calls finish.
+
+### What changed
+
+- `Canonicalize.run` in `pipeline/canon.py` runs the four-step loop of the design. A prompt
+  is built when its call starts. Calls that finish together are absorbed in start order.
+- `_absorb` works on one post. Logging, writing, committing and charging are unchanged.
+- At the dollar ceiling no new call starts. The run logs
+  `canon_budget_awaiting_open_calls` with the number of open calls, awaits them, and discards
+  every answer not yet absorbed: no `llm_calls` row, no `news`, no charge.
+- When the loop raises, the open calls are cancelled in a `finally` and awaited with their
+  exceptions swallowed. The original exception goes up.
+- `_chunks`, `_complete` and the `gather_completions` import left `canon.py`.
+- `_write_entities` keeps `min()` of the spellings inside a post. Against a stored row the
+  upsert sets only `name`, to `LEAST(entities.name, excluded.name)` with `COLLATE "C"` on
+  both sides. No migration.
+- `FakeProvider` gained `result_for`, so a test fake can hold a call open and still price
+  its answer through the real routing.
+
+### The proof
+
+Seven design rows, nine test cases, all driven by events and counters in the fake provider.
+No real model call was made. Against the old `canon.py`, "a slow call blocks nothing" hits
+its timeout and three of the entity cases fail; against the new one all pass.
+
+The real duration of a cold corpus run is not measured here. The design leaves it to the
+next cold run, with the failed-call count beside it.
+
+360 tests pass, up from 351. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-03 — The test database is dropped and recreated every session
 
 ADR-075. `test_database_url` in `tests/conftest.py` no longer asks whether `<db>_test`

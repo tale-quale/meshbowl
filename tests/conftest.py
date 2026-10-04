@@ -221,6 +221,10 @@ class FakeProvider:
     async def complete(self, request: LLMRequest) -> LLMResult:
         self.requests.append(request)
         answer = self._next()
+        return self.result_for(request, answer)
+
+    def result_for(self, request: LLMRequest, answer: FakeAnswer) -> LLMResult:
+        """``answer`` as the result of ``request``, priced through the real routing."""
         if answer.raises is not None:
             raise answer.raises
         stage = self.routing.stage(request.stage)

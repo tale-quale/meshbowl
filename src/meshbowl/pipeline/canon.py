@@ -34,11 +34,13 @@ with a changed prompt it should be re-examined, which is the whole point of ADR-
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
+from itertools import islice
 from pathlib import Path
 
 import structlog
@@ -65,7 +67,6 @@ from meshbowl.llm.base import (
     LLMRequest,
     LLMResult,
     LLMUsage,
-    gather_completions,
     parse_answer,
 )
 from meshbowl.llm.log import record_calls
@@ -296,7 +297,7 @@ async def _write_entities(
     *,
     now: datetime,
 ) -> None:
-    """Insert-or-get every entity of the post, then link each item to its own.
+    """Upsert every entity of the post, then link each item to its own.
 
     One insert and one select for the whole post rather than a round trip per name:
     a digest post naming twelve companies is otherwise twenty-four queries.
@@ -304,7 +305,8 @@ async def _write_entities(
     wanted: dict[tuple[str, str], str] = {}
     for item in items:
         for entity in item.entities:
-            wanted.setdefault((entity.kind, entity.name_normalized), entity.name)
+            key = (entity.kind, entity.name_normalized)
+            wanted[key] = min(wanted.get(key, entity.name), entity.name)
     if not wanted:
         return
 
@@ -314,10 +316,16 @@ async def _write_entities(
             for (kind, normalized), name in wanted.items()
         ]
     )
-    # Nothing to update: the first spelling seen stays the display name, and an
-    # existing row may carry aliases a later decision added (ADR: entities.aliases).
+    # The display name is the spelling that sorts first in code-point order, so it
+    # does not depend on which post is written first (ADR-076). Only ``name`` is set:
+    # an existing row may carry aliases a later decision added (ADR: entities.aliases).
     await session.execute(
-        statement.on_conflict_do_nothing(index_elements=[Entity.kind, Entity.name_normalized])
+        statement.on_conflict_do_update(
+            index_elements=[Entity.kind, Entity.name_normalized],
+            set_={
+                "name": func.least(Entity.name.collate("C"), statement.excluded.name.collate("C"))
+            },
+        )
     )
     found = (
         await session.execute(
@@ -522,11 +530,13 @@ class CanonReport:
 class Canonicalize:
     """Runs the canonicalizer over the posts already in a database.
 
-    The model calls go out in chunks of ``concurrency`` and the writes happen one post
-    at a time between chunks. A chunk is simpler than a full pipeline and bounds both
-    the requests in flight and the answers held in memory, and it keeps the processing
-    order fixed, which makes a failing run reproducible. The export sorts its own
-    output, so nothing about determinism rests on this order.
+    The model calls run in a sliding window: at most ``concurrency`` are open, and a
+    finished call is replaced at once, so a slow call holds back nothing but its own
+    slot (ADR-076). The writes happen one post at a time, in the order the calls
+    finish, on the one session. The window bounds both the requests in flight and the
+    answers held in memory. Nothing about determinism rests on the finish order: the
+    export sorts its own output, the cache is keyed per post, and an entity's display
+    name follows a rule that ignores which post is written first.
     """
 
     def __init__(
@@ -576,70 +586,111 @@ class Canonicalize:
             report.finished_at = self._moment()
             return report
 
-        for chunk in _chunks(callable_posts, self._concurrency):
-            requests = [build_prompt(vocabulary, post) for post in chunk]
-            results = await self._complete(requests)
-            if not await self._absorb(chunk, results, vocabulary, report):
-                break
+        await self._run_window(callable_posts, vocabulary, report)
 
         report.candidates_removed = await recompute_candidate_counts(self._session)
         await self._session.commit()
         report.finished_at = self._moment()
         return report
 
-    async def _complete(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:
-        return await gather_completions(self._provider.complete, requests, self._concurrency)
+    async def _run_window(
+        self,
+        posts: Sequence[CanonPost],
+        vocabulary: VocabularySnapshot,
+        report: CanonReport,
+    ) -> None:
+        """Keep up to ``concurrency`` calls open until every post is absorbed."""
+        waiting = iter(enumerate(posts))
+        open_calls: dict[asyncio.Task[LLMResult], tuple[int, CanonPost]] = {}
+        try:
+            while True:
+                # A prompt is built when its call starts, not for the whole corpus.
+                for started, post in islice(waiting, self._concurrency - len(open_calls)):
+                    request = build_prompt(vocabulary, post)
+                    task = asyncio.create_task(self._provider.complete(request))
+                    open_calls[task] = (started, post)
+                if not open_calls:
+                    return
+
+                done, _pending = await asyncio.wait(open_calls, return_when=asyncio.FIRST_COMPLETED)
+                # Calls that finish together are absorbed in the order they started.
+                finished = sorted(
+                    ((*open_calls.pop(task), task) for task in done), key=lambda call: call[0]
+                )
+                for _started, post, task in finished:
+                    if not await self._absorb(post, task.result(), vocabulary, report):
+                        await self._discard(open_calls)
+                        return
+        finally:
+            # Only an exception leaves calls open here. They are cancelled and then
+            # awaited, so nothing is torn down under a task that is still unwinding.
+            for task in open_calls:
+                task.cancel()
+            await asyncio.gather(*open_calls, return_exceptions=True)
+
+    async def _discard(
+        self, open_calls: dict[asyncio.Task[LLMResult], tuple[int, CanonPost]]
+    ) -> None:
+        """At the ceiling: await the open calls and drop their answers.
+
+        Awaited rather than cancelled, so the cache keeps each paid answer and the next
+        run gets it free. Nothing is logged to ``llm_calls``, written or charged.
+        """
+        if not open_calls:
+            return
+        log.info("canon_budget_awaiting_open_calls", open_calls=len(open_calls))
+        await asyncio.gather(*open_calls)
+        open_calls.clear()
 
     async def _absorb(
         self,
-        posts: Sequence[CanonPost],
-        results: Sequence[LLMResult],
+        post: CanonPost,
+        result: LLMResult,
         vocabulary: VocabularySnapshot,
         report: CanonReport,
     ) -> bool:
-        """Log, write and charge one chunk. False when the budget says stop."""
-        for post, result in zip(posts, results, strict=True):
-            await record_calls(self._session, [result], "posts", post.id)
-            if result.from_cache:
-                report.cache_hits += 1
-            else:
-                report.called += 1
+        """Log, write and charge one post. False when the budget says stop."""
+        await record_calls(self._session, [result], "posts", post.id)
+        if result.from_cache:
+            report.cache_hits += 1
+        else:
+            report.called += 1
 
-            if not result.ok:
-                # The post keeps whatever it already had: a transport failure is not
-                # evidence that the old answer was wrong.
-                report.failures += 1
-                report.skip(SKIP_CALL_FAILED)
-                log.warning("canon_call_failed", post_id=post.id, error=result.error)
-                await self._session.commit()
-                continue
-
-            answer = parse_answer(result.content, NEWS_SCHEMA)
-            if not answer.ok:
-                report.failures += 1
-                report.skip(SKIP_BAD_ANSWER)
-                log.warning("canon_answer_rejected", post_id=post.id, error=answer.error)
-                await self._session.commit()
-                continue
-
-            parsed = parse_items(answer.payload, vocabulary, post)
-            await replace_news(self._session, post, parsed, now=self._moment())
+        if not result.ok:
+            # The post keeps whatever it already had: a transport failure is not
+            # evidence that the old answer was wrong.
+            report.failures += 1
+            report.skip(SKIP_CALL_FAILED)
+            log.warning("canon_call_failed", post_id=post.id, error=result.error)
             await self._session.commit()
+            return True
 
-            report.items += len(parsed.items)
-            report.domain_other_items += sum(
-                1 for item in parsed.items if _DOMAIN_OTHER in item.domains
-            )
-            report.counters.merge(parsed.counters)
+        answer = parse_answer(result.content, NEWS_SCHEMA)
+        if not answer.ok:
+            report.failures += 1
+            report.skip(SKIP_BAD_ANSWER)
+            log.warning("canon_answer_rejected", post_id=post.id, error=answer.error)
+            await self._session.commit()
+            return True
 
-            try:
-                self._budget.charge(result.cost_usd)
-            except BudgetExceeded as exc:
-                report.cost_usd = self._budget.spent
-                report.budget_exceeded = True
-                log.warning("canon_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
-                return False
+        parsed = parse_items(answer.payload, vocabulary, post)
+        await replace_news(self._session, post, parsed, now=self._moment())
+        await self._session.commit()
+
+        report.items += len(parsed.items)
+        report.domain_other_items += sum(
+            1 for item in parsed.items if _DOMAIN_OTHER in item.domains
+        )
+        report.counters.merge(parsed.counters)
+
+        try:
+            self._budget.charge(result.cost_usd)
+        except BudgetExceeded as exc:
             report.cost_usd = self._budget.spent
+            report.budget_exceeded = True
+            log.warning("canon_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
+            return False
+        report.cost_usd = self._budget.spent
         return True
 
     def _estimate(self, vocabulary: VocabularySnapshot, posts: Sequence[CanonPost]) -> Decimal:
@@ -663,11 +714,6 @@ def _estimated_usage(request: LLMRequest) -> LLMUsage:
         input_tokens=int(characters / CHARS_PER_TOKEN),
         output_tokens=ESTIMATED_OUTPUT_TOKENS_PER_POST,
     )
-
-
-def _chunks(posts: Sequence[CanonPost], size: int) -> Iterable[Sequence[CanonPost]]:
-    for start in range(0, len(posts), size):
-        yield posts[start : start + size]
 
 
 # ------------------------------------------------------------------------------ export
