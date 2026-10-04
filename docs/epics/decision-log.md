@@ -462,7 +462,7 @@ follows ADR-033.)*
 
 ### ADR-066 — A canonicalization run is concurrent, capped in dollars, and replaces per post · accepted
 
-**Short:** `canon run` sends 8 requests in flight, stops at `--max-usd`, replaces news per post in a transaction, and recomputes tag-candidate counts. Rejected: sequential calls (90 minutes); replace per snapshot (wipes other channels); incremented counts.
+**Short:** `canon run` sends 8 requests in flight, stops at `--max-usd`, replaces news per post in a transaction, and recomputes tag-candidate counts. Rejected: sequential calls (90 minutes); replace per snapshot (wipes other channels); incremented counts. Amended by ADR-076: the 8 are a sliding window, not groups.
 
 ### ADR-067 — Ruff is in the gate, and the formatter leaves Markdown alone · accepted
 
@@ -729,6 +729,94 @@ and ADR-063 keeps the news layer as the one authority.
 ### ADR-075 — The test database is dropped and recreated every session · accepted
 
 **Short:** The test database is dropped with `WITH (FORCE)` and recreated every pytest session. Rejected: rebuilding the `public` schema; rebuilding only on detected drift; building it with `alembic upgrade head`.
+
+### ADR-076 — `canon run` keeps a sliding window of calls, and an entity's name ignores order · accepted
+
+**Short:** `canon run` replaces each finished call at once, up to `concurrency` open, and writes posts in finish order; an entity's display name is the spelling that sorts first in code-point order; at the dollar ceiling open calls are awaited and discarded. Rejected: groups of 128 (ceiling overshoot up to 127 calls); a window with writes buffered into list order (unbounded buffer, most code); accepting display names that differ between cold runs (noise in run diffs); cancelling open calls at the ceiling (pays for an answer and loses it).
+
+Amends ADR-066. Design: `docs/epics/canonicalizer.md`, "The window slides" under `canon run`,
+and "Entities".
+
+**Understanding.**
+
+- `canon run` sent calls in groups of `concurrency` and waited for the whole group, so every
+  group was paced by its slowest call.
+- It exists to keep the phase 3 loop fast: every prompt or model change re-runs the corpus.
+- Constraints: same cost, same answers, same export; one database session, one post written
+  at a time.
+- Success: a cold corpus run near 12 minutes instead of 25; replay still free and
+  byte-identical.
+- Non-goals: `canon probe` keeps its groups; no shared runner for later stages; the default
+  stays 8.
+
+**Measured**, by replaying the 1,836 stored latencies of the `canon_v2` run (mean 3.0 s,
+p90 4.2 s, p99 19.7 s, maximum 31.4 s; the real run took 25.2 minutes):
+
+| Pacing | Corpus run | Ceiling overshoot |
+|---|---|---|
+| Groups of 8, as built | 23.8 min | up to 7 calls |
+| Sliding window of 8 | 11.4 min | up to 7 calls |
+| Groups of 32 / 64 / 128 / 256, 8 open inside | 16.8 / 14.2 / 12.7 / 12.1 min | up to group size - 1 |
+| Floor, sum of latencies / 8 | 11.4 min | — |
+
+A replay, not a run: it ignores write time and assumes latency does not depend on load.
+
+**Assumptions.**
+
+1. Posts are written, and `llm_calls` rows inserted, in finish order.
+2. At the ceiling no new call starts; answers not yet absorbed are discarded, as the rest of
+   a group is today. The overshoot stays at most `concurrency - 1` calls.
+3. A failed call does not stop the run.
+4. At most `concurrency` answers are in memory.
+5. The default stays 8. `--concurrency 16` replays at 5.8 minutes and was not tested against
+   the provider.
+6. The property "a fixed order makes a failing run reproducible" is given up; the cache
+   repeats every answer.
+7. The acceptance tests use a fake provider, never the network. The real duration is
+   recorded by the next cold corpus run.
+
+**Decisions.**
+
+- *Scope is `canon run` only.* Alternatives: `canon run` and `canon probe`; one shared runner
+  for every LLM stage. The probe ran once and needs whole posts in its file; the later
+  stages are unbuilt, so a shared runner would guess their needs.
+- *Sliding window.* Alternatives and their costs are in the table and the Short paragraph.
+  The window is the only option that takes the whole gain and leaves `--max-usd` as tight as
+  ADR-066 made it.
+- *An entity's display name is the smaller string in code-point order*, `min()` inside a post
+  and `LEAST(... COLLATE "C")` against a stored row. Found by the review: "first spelling
+  seen" depended on write order, the export carries the name, so two cold runs could differ.
+  Alternatives: accept the difference; ordered writes. How many entities have two spellings
+  was not measured. Existing rows may change their name on the next run.
+- *Open calls are awaited at the ceiling, not cancelled.* The cache keeps the paid answer.
+  Normal wait about 3 s; worst case about six minutes, because `total_timeout_s` bounds one
+  attempt of three. The saving is about $0.0005 for seven answers. The run logs one line
+  when the wait starts.
+
+**Risks acknowledged.** The window sends about 160 calls a minute against 77. A provider
+that rate-limits shows up as more failed calls, not a slower run; the next cold run compares
+its failures with the 14 of `canon_v2`. A tag candidate's kept `proposed_label_ru` and
+`justification_ru` are still first-seen and now depend on finish order; they are not in the
+export and this decision leaves them alone.
+
+**Design review**, one Skeptic pass over the epic, verdict REVISE, all revisions made:
+
+| Objection | Outcome |
+|---|---|
+| Entity display name depends on finish order and is in the export | Accepted; the sorts-first rule above |
+| The "slow call" test cannot observe writes, and hangs on wrong code | Accepted; release on the sixth call starting, with a timeout guard |
+| Calls finishing in the same instant as the crossing charge are undefined | Accepted; discarded like the open ones |
+| The opposite-order test is defeated by the cache | Accepted; two empty schemas, no cache decorator |
+| Cancelled calls are not awaited when the loop breaks | Accepted |
+| The replay assumes latency is independent of load | Accepted; failed-call count named as the check |
+| The ceiling bound ignores failed calls; nothing proves open calls finish | Accepted; both reworded |
+| The 120 s wait bound is per attempt, not per call | Accepted; about six minutes, awaiting kept |
+| The "full window" test also passes under groups | Accepted; it asserts the bound only |
+| Posts expire on commit under lazy prompt building | Rejected; `expire_on_commit=False` |
+| A cache write error kills the run | Rejected; it did under groups too |
+
+*(Accepted 2026-10-03, from the brainstorming session on the `## Discovered` entry about
+chunk pacing.)*
 
 ## Evaluation
 

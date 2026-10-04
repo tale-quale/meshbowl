@@ -2,6 +2,34 @@
 
 ## Now
 
+- [ ] **[phase 3]** `canon run` keeps a sliding window of calls, and an entity's display
+  name ignores write order (ADR-076, amends ADR-066). Design:
+  `docs/epics/canonicalizer.md`, "The window slides" under `canon run`, "Entities", and the
+  last seven rows of "Testing". No real model call is made for this item.
+  - `Canonicalize.run` in `pipeline/canon.py`: replace the loop over `_chunks` with the
+    four-step loop of the design. At most `concurrency` open tasks, each paired with its
+    post; a prompt is built when its call starts; `asyncio.wait` with `FIRST_COMPLETED`;
+    calls that finish together are absorbed in the order they were started
+  - `_absorb` becomes per post. Its logging, writing, committing and charging stay as they
+    are, including which calls are charged — that is a separate `## Discovered` entry
+  - at the ceiling: start no new call, log one line with the number of open calls, await
+    them, discard every answer not yet absorbed (no `llm_calls` row, no `news`, no charge)
+  - when the loop raises: cancel the open tasks in a `finally`, await them with exceptions
+    swallowed, re-raise the original
+  - remove `_chunks`, `_complete` and the `gather_completions` import from `canon.py`.
+    `gather_completions` stays in `llm/base.py`. `pipeline/probe.py` is not touched
+  - rewrite the `Canonicalize` class docstring: it defends groups and a fixed order
+  - `_write_entities`: inside a post keep `min()` of the spellings per
+    `(kind, name_normalized)`; replace `on_conflict_do_nothing` with an update that sets
+    only `name` to `LEAST(entities.name, excluded.name)`, both sides `COLLATE "C"`. Fix the
+    comment above it. No migration
+  - tests: the seven rows the design adds to "Testing", driven by events and counters in
+    the fake provider, no `sleep`; the one timeout guards the first test against a hang
+  - `CHANGELOG.md`: one entry with the new test count
+  - **Done when:** the seven tests pass; the existing "Replay is free and identical" and
+    "Export determinism" tests pass unchanged; `uv run pytest`, `uv run mypy src/meshbowl`,
+    `uv run ruff check .` and `uv run ruff format --check .` all pass
+
 ## Discovered
 
 - [phase 9] The token bucket is per process; the breaker and the daily budget
@@ -27,13 +55,15 @@
   every post crawled until it is built. 215 posts swept on 2026-09-28 carry views
   and 1049 reaction counts in the fixtures alone.
 
-- [phase 3] `Canonicalize.run` sends calls in chunks of `concurrency` and waits for the
-  slowest call in each chunk before starting the next, so the run is paced by its tail
-  rather than by its mean. The original note behind this came from DeepSeek latencies that
-  no longer apply; on Qwen3.7 Flash the spread is much narrower, but the real corpus run
-  took 30 minutes against the ~20 the mean implies. A pool that keeps `concurrency`
-  permanently in flight would not pay that. It matters most for ADR-072's reasoning arm,
-  whose latency spread is wide enough that a chunk is paced almost entirely by its worst call.
+- [phase 3] A tag candidate keeps the first non-null `proposed_label_ru` and
+  `justification_ru` it is given (`coalesce` in the upsert in `canon.py`). Under ADR-076
+  posts are written in finish order, so which proposer's text is kept can differ between
+  two cold runs. Neither field is in the export. Seen while checking the ADR-076 review,
+  2026-10-03.
+
+- [phase 3] `canon probe` still sends posts in groups of `concurrency` and waits for the
+  slowest call of each group (`pipeline/probe.py`). ADR-076 changed `canon run` only. The
+  probe's thinking arm has the widest latency spread of the three.
 
 - [phase 3] The channel identity leaks into the prompt through the links.
   `build_user_prompt` passes `post.links`, and the first link is almost always

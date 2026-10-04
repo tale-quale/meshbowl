@@ -228,8 +228,17 @@ The model returns a name, a kind (`company`, `product`, `person`, `other`) and a
 (`subject` or `mentioned`).
 
 Code normalizes the name deterministically: NFKC, casefold, collapse whitespace, strip
-trailing punctuation. `entities` is deduplicated on `(kind, name_normalized)` and the
-first spelling seen is kept as the display `name`.
+trailing punctuation. `entities` is deduplicated on `(kind, name_normalized)`.
+
+**The display `name` is the spelling that sorts first, not the first one seen (ADR-076).**
+When two spellings of one entity meet, the row keeps the smaller string in code-point
+order: `OpenAI` wins over `Openai` whichever post is written first. Inside one post that is
+`min()` over the spellings; against a stored row it is
+`LEAST(entities.name, excluded.name)` with `COLLATE "C"` on both sides, so the answer does
+not depend on the database's locale. The upsert sets `name` and nothing else — `aliases`
+and `created_at` stay as they are. The rule is arbitrary on purpose. "First seen" depended
+on the order posts are written in, and since `canon run` writes in finish order that would
+put a different display name into the export from one cold run to the next.
 
 **No LLM entity resolution in phase 3.** Deciding that `Сбер` and `Сбербанк` are one
 company is real work with real failure modes, and nothing in phases 3 to 6 needs it: the
@@ -319,6 +328,82 @@ seconds each is about 90 minutes, and every prompt change pays that again — wh
 quietly kill the fast iteration loop this whole phase exists to create. At 8 in flight it
 is about 12 minutes. Determinism is unaffected: the cache is content-addressed per post,
 and export order comes from a sort, never from completion order.
+
+#### The window slides: a finished call is replaced at once (ADR-076)
+
+The first implementation sent calls in groups of `concurrency` and waited for the whole
+group before starting the next one. A group is paced by its slowest call, so "8 in flight"
+was true only at the start of each group. Replaying the 1,836 stored latencies of the
+`canon_v2` run (mean 3.0 s, p90 4.2 s, p99 19.7 s, maximum 31.4 s):
+
+| Pacing | Corpus run |
+|---|---|
+| Groups of 8, as built | 23.8 min (the real run took 25.2) |
+| Sliding window of 8 | 11.4 min |
+| The floor, sum of latencies / 8 | 11.4 min |
+
+These are replays of stored latencies, not runs, and they assume two things a real run may
+not grant. The replay ignores the time step 3 spends writing, during which a finished slot
+is not refilled. And it assumes latency does not depend on load: the window sends about 160
+calls a minute where the groups sent about 77. A rate-limited call is retried and, after
+its third attempt, skipped like any failed call — so a provider that pushes back shows up
+as **more failed calls, not as a slower run**. The first cold corpus run after this ships
+records its duration here and compares its failed-call count with the 14 of `canon_v2`.
+
+**The loop.** `Canonicalize.run` holds a set of at most `concurrency` open calls, each one a
+task paired with its post.
+
+1. Fill the set: take the next post, build its prompt, start `provider.complete`. A prompt
+   is built when its call starts, not for the whole corpus up front.
+2. Wait until at least one call finishes (`asyncio.wait`, `FIRST_COMPLETED`).
+3. Absorb every finished call, one post at a time: log to `llm_calls`, write `news`, commit,
+   charge. This is today's per-post code, unchanged. When several calls finish in the same
+   instant, they are absorbed in the order they were started.
+4. Go to 1 until no post is left and the set is empty.
+
+There is one database session, and only step 3 touches it, so writes never overlap. Step 1
+reads a post between commits and that is safe: the session factory sets
+`expire_on_commit=False`, so a commit does not expire what was loaded. At most
+`concurrency` answers exist in memory at any moment, in flight or waiting to be written.
+
+**What changes.** Posts are written, and `llm_calls` rows are inserted, in the order their
+calls finish, not in list order. One thing did read that order — an entity's display name
+was the first spelling seen — and it now follows a rule that ignores order; see "Entities".
+With that, the export does not depend on finish order: it sorts its own output, and the
+cache is keyed per post. A run that fails is no longer replayed in the same order, and does
+not need to be — the cache gives every post the same answer again.
+
+Still first-seen, and not in the export: a tag candidate keeps the first non-null
+`proposed_label_ru` and `justification_ru` it was given. Which proposer that is now depends
+on finish order. This design leaves it alone.
+
+**What does not change.** The default stays 8. Cost, answers, the per-post transaction, the
+handling of a failed call and the report are the same. `canon probe` keeps its groups: it
+needs "a post is complete in the file or absent", and it is out of scope.
+
+**The dollar ceiling.** When a charge crosses the ceiling, the loop starts no new call.
+Every other answer is discarded — not logged, not written, not charged — whether its call
+is still open or finished in the same instant and has not been absorbed yet. That is what
+happens today to the rest of a group, which has already finished when the ceiling is hit.
+The overshoot is at most `concurrency - 1` calls, as today.
+
+The open calls are awaited, not cancelled, so the cache keeps each paid answer and the next
+run gets it free. The wait is normally one call, about 3 s. Its worst case is long:
+`total_timeout_s` (120 s, ADR-070) bounds one attempt, a call has three, so about six
+minutes with backoff. The saving is small — seven answers are about $0.0005 at today's
+price — and this is a choice for not paying twice over a fast exit. So that the run does
+not look frozen, it logs one line when the wait starts, with the number of open calls.
+
+**When the loop itself breaks.** `provider.complete` never raises for a model or transport
+failure, so an exception here is a bug, a cache write error or an interrupt; the first two
+killed a run under groups too. The open calls are cancelled in a `finally` and then awaited
+with their exceptions swallowed, so nothing is torn down under a task that is still
+unwinding. The original exception goes up. Every post absorbed before that is already
+committed.
+
+**Removed.** `_chunks`, `_complete` and the import of `gather_completions` leave
+`canon.py`. `gather_completions` itself stays in `llm/base.py`; the providers and the probe
+use it.
 
 ### `canon export`
 
@@ -416,6 +501,16 @@ responses.
 | Instructions are English | The system part contains no Cyrillic at all; the user part's headers are English and the post text is passed unchanged |
 | The schema is in the text | The system part ends with `Response schema:` and the compact schema JSON; the request still carries `NEWS_SCHEMA` (ADR-074) |
 | English labels | A value renders as `slug: label_en`; one with a null `label_en` renders as its slug alone |
+| A slow call blocks nothing | `concurrency=2`, 6 posts. The fake provider holds the first call open and releases it only when the sixth call starts. The run finishes and all 6 posts are written. Under groups the sixth call never starts, so the run is wrapped in a short timeout and a hang fails the test (ADR-076) |
+| The window is bounded | The fake provider holds every call until released and counts the open ones; the count never exceeds `concurrency` |
+| Finish order does not reach the export | Two empty schemas, the fake provider used without the cache decorator, the same posts released in opposite orders; the two exports are byte-identical. The fixture has two posts that spell one entity differently |
+| The display name ignores order | Two posts spell one entity `OpenAI` and `Openai`; written in either order the row's `name` is `OpenAI`. One post carrying both spellings gives the same |
+| An entity update touches only the name | A row with `aliases` set meets a smaller spelling; `name` changes, `aliases` and `created_at` do not |
+| The ceiling stops new calls | After the charge that crosses the ceiling no new call starts: calls started are at most calls absorbed plus `concurrency - 1`, where a failed call counts as absorbed. The calls open at that moment run to completion — the fake records each one finishing, none cancelled — and write no `news` and no `llm_calls` row |
+| A failed call does not stop the window | One call fails among 6; the other 5 are written and the report counts one failure |
+
+The window tests drive the fake provider with events and counters, never with `sleep`. The
+one clock is the timeout around the first test, and it runs out only when the code is wrong.
 
 Tests run against the tiny committed fixture snapshot, not the 1,839-post one.
 
