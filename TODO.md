@@ -118,20 +118,9 @@
   catalogue topics is a `choice` question, and its confidence is the threshold ADR-025
   serves a cached digest against.
 
-- [phase 3] A failed second call is never tried again by a plain `canon run`. The post
+- [phase 3] [design] A failed second call is never tried again by a plain `canon run`. The post
   is written with its first answer, so it has `news` rows and is out of scope; only
   `--refresh` reaches it. In the `sail_research` run of 2026-10-04, 17 second calls failed
   on a local DNS error (`getaddrinfo failed`) and their posts kept a null `fragment` until
   a `--refresh` pass. Such a failure is also not in `skipped` or `failures` of the report;
   it is only a `canon_second_call_failed` log line and an `llm_calls` error row.
-
-
-- [phase 3] A second call that hits the 4,000-token cap is billed in full and gives
-  nothing. Measured 2026-10-04 on `deepseek/deepseek-v4.1-flash`: 0 of 107 at DeepInfra, 9 at
-  InferenceNet, 8 at Sail Research (twice, in two passes). At InferenceNet those 9 calls
-  were $0.0111 of $0.0238.
-
-
-- [phase 3] Endpoints of one model count tokens differently for the same prompts. For
-  the same 105 second calls DeepInfra billed 152,053 input tokens and Decart 218,518. A
-  price per token alone does not compare two endpoints. Measured 2026-10-04.

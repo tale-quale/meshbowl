@@ -664,6 +664,14 @@ and ADR-063 keeps the news layer as the one authority.
 
 **Short:** The second try of ADR-094 ships on DeepInfra, the endpoint the probe measured; up to three cheaper OpenRouter endpoints of `deepseek/deepseek-v4.1-flash` with structured outputs are then run on the same posts and recorded, and the owner picks the provider from that table. Rejected: starting on the cheapest endpoint (quantization differs per host and is undisclosed, ADR-033, and no cheaper endpoint has answered a single post); skipping the test (requested by the owner, and the endpoints span 0.003 to 0.45 in and 0.18 to 3.12 out).
 
+### ADR-097 — A second call at the 4,000-token cap is not handled · dropped
+
+**Short:** No work on second calls that hit the 4,000-token cap, are billed in full and give nothing: on `deepseek/deepseek-v4.1-flash` it happened 0 times of 107 at DeepInfra, the endpoint the second try stays on (ADR-096), against 9 at InferenceNet ($0.0111 of $0.0238) and 8 at Sail Research, measured 2026-10-04; ADR-070 already says truncation is not retried. Rejected: a lower cap or a retry for the second call (nothing to fix on the endpoint in use).
+
+### ADR-098 — Endpoints are compared by cost per call, not by price per token · dropped
+
+**Short:** No work on endpoints of one model counting tokens differently: for the same 105 second calls DeepInfra billed 152,053 input tokens and Decart 218,518, measured 2026-10-04, so a price per token alone does not compare two endpoints and any later comparison uses the billed cost of the same calls; the endpoint choice of ADR-096 is made and no open decision depends on it. Rejected: a queue entry until the next comparison (the fact and its numbers are held here).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
