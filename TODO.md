@@ -23,6 +23,19 @@
   - the four checks in `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
   If `canon_v3` is not in the database, stop and report; do not use another run.
 
+- [ ] [phase 3] `canon run` charges every paid call (ADR-087, amends ADR-066). In
+  `Canonicalize._absorb` (`src/meshbowl/pipeline/canon.py`) move the
+  `self._budget.charge(result.cost_usd)` block, with its `BudgetExceeded` handling, to
+  right after `record_calls`, ahead of the `result.ok` and `answer.ok` checks. The calls
+  dropped by `_discard` stay uncharged (ADR-076). Done when:
+  - a failed call with a non-zero `cost_usd` adds to `report.cost_usd`, and a test
+    asserts it;
+  - a call whose answer is rejected adds to `report.cost_usd`, and a test asserts it;
+  - failed calls alone can cross `--max-usd` and stop the run with `budget_exceeded`,
+    and a test asserts it;
+  - a cache hit still costs zero;
+  - the four checks in `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
+
 ## Discovered
 
 - [phase 9] The token bucket is per process; the breaker and the daily budget
@@ -100,23 +113,10 @@
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
 
-- [phase 3] The `industry` axis is never used. Across the 1,482 items of the first corpus
-  run, `news_facets` holds 0 rows on any of its 10 values, while `domain` has 2,117 rows,
-  `event_type` 1,482 and `geo` 1,482. The axis is optional (0 to 2 values), and the
-  prompt says so. Measured 2026-10-02 in `canon_v1`.
-
-- [phase 3] Jev (TypeSafe's System One model, on OpenRouter as `typesafe/jev-1.13`, served
-  through `POST /api/v1/systemone`) could assign the facets instead of the canonicalizer
-  call. It answers typed questions about a text — `noul` (yes/no probability), `choice` (up
-  to 255 options, a probability for each), `score` — in 70-500 ms, for $0.042/Mtok input
-  and free output; measured cost $0.000024 for a ~580-token call. On three Russian corpus
-  posts it gave `incident` 1.00 for the Discord outage, `other` 0.99 for a meme, and an
-  unsure `other` 0.43 (confidence 0.33) for an ad. Its per-option probabilities are the
-  shape ADR-019's per-value confidence needs. It writes no text, so it cannot produce
-  `proposed_tags` (ADR-020), and moving facets out of the prompt reverses ADR-018's
-  "facets are assigned by the LLM inside the canonicalizer call". Measured on 3 posts only.
-
-- [phase 3] Jev could answer "is this post news?" before the canonicalizer is called. 468
+- [phase 3] [design] Jev (TypeSafe's System One model, on OpenRouter as `typesafe/jev-1.13`,
+  served through `POST /api/v1/systemone`; it answers typed questions about a text, such
+  as `noul`, a yes/no probability, in 70-500 ms for $0.042/Mtok input and free output)
+  could answer "is this post news?" before the canonicalizer is called. 468
   of 1,836 posts with text (25.5%) return an empty array today, each at the price of a full
   Qwen call (~$0.00007). On the three test posts Jev's `noul` gave 0.91 for the news post,
   0.02 for the meme and 0.05 for the ad, at ~$0.000024 a call.
@@ -125,13 +125,7 @@
   event?" is a single `noul` question with a calibrated probability. The arbiter currently
   names `deepseek/deepseek-v4-flash-0731` (see the entry above on its 10x output rate).
 
-- [phase 3] `canon run` reports, and budgets, only the cost of calls whose answer was
-  accepted. In `Canonicalize.run` a failed or rejected call hits `continue` before
-  `self._budget.charge(result.cost_usd)` — `canon.py`, around line 618. In `canon_v2` the
-  15 failed calls are logged in `llm_calls` at $0.0084, and the two passes reported $0.1308
-  against $0.1393 in the table, 6% low. `--max-usd` counts the same way. Observed 2026-10-03.
-
-- [phase 3] The model writes `industry` values into `domain`. In the raw answers of the
+- [phase 3] [design] The model writes `industry` values into `domain`. In the raw answers of the
   `canon_v2` run, `domain` carries 298 claims on slugs that are not domain values: media
   146, gaming 79, finance 30, retail 12, defense 8, security 7, education 6, government 6,
   and four singles. Each becomes the fallback `other` plus a tag candidate, so they are
@@ -140,12 +134,7 @@
   candidates are `media` (165 items, 8 channels), `gaming` (82) and `finance` (42) — all
   existing `industry` values. Measured 2026-10-03.
 
-- [phase 3] The provider's prompt cache engages on the English prompt. In `canon_v2`,
-  1,300,480 of 2,313,078 input tokens of the successful calls were cached, 56%, against 4%
-  in `canon_v1`. Nothing in the request body changed except the prompt
-  text; the cause is not known. Measured 2026-10-03.
-
-- [phase 3] The `deepseek/deepseek-v4-flash-0731` price row matches no endpoint its stages
+- [phase 3] [design] The `deepseek/deepseek-v4-flash-0731` price row matches no endpoint its stages
   are pinned to. `configs/models.yaml` holds 0.01 in / 1.28 out. Live on 2026-10-04 the
   model list's headline is 0.0152 / 1.28, which is Relace's endpoint, one without
   structured outputs. The arbiter, editor and profiler pin `[DeepInfra, OpenInference]`:
@@ -153,20 +142,17 @@
   (`qwen/qwen3.7-flash`, `anthropic/claude-sonnet-5`, `openai/gpt-5-nano`) match the live
   list. No stage that uses the row is built yet, so no logged cost is affected.
 
-- [phase 3] The price table is keyed by model id (ADR-065), and one model id is served at
+- [phase 3] [design] The price table is keyed by model id (ADR-065), and one model id is served at
   many prices. `deepseek/deepseek-v4.1-flash` has 31 endpoints from 0.003 to 0.45 in and
   0.18 to 3.12 out, and the model list's headline (0.30 / 1.20) is not the price of the
   pinned endpoint. A stage with two providers in `provider_order` at different prices has
   no single correct row. Observed 2026-10-04 while pricing the probe arms.
 
-- [phase 3] Alibaba's `qwen/qwen3.7-flash` endpoint lists `response_format` among its
+- [phase 3] [design] Alibaba's `qwen/qwen3.7-flash` endpoint lists `response_format` among its
   supported parameters and not `structured_outputs`. The canonicalizer stage sets
   `structured_outputs: true` and sends a `json_schema` response format with `strict`. The
   `qwen/qwen3.8-flash` endpoint lists both. Read from the OpenRouter endpoints API on
   2026-10-04; what the 3.7 endpoint does with `strict` was not tested.
-
-- [phase 3] The top `CHANGELOG.md` entry (`canon probe`) and five `## Discovered` entries
-  are dated 2026-10-04, and the system clock read 2026-10-03 18:51 after they were written.
 
 - [phase 2] [design] `corpus load --schema` leaves `channel_aliases` empty. `load_snapshot` creates
   channels through `resolve_channel` only, and `seed-channels` has no `--schema`. The link

@@ -800,6 +800,28 @@ line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
 
 *(ADR-079 to ADR-084 accepted 2026-10-03, from a `## Discovered` triage.)*
 
+### ADR-085 — The unused `industry` axis is one fact with the `domain` leak · dropped
+
+**Short:** The "0 `industry` rows in `canon_v1`" entry is closed as a duplicate: the `canon_v2` entry on `industry` values written into `domain` (298 claims, one `industry` row) carries the same fact with its cause, and stays in `## Discovered` as `[design]`. Rejected: keeping both entries (one fact in two places).
+
+### ADR-086 — Jev for facets stays rejected · dropped
+
+**Short:** No work on moving facet assignment to Jev: ADR-073 already rejected it, and ADR-018 keeps the facets inside the canonicalizer call. Rejected: reopening it on a three-post measurement (Jev writes no text, so `proposed_tags` of ADR-020 would still need the call).
+
+### ADR-087 — `canon run` charges every paid call · accepted
+
+**Short:** `Canonicalize` charges the budget for every call it absorbs, before the failure checks, so the reported cost and `--max-usd` include failed and rejected calls. Rejected: charging only accepted answers (read 6% low in `canon_v2`: $0.1308 reported against $0.1393 in `llm_calls`); charging the calls discarded at the ceiling (ADR-076 leaves them unlogged and uncharged).
+
+### ADR-088 — The cause of the 56% prompt-cache share is not pursued · dropped
+
+**Short:** The provider's prompt cache serves 56% of input tokens on the English prompt and nothing is broken, so the unknown cause is not investigated; ADR-084 holds the numbers. Rejected: a study of the provider's cache (no decision depends on it).
+
+### ADR-089 — Dates written by a run are UTC dates · dropped
+
+**Short:** The entries dated 2026-10-04 while the local clock read 2026-10-03 18:51 are correct: the machine is on Pacific time, the code stamps with `datetime.now(UTC)`, and 18:51 PDT is 01:51 UTC the next day. Rejected: rewriting the dates to local time (the probe file name carries the same UTC date).
+
+*(ADR-085 to ADR-089 accepted 2026-10-03, from a `## Discovered` triage.)*
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
