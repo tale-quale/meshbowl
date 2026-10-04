@@ -27,40 +27,23 @@
   every post crawled until it is built. 215 posts swept on 2026-09-28 carry views
   and 1049 reaction counts in the fixtures alone.
 
-- [phase 3] The `system` prompt measures ~1,869 tokens, against the "roughly 1,200
-  tokens" the canonicalizer epic states for the static prefix — 4,486 characters, of
-  which the JSON schema is 1,787 and the instructions 1,439. Serializing the schema
-  compactly instead of with `indent=2` already removed 2,828 characters (~1,178 tokens,
-  39% of the prompt); what is left is the instructions plus 38 vocabulary values with
-  their Russian labels, which is exactly what the design asks the prompt to carry.
-  `canon run --dry-run` over the 19-post fixture prices the whole corpus at about $0.37
-  uncached, against the epic's $0.28, so the one-dollar exit criterion still holds.
+- [phase 3] `Canonicalize.run` sends calls in chunks of `concurrency` and waits for the
+  slowest call in each chunk before starting the next, so the run is paced by its tail
+  rather than by its mean. The original note behind this came from DeepSeek latencies that
+  no longer apply; on Qwen3.7 Flash the spread is much narrower, but the real corpus run
+  took 30 minutes against the ~20 the mean implies. A pool that keeps `concurrency`
+  permanently in flight would not pay that. It matters most for ADR-072's reasoning arm,
+  whose latency spread is wide enough that a chunk is paced almost entirely by its worst call.
 
-- [phase 3] A live call takes far longer than the epic assumed. Over 5 real calls to
-  `deepseek/deepseek-v4-flash-0731`: latency 2.2s min, ~20.6s median, 44.3s max. The
-  epic's "~12 minutes at 8 in flight" implies roughly 3s per call, so 1,836 posts is
-  more like 1 to 2.5 hours. Chunked concurrency makes it worse than the arithmetic:
-  `Canonicalize.run` waits for the slowest call in each chunk of 8 before starting the
-  next, and with this spread the slowest call dominates. A streaming pool that keeps 8
-  permanently in flight would not.
-
-- [phase 3] Output length varies far more than `--dry-run` assumes. Over the same 5
-  calls output tokens ran 134 to 2,619, against the flat 350 per post
-  `ESTIMATED_OUTPUT_TOKENS_PER_POST` uses. Measured cost was ~$0.0003 per call, so the
-  corpus lands near $0.55 rather than the $0.3663 the dry run predicts, and both are
-  under the one-dollar exit criterion. Both providers in the pinned order were used
-  (DeepInfra and OpenInference), so the ADR-033 pinning works with fallbacks off.
-
-- [phase 3] `deepseek/deepseek-v4-flash-0731` bills reasoning tokens that never come
-  back as content, and no estimate in the project accounts for them. Over 23 real calls
-  the returned JSON is 5% to 18% of the billed output, median ~9%: one post of 1,265
-  characters produced 13,442 output tokens and two news items totalling 197 characters.
-  Measured over 16 posts of the frozen corpus: 1,922 input and 4,503 output tokens per
-  call, $0.000935 per post, 161s mean latency. That projects to $1.72 and 10.3 hours at
-  8 in flight, against ADR-040's $0.14, the epic's $0.28 and its ~12 minutes. Two things
-  in the code leave it unbounded: `LLMRequest.max_output_tokens` is None for this stage,
-  and nothing in the OpenRouter request body turns reasoning off or caps it. The model
-  also returns pretty-printed JSON, which is a smaller waste on the same bill.
+- [phase 3] The channel identity leaks into the prompt through the links.
+  `build_user_prompt` passes `post.links`, and the first link is almost always
+  `https://t.me/<channel>` — the channel's own self-link. The epic states the channel name
+  is "deliberately **not** there: it invites the model to write channel branding into a
+  sentence that is supposed to be neutral". Observed doing exactly the inferring that
+  exclusion was meant to prevent: `cyberpolice_rus/5688` produced «Киберполиция России
+  предупредила…» for a post whose text never names who warns. It also weakens the 15
+  byte-identical cache hits recorded below, since two channels posting the same text only
+  collide when neither self-link differs.
 
 - [phase 3] A/B the canonicalizer model on the frozen corpus: `qwen/qwen3.7-flash`
   (pinned today by ADR-069) against `qwen/qwen3.8-flash` and
@@ -72,16 +55,12 @@
   qwen does not. All three support `response_format` and a toggleable `reasoning`. Needs
   brainstorming to become a `## Now` item: what is compared (cost, duration, items per
   post, `domain=other` share, and some judgement of sentence quality), on what sample,
-  and what decides it. Cost is the easy half and the only half measured so far.
-
-- [phase 3] A/B `qwen/qwen3.7-flash` with thinking against without, which ADR-069 pinned
-  off on one post's evidence. Measured on that post: off gave 1,030 output tokens in
-  10.4s for $0.000187, on gave 5,244 in 49.0s for $0.000735 — 5.1x the tokens and 3.9x
-  the money for content of the same size, 3,446 characters against 3,366. What is
-  missing is the thing that actually decides it: whether thinking changes the facets, the
-  entities or the sentence on a hard post, which one post cannot show. `reasoning: false`
-  in `configs/models.yaml` is a one-line flip, so the experiment is cheap to run once
-  somebody says what "better" means here.
+  and what decides it. Cost is the easy half and the only half measured so far. ADR-072's
+  probe runs both of these models on the posts where the pin fails a gate and records the
+  answers, so this entry gets its evidence first and may be settled without a full-corpus
+  run at all. What it no longer inherits is a judging method: the rules once written into
+  ADR-069 were superseded by ADR-072, which deliberately decides nothing. Reading the probe
+  file is itself the next brainstorming session.
 
 - [phase 3] The arbiter, editor and channel profiler still name
   `deepseek/deepseek-v4-flash-0731`, whose real output rate is $1.28/Mtok — 10x Qwen3.7
@@ -89,6 +68,15 @@
   changed only the canonicalizer, because the other three stages are unbuilt and their
   prompts and volumes are nothing like it. Each will need the same measurement when it is
   built, and none of them should inherit that model by default.
+
+- [phase 3] `--dry-run` now over-prices rather than under-prices, and the constant behind it
+  is still a guess. `ESTIMATED_OUTPUT_TOKENS_PER_POST` is a flat 350; measured output over
+  the 1,891 cached Qwen3.7 Flash answers is 220 mean, 241 median, 348 at p90, 732 at p99 and
+  2,698 at the maximum. So the dry run prices the corpus about 1.6x high, which is the safe
+  direction but makes the estimate useless for deciding anything. The distribution is also
+  nothing like flat: the top 1% of calls carry 10x the median. The same constant will be
+  wrong again in the other direction once the fragment is mandatory, which adds roughly 14%
+  to output.
 
 - [phase 9] `llm_calls` has no run identifier, so "what did this run cost" can only be
   asked as a timestamp range. Measuring the corpus run needed
@@ -98,15 +86,6 @@
   over this table in phase 9, and per-run attribution by clock alone breaks as soon as
   two runs overlap — which ADR-030's own 30-minute sweep and 10-minute metrics worker
   will do. `ref_table`/`ref_id` identify the object a call was about, not the run.
-
-- [phase 3] `news.fragment` is null for every item the canonicalizer has produced — 0 of
-  75 on Qwen3.7 Flash, and null on the DeepSeek items inspected before it. The epic
-  makes this field load-bearing: "the whole point of the field is to make a hallucinated
-  sentence visible, and a hallucinated sentence with a hallucinated source quote hides
-  better than one without". Both models take rule 4's "if there is no suitable quote,
-  put null" every time instead. So the substring verification in `_verify_fragment` has
-  never rejected anything in production, and the hallucination guard the design wanted
-  is not in place. `fragment_mismatches` reads 0, which looks like success and is not.
 
 - [phase 3] `llm_call_failed` reports `attempts=MAX_ATTEMPTS` — the constant, not the
   number of attempts the call actually made — in `openrouter.py`'s `complete`. Since
@@ -126,7 +105,12 @@
   if the model is over-applying rule 2, a quarter of the corpus is being discarded
   before clustering ever sees it, and no counter distinguishes "correctly empty" from
   "wrongly empty". Per-channel yield ranges from 0.53 (neuraldvig) to 1.63
-  (cyberpolice_rus), so whatever it is, it is not uniform.
+  (cyberpolice_rus), so whatever it is, it is not uniform. Measured again from the export:
+  1,325 of the 1,368 producing posts gave **exactly one** item, so the "model splits one
+  event into several" worry the epic raised never happened — the whole gap is the empty
+  posts. Empty posts are shorter (median 209 characters against 371) which fits "ad,
+  announcement, meme", but 51 of them run past 600 characters and the per-channel empty
+  share ranges from 2% (`black_triangle_tg`) to 50% (`neuraldvig`).
 
 - [phase 3] Replay is free and byte-identical only after the corpus converges, which
   took one extra pass. ADR-037 stores only schema-valid responses, so a failed call is
@@ -146,7 +130,8 @@
   from two configurations and a fresh run from empty would have produced 1,459. It was
   deleted by hand to make the measurement uniform. There is no flag, no counter and no
   query that would have surfaced it; it was found by comparing a row's `created_at`
-  against the run's start.
+  against the run's start. It matters more now: ADR-072's gates are queries over whatever is
+  in the schema, so a silently mixed corpus selects the wrong posts to probe.
 
 - [phase 3] 15 of 1,836 posts (0.8%) are byte-identical in text to another post in the
   corpus, measured for free: they came back as cache hits inside the cold run, because
@@ -161,3 +146,86 @@
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
 
+- [phase 3] The provider's prompt cache almost never engages. In `canon_v1.llm_calls`, 115
+  of 1,884 non-replayed Qwen3.7 Flash calls report any `cached_tokens`, and 112,512 of
+  2,712,472 input tokens were cached — 4%. The system part is byte-identical across a run
+  and was designed to be cached ("Two parts, split so the provider can cache the first"),
+  so the prefix is paid at the full rate on nearly every call. The cause is not known: the
+  request body sends no explicit cache marker, and how Alibaba's endpoint decides to cache
+  through OpenRouter has not been checked. Measured 2026-10-02.
+
+- [phase 3] The `industry` axis is never used. Across the 1,482 items of the first corpus
+  run, `news_facets` holds 0 rows on any of its 10 values, while `domain` has 2,117 rows,
+  `event_type` 1,482 and `geo` 1,482. The axis is optional (0 to 2 values), and the
+  prompt says so. Measured 2026-10-02 in `canon_v1`.
+
+- [phase 3] Jev (TypeSafe's System One model, on OpenRouter as `typesafe/jev-1.13`, served
+  through `POST /api/v1/systemone`) could assign the facets instead of the canonicalizer
+  call. It answers typed questions about a text — `noul` (yes/no probability), `choice` (up
+  to 255 options, a probability for each), `score` — in 70-500 ms, for $0.042/Mtok input
+  and free output; measured cost $0.000024 for a ~580-token call. On three Russian corpus
+  posts it gave `incident` 1.00 for the Discord outage, `other` 0.99 for a meme, and an
+  unsure `other` 0.43 (confidence 0.33) for an ad. Its per-option probabilities are the
+  shape ADR-019's per-value confidence needs. It writes no text, so it cannot produce
+  `proposed_tags` (ADR-020), and moving facets out of the prompt reverses ADR-018's
+  "facets are assigned by the LLM inside the canonicalizer call". Measured on 3 posts only.
+
+- [phase 3] Jev could answer "is this post news?" before the canonicalizer is called. 468
+  of 1,836 posts with text (25.5%) return an empty array today, each at the price of a full
+  Qwen call (~$0.00007). On the three test posts Jev's `noul` gave 0.91 for the news post,
+  0.02 for the meme and 0.05 for the ad, at ~$0.000024 a call.
+
+- [phase 5] Jev fits the clustering arbiter of ADR-017 — "are these two items the same
+  event?" is a single `noul` question with a calibrated probability. The arbiter currently
+  names `deepseek/deepseek-v4-flash-0731` (see the entry above on its 10x output rate).
+
+- [phase 0] An existing `<db>_test` database does not pick up a new column.
+  `test_database_url` in `tests/conftest.py` builds it with `create_all`, which creates
+  missing tables and never alters an existing one. After `facet_values.label_en` was added
+  (migration `0003`), 8 tests failed and 23 errored with `column "label_en" of relation
+  "facet_values" does not exist`, until the column was added to `meshbowl_test` by hand
+  with `ALTER TABLE`. A fresh clone is not affected. Observed 2026-10-03.
+
+- [phase 3] `canon run` reports, and budgets, only the cost of calls whose answer was
+  accepted. In `Canonicalize.run` a failed or rejected call hits `continue` before
+  `self._budget.charge(result.cost_usd)` — `canon.py`, around line 618. In `canon_v2` the
+  15 failed calls are logged in `llm_calls` at $0.0084, and the two passes reported $0.1308
+  against $0.1393 in the table, 6% low. `--max-usd` counts the same way. Observed 2026-10-03.
+
+- [phase 3] The model writes `industry` values into `domain`. In the raw answers of the
+  `canon_v2` run, `domain` carries 298 claims on slugs that are not domain values: media
+  146, gaming 79, finance 30, retail 12, defense 8, security 7, education 6, government 6,
+  and four singles. Each becomes the fallback `other` plus a tag candidate, so they are
+  part of the 551 `domain=other` items (35.2%), where the model itself said `other` 337
+  times. `news_facets` holds one `industry` row in the whole run, and the top tag
+  candidates are `media` (165 items, 8 channels), `gaming` (82) and `finance` (42) — all
+  existing `industry` values. Measured 2026-10-03.
+
+- [phase 3] The provider's prompt cache engages on the English prompt. In `canon_v2`,
+  1,300,480 of 2,313,078 input tokens of the successful calls were cached, 56%, against 4%
+  in `canon_v1` (the entry above). Nothing in the request body changed except the prompt
+  text; the cause is not known. Measured 2026-10-03.
+
+- [phase 3] The `deepseek/deepseek-v4-flash-0731` price row matches no endpoint its stages
+  are pinned to. `configs/models.yaml` holds 0.01 in / 1.28 out. Live on 2026-10-04 the
+  model list's headline is 0.0152 / 1.28, which is Relace's endpoint, one without
+  structured outputs. The arbiter, editor and profiler pin `[DeepInfra, OpenInference]`:
+  DeepInfra is 0.06 / 0.18 and OpenInference is 0.0198 / 1.664. The other three rows
+  (`qwen/qwen3.7-flash`, `anthropic/claude-sonnet-5`, `openai/gpt-5-nano`) match the live
+  list. No stage that uses the row is built yet, so no logged cost is affected.
+
+- [phase 3] The price table is keyed by model id (ADR-065), and one model id is served at
+  many prices. `deepseek/deepseek-v4.1-flash` has 31 endpoints from 0.003 to 0.45 in and
+  0.18 to 3.12 out, and the model list's headline (0.30 / 1.20) is not the price of the
+  pinned endpoint. A stage with two providers in `provider_order` at different prices has
+  no single correct row. Observed 2026-10-04 while pricing the probe arms.
+
+- [phase 3] Alibaba's `qwen/qwen3.7-flash` endpoint lists `response_format` among its
+  supported parameters and not `structured_outputs`. The canonicalizer stage sets
+  `structured_outputs: true` and sends a `json_schema` response format with `strict`. The
+  `qwen/qwen3.8-flash` endpoint lists both. Read from the OpenRouter endpoints API on
+  2026-10-04; what the 3.7 endpoint does with `strict` was not tested.
+
+- [phase 8] Jev fits the query parser of ADR-025 — mapping a user query to one of ~10
+  catalogue topics is a `choice` question, and its confidence is the threshold ADR-025
+  serves a cached digest against.

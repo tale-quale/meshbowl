@@ -24,6 +24,13 @@ prices:                                    # USD per million tokens
   deepseek/deepseek-v4-flash-0731: {in: 0.01,  out: 1.28}
   anthropic/claude-sonnet-5:       {in: 2.0,   out: 10.0}
   openai/gpt-5-nano:               {in: 0.05,  out: 0.40}
+  # The two probe challengers (ADR-072), verified against the live endpoint list on
+  # 2026-10-04. Qwen3.8 Flash has one endpoint, Alibaba. DeepSeek V4.1 Flash has 31,
+  # from 0.003 to 0.45 in and 0.18 to 3.12 out, so the model list's headline rate
+  # (0.30 / 1.20) is not what a pinned call pays: this row is DeepInfra's, the endpoint
+  # `probe_deepseek41` is pinned to.
+  qwen/qwen3.8-flash:              {in: 0.15,  out: 0.47}
+  deepseek/deepseek-v4.1-flash:    {in: 0.14,  out: 0.42}
 
 budget:
   # The ceiling for one command that calls a model, overridable with --max-usd.
@@ -49,6 +56,45 @@ stages:
     # full cap takes, so a normal call never meets either.
     max_output_tokens: 4000
     total_timeout_s: 120
+
+  # The three arms of `canon probe` (ADR-072). They answer the canonicalizer's own
+  # prompt for the posts it handled badly, and nothing they say is written to `news`.
+  probe_qwen38:
+    model: qwen/qwen3.8-flash
+    provider_order: [Alibaba]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.0
+    reasoning: false
+    max_output_tokens: 4000
+    total_timeout_s: 120
+
+  probe_deepseek41:
+    # No dated release of this model is listed, so the id is the floating one, as with
+    # Qwen3.7 Flash (ADR-069). DeepInfra is the endpoint ADR-033 names that still serves
+    # fp8 with structured outputs; OpenInference is fp4 on this model.
+    model: deepseek/deepseek-v4.1-flash
+    provider_order: [DeepInfra]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.0
+    reasoning: false
+    max_output_tokens: 4000
+    total_timeout_s: 120
+
+  probe_qwen37_thinking:
+    # The canonicalizer's own model with thinking on. A reasoning answer runs about
+    # 5.1x longer, so both bounds are looser than ADR-070 set, and the per-read
+    # timeout is raised with the deadline so that it is not the bound that fires.
+    model: qwen/qwen3.7-flash
+    provider_order: [Alibaba]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.0
+    reasoning: true
+    max_output_tokens: 8000
+    timeout_s: 240
+    total_timeout_s: 240
 
   dedup_arbiter:
     model: deepseek/deepseek-v4-flash-0731

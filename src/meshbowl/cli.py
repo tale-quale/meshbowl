@@ -47,6 +47,7 @@ from meshbowl.pipeline.corpus import (
     verify_snapshot,
 )
 from meshbowl.pipeline.facets import Vocabulary, seed_facets
+from meshbowl.pipeline.probe import Probe, ProbeReport, probe_path, snapshot_window, write_probe
 from meshbowl.sources.throttle import (
     CircuitBreaker,
     RedisBreakerStore,
@@ -375,6 +376,44 @@ async def cmd_canon_export(schema: str | None, out: Path | None) -> int:
     return 0
 
 
+async def cmd_canon_probe(
+    schema: str | None, limit: int | None, max_usd: Decimal | None, out: Path | None
+) -> int:
+    """Ask three other configurations about the gate posts. Writes a file, no rows (ADR-072)."""
+    routing = Routing.load()
+    provider, transport = build_llm_provider(routing, DEFAULT_CONCURRENCY)
+    try:
+        async with session_scope() as session:
+            if schema:
+                await prepare_schema(session, schema)
+            probe = Probe(provider, session, routing=routing, max_usd=max_usd)
+            try:
+                report, payload = await probe.run(limit=limit)
+            except VocabularyNotSeeded as exc:
+                print(exc)
+                return 1
+            target = out or probe_path(await snapshot_window(session), datetime.now(UTC).date())
+    finally:
+        await transport.aclose()
+    write_probe(payload, target)
+    _print_probe(report, target)
+    return 0 if report.ok else 1
+
+
+def _print_probe(report: ProbeReport, target: Path) -> None:
+    gates = ", ".join(f"gate {gate}: {count}" for gate, count in sorted(report.gates.items()))
+    print(f"{sum(report.gates.values())} gate post(s) ({gates}), {report.posts} probed")
+    for arm, counts in report.arms.items():
+        print(
+            f"{arm}: {counts.called} called, {counts.cache_hits} cached, "
+            f"{counts.failures} failed, ${counts.cost_usd:.4f}"
+        )
+    print(f"\n{report.lines} line(s) -> {target}")
+    print(f"cost ${report.cost_usd:.4f}")
+    if report.budget_exceeded:
+        print("stopped: the dollar ceiling for this run is spent — raise --max-usd to finish")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshbowl")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -495,6 +534,28 @@ def build_parser() -> argparse.ArgumentParser:
     canon_export.add_argument(
         "--out", type=Path, metavar="PATH", help="write here instead of eval/exports/news.jsonl"
     )
+
+    canon_probe = canon_commands.add_parser(
+        "probe", help="ask three other configurations about the posts that failed a gate"
+    )
+    canon_probe.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="read the gates from this scratch schema instead of the configured database",
+    )
+    canon_probe.add_argument("--limit", type=int, metavar="N", help="stop after N gate posts")
+    canon_probe.add_argument(
+        "--max-usd",
+        type=Decimal,
+        metavar="X",
+        help="stop once this much has been spent (default: budget.max_usd_per_run)",
+    )
+    canon_probe.add_argument(
+        "--out",
+        type=Path,
+        metavar="PATH",
+        help="write here instead of eval/probes/<snapshot>_<date>.jsonl",
+    )
     return parser
 
 
@@ -525,6 +586,8 @@ def main(argv: list[str] | None = None) -> int:
                         args.refresh,
                         args.dry_run,
                     )
+                if args.canon_command == "probe":
+                    return await cmd_canon_probe(args.schema, args.limit, args.max_usd, args.out)
                 return await cmd_canon_export(args.schema, args.out)
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:

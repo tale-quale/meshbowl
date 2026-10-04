@@ -1,5 +1,63 @@
 # Changelog
 
+## 2026-10-04 — `canon probe`: three other configurations answer the gate posts
+
+ADR-072. A new command finds the posts the canonicalizer handled badly, asks three other
+configurations the same prompt, and writes every answer to one file. It writes no database
+row and it decides nothing.
+
+### What changed
+
+- `meshbowl canon probe [--schema NAME] [--limit N] [--max-usd X] [--out PATH]`, in the
+  new `pipeline/probe.py`.
+- Gate 1 is a post with an item where `news.fragment IS NULL`. Gate 2 is a post of at
+  least 600 characters with no `news` rows (`PROBE_MIN_TEXT_CHARS`).
+- Three stage entries in `configs/models.yaml`: `probe_qwen38`, `probe_deepseek41`,
+  `probe_qwen37_thinking`. Two price rows were added for them.
+- One line per post and arm: channel, message id, permalink, gate, model, provider,
+  reasoning flag, raw response, parsed items with facets, entities and fragment
+  verification, usage, cost, latency, and the stage's own stored answer for that post.
+- The probe logs nothing to `llm_calls` and charges every call to the dollar ceiling,
+  failed ones included.
+- `eval/probes/` is committed; `.gitignore` says why beside the `eval/exports/` rule.
+
+### What the live check found before any call
+
+Read from the OpenRouter model and endpoint lists on 2026-10-04.
+
+- `qwen/qwen3.8-flash`: one endpoint, Alibaba, 0.15 in / 0.47 out, structured outputs.
+- `deepseek/deepseek-v4.1-flash`: **no dated release is listed**, so the arm uses the
+  floating id. 31 endpoints, 0.003 to 0.45 in and 0.18 to 3.12 out; eight of them have no
+  structured outputs. The arm is pinned to DeepInfra: fp8, structured outputs, 0.14 / 0.42.
+  ADR-033 names DeepInfra and OpenInference; OpenInference serves this model at fp4.
+- Of the four existing price rows, three match the live list. The
+  `deepseek/deepseek-v4-flash-0731` row does not; it was left as it is and is in
+  `## Discovered`.
+- `reasoning` is in `cache_key` (`llm/cache.py`), confirmed before the first arm-3 call.
+
+### The run
+
+Schema `canon_v2`, the corpus run of 2026-10-03. Output:
+`eval/probes/2026-09-14_2026-09-27_2026-10-04.jsonl`, 468 lines, 1.5 MB.
+
+| Gate | Posts |
+|---|---|
+| 1, an unverified quote | 113 |
+| 2, a long post with no items | 43 |
+| Total | 156 |
+
+| Arm | Model | Reasoning | Calls | Failed | Cost |
+|---|---|---|---|---|---|
+| `probe_qwen38` | `qwen/qwen3.8-flash` | off | 147, 9 cached | 0 | $0.0492 |
+| `probe_deepseek41` | `deepseek/deepseek-v4.1-flash` | off | 147, 9 cached | 0 | $0.0458 |
+| `probe_qwen37_thinking` | `qwen/qwen3.7-flash` | on | 147, 9 cached | 3 | $0.0706 |
+
+Total $0.1656, plus $0.0020 for a two-post check that ran first; those two posts are among
+the nine cached per arm. The three failures all hit the 8,000-token cap. A cached line has
+`from_cache: true`, and its latency is a file read, not a model call.
+
+351 tests pass, up from 340. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-03 — The instructions are English, and the corpus is canonicalized again
 
 ADR-073 and ADR-074. Every instruction the model reads is English; the post keeps its

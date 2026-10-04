@@ -670,3 +670,54 @@ Search it by keyword and read only the matching item. Never read it whole.
   So the empty axis follows the missing schema text, in either language, and not the move
   to English.
 
+- [x] **[phase 3]** `canon probe`: record three other configurations where Qwen3.7 Flash
+  failed (ADR-072). Design: `docs/epics/canonicalizer.md`, sections "`canon probe`" and
+  "The probe".
+  - **Precondition, do not start before it holds:** the frozen corpus has been
+    canonicalized with the final prompt — that is, the ADR-073 item above has landed with
+    its full corpus run. Run the probe's gates against that run's schema
+  - `reasoning` in `cache_key` lands with the ADR-073 item above; confirm it is there
+    before making any arm-3 call
+  - re-verify against the live OpenRouter model list before any call: the four existing
+    price rows, plus `qwen/qwen3.8-flash` and `deepseek/deepseek-v4.1-flash` in and out
+    rates, whether a dated `deepseek-v4.1-flash` release exists (ADR-033 wants one), and
+    which DeepSeek endpoints keep structured outputs. ADR-069 found an output rate recorded
+    7.1x low; a stale row makes every number this item produces fiction
+  - three stage entries in `configs/models.yaml`, all `structured_outputs: true`,
+    `allow_fallbacks: false`, `temperature: 0.0`:
+    - `probe_qwen38` — `qwen/qwen3.8-flash`, `provider_order: [Alibaba]`,
+      `reasoning: false`, cap 4000, timeout 120
+    - `probe_deepseek41` — `deepseek/deepseek-v4.1-flash`, pinned to an endpoint that has
+      structured outputs, `reasoning: false`, cap 4000, timeout 120
+    - `probe_qwen37_thinking` — `qwen/qwen3.7-flash`, `provider_order: [Alibaba]`,
+      `reasoning: true`, cap 8000, timeout 240
+  - gate queries, against the schema named by `--schema`:
+    - gate 1: items where `news.fragment IS NULL`
+    - gate 2: posts with `length(text) >= 600` and no `news` rows
+    - `PROBE_MIN_TEXT_CHARS = 600` as a module constant, with the measurement in its
+      comment: median producing post 371 characters, median empty post 209
+  - for each gate post, call all three arms with the prompt `build_prompt` already builds.
+    Reuse `Canonicalize`'s concurrency and `CostBudget`; honour `--max-usd`
+  - write `eval/probes/<snapshot>_<date>.jsonl`, one line per (post, arm), with sorted keys,
+    `separators=(",", ":")` and `ensure_ascii=False` — the rules `posts.jsonl` and
+    `news.jsonl` already follow. Each line carries: channel, msg_id, permalink, the gate
+    that fired, model, provider, reasoning flag, raw response text, parsed items with
+    facets, entities and per-item fragment verification, usage, cost, latency — plus the
+    stage's own baseline answer for that post, so the file stands alone
+  - **the probe writes no database rows at all** — no `news`, no facets, no entities, no tag
+    candidates. A test asserts the row counts are unchanged across a probe run
+  - `eval/probes/` is **committed**, not git-ignored. Add nothing to `.gitignore` for it, and
+    say why in the `.gitignore` comment that covers `eval/exports/`: this file does not grow
+    with the channel count and it is the evidence behind a model decision (ADR-063, ADR-072)
+  - `cli.py`: `meshbowl canon probe` with `--schema`, `--limit`, `--max-usd`, `--out`. The
+    report prints gate counts, calls and cost per arm
+  - tests with `FakeProvider`: both gates select the right posts and nothing else; three arms
+    produce three lines per post; a probe run leaves every table count unchanged; the file is
+    byte-identical when written twice from the same rows
+  - **decide nothing.** Do not pick a model, do not change the `canonicalizer` stage, do not
+    propose a winner in `CHANGELOG.md`. Record the gate counts, the per-arm cost and the
+    output path. Which configuration is better is a later brainstorming session
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, both ruff
+  checks pass, `eval/probes/<snapshot>_<date>.jsonl` is committed with three lines per gate
+  post, and `CHANGELOG.md` holds the gate counts and the per-arm cost.
+

@@ -695,8 +695,8 @@ async def export_news(session: AsyncSession) -> bytes:
         return b""
 
     news_ids = [news.id for news, _url, _msg_id, _username in rows]
-    facets = await _facets_by_news(session, news_ids)
-    entities = await _entities_by_news(session, news_ids)
+    facets = await facets_by_news(session, news_ids)
+    entities = await entities_by_news(session, news_ids)
 
     lines = [
         _json_line(
@@ -724,7 +724,7 @@ def _json_line(payload: Mapping[str, object]) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-async def _facets_by_news(
+async def facets_by_news(
     session: AsyncSession, news_ids: Sequence[int]
 ) -> dict[int, list[dict[str, object]]]:
     """Facets per item, sorted by axis then slug.
@@ -747,7 +747,7 @@ async def _facets_by_news(
     return out
 
 
-async def _entities_by_news(
+async def entities_by_news(
     session: AsyncSession, news_ids: Sequence[int]
 ) -> dict[int, list[dict[str, object]]]:
     """Entities per item, sorted by kind then normalized name."""

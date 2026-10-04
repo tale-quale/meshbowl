@@ -19,6 +19,9 @@ eval/runs/*.json
 # fact that the size scales with the channel count, which is headed from 14 toward 40
 # and beyond, and git history cannot be pruned afterwards. ADR-039 owns run-to-run
 # diffing in eval/runs/, and a local `diff` of two exports covers the rest.
+# eval/probes/ is deliberately not listed here: a probe file is gate posts times three
+# arms, which does not grow with the channel count, and it is the evidence behind a
+# model decision (ADR-063, ADR-072).
 eval/exports/
 models/
 *.log
