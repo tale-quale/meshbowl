@@ -2,15 +2,6 @@
 
 ## Now
 
-- [ ] [phase 3] `llm_call_failed` logs the attempts actually made (ADR-080). In
-  `OpenRouterProvider.complete` (`src/meshbowl/llm/openrouter.py`) the `llm_call_failed`
-  line passes `attempts=MAX_ATTEMPTS`; pass the number of attempts the loop really made.
-  Done when:
-  - a call that fails on a non-retryable error (a truncated response, ADR-070) logs
-    `attempts=1`, and a test asserts it;
-  - a call that fails after every retry logs `attempts=3`, and a test asserts it;
-  - the four checks in `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
-
 - [ ] [phase 3] The dry-run output estimate is the measured mean (ADR-079). Measure the
   mean `output_tokens` of the non-replayed, successful canonicalizer calls in
   `canon_v3.llm_calls`, and set `ESTIMATED_OUTPUT_TOKENS_PER_POST` in

@@ -117,8 +117,10 @@ class OpenRouterProvider:
         started = time.monotonic()
 
         attempt = _Attempt(error="no attempt was made")
+        attempts = 0
         for number in range(1, MAX_ATTEMPTS + 1):
             attempt = await self._attempt(stage, request, body)
+            attempts = number
             if attempt.ok or not attempt.retryable:
                 break
             if number < MAX_ATTEMPTS:
@@ -138,7 +140,9 @@ class OpenRouterProvider:
                 "llm_call_failed",
                 stage=request.stage,
                 model=stage.model,
-                attempts=MAX_ATTEMPTS,
+                # The attempts made, not the maximum: a truncated response is never
+                # retried, so it fails after one (ADR-080).
+                attempts=attempts,
                 error=attempt.error,
             )
         return LLMResult(

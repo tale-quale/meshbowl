@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-10-03 — `llm_call_failed` logs the attempts actually made
+
+ADR-080. The `llm_call_failed` line reported `attempts=3` for every failed call. It now
+reports the attempts the call made.
+
+### What changed
+
+- `OpenRouterProvider.complete` in `llm/openrouter.py` counts the attempts in its retry loop
+  and logs that count. `MAX_ATTEMPTS` still bounds the loop.
+- A response truncated at the cap is not retried (ADR-070), so it logs `attempts=1`. A call
+  that fails after every retry logs `attempts=3`.
+- The result, the retries and the `llm_calls` rows are unchanged. Only the log line moved.
+
+### The proof
+
+Two tests in `tests/test_llm.py` read the log line: a truncated response gives `attempts=1`,
+and a 503 on every attempt gives `attempts=3`. No real model call was made.
+
+395 tests pass, up from 393. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-03 — The prompt drops the channel's own promotion links, and rule 9 covers the signature
 
 ADR-078. The model no longer sees a link to the post's own channel, an invite link or a

@@ -24,6 +24,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.testing import capture_logs
 
 from meshbowl.config import Settings
 from meshbowl.db.models import LLMCall
@@ -286,6 +287,35 @@ async def test_a_response_truncated_at_the_cap_is_not_retried(routing: Routing) 
     assert calls == 1
     assert not result.ok
     assert "4000-token cap" in (result.error or "")
+
+
+async def test_a_failure_that_is_not_retried_logs_one_attempt(routing: Routing) -> None:
+    """The line reports the attempts made, so a truncation does not read as three (ADR-080)."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        envelope = _envelope('{"items": [{"canonical_sen')
+        envelope["choices"][0]["finish_reason"] = "length"
+        return httpx.Response(200, json=envelope)
+
+    with capture_logs() as logs:
+        async with _provider(routing, handler) as provider:
+            result = await provider.complete(make_request())
+
+    assert not result.ok
+    assert [line["attempts"] for line in logs if line["event"] == "llm_call_failed"] == [1]
+
+
+async def test_a_failure_after_every_retry_logs_all_the_attempts(routing: Routing) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="upstream down")
+
+    with capture_logs() as logs:
+        async with _provider(routing, handler) as provider:
+            result = await provider.complete(make_request())
+
+    assert not result.ok
+    assert MAX_ATTEMPTS == 3
+    assert [line["attempts"] for line in logs if line["event"] == "llm_call_failed"] == [3]
 
 
 async def test_an_attempt_past_the_deadline_is_an_error_and_is_retried(

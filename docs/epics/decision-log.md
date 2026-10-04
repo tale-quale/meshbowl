@@ -108,17 +108,6 @@ the sparse coverage counts this decision was written about are even more common.
 
 **Short:** Two-stage dedup: hard signals first (forward origin, shared links, arxiv IDs, repos, entities), then embeddings in pgvector over 7–10 days; `join_reason` records the signal.
 
-Stage 1, exact: a shared forward origin, shared external links, arxiv IDs, github
-repos, domain+slug, named entities. Stage 2: embeddings and incremental clustering
-in pgvector over a 7–10 day sliding window. `cluster_news.join_reason` records
-which signal caused each merge.
-
-**Why forwards are a hard signal:** the markup gives the origin channel *and* the
-origin message id (`Forwarded from <a href="t.me/lapshamedia/8762">`), so two
-channels forwarding the same post are provably the same event — no embedding
-needed. Recording the join reason is what lets the eval harness attribute a bad
-merge to the signal that caused it.
-
 ### ADR-016 — Embed the canonical sentence, never the raw post · accepted
 
 **Short:** Embed the canonical sentence with Qwen3-Embedding-0.6B; the model name is stored per row. Rejected: embedding the raw post (footers and emoji poison the vector).
@@ -152,40 +141,9 @@ boundary.
 
 **Short:** Four facet axes: `domain` (max 3), `industry`, `event_type` (single), `geo` (single); English slugs; the LLM assigns them inside the canonicalizer call. Rejected: a flat tag list; entity-level values such as "LLM" as facets.
 
-- `domain` — multi-valued, max 3: ai, software, hardware, chips, telecom, crypto,
-  robotics, biotech, space, energy, transport, science
-- `industry` — multi-valued, usually empty: medicine, finance, education, defense,
-  manufacturing, retail, media, gaming, government, agriculture
-- `event_type` — single, mandatory, with `other` as escape hatch: release, update,
-  funding, m_and_a, regulation, research, incident, benchmark, personnel, market
-- `geo` — single: ru, us, cn, eu, global
-
-Slugs are English (stable DB keys); the model is shown `label_ru` — *superseded by
-ADR-073: the model is shown `label_en`, and `label_ru` stays for people*. Vocabulary fits
-in ~600 tokens of cacheable prompt prefix. Facets are assigned by the LLM inside
-the canonicalizer call. The embedder assigns nothing — it only knows similar or not.
-
-**Why a flat tag list fails:** "AI in robotics for medicine" is an intersection of
-three axes, not a tag.
-
-**Why `geo` was added:** "what happened in Russian tech this week" is one of the
-most natural digests for this audience and is not derivable from the other axes.
-
-**Deliberately excluded:** "нейросети", "LLM", "агенты". These are entity-level,
-not facet-level; they belong to the entities table and the vector path.
-Over-faceting is how this schema dies.
-
-**`domain` gains an `other` value in ADR-064**, which also sets the fallback for each
-axis when the model names a value the vocabulary does not have.
-
-*(Raised as Q1; `geo` proposed by Claude and accepted 2026-09-24.)*
-
 ### ADR-019 — Per-assignment confidence · accepted
 
 **Short:** Each facet assignment has a confidence; `topics.min_confidence` sets the bar per topic.
-
-`news_facets.confidence`. Narrow digests demand high confidence; broad ones stay
-generous. `topics.min_confidence` sets the bar per topic.
 
 ### ADR-020 — Vocabulary grows only through an admin decision · accepted
 
@@ -568,61 +526,6 @@ it is why ADR-072 records rather than decides. What it said:
 
 **Short:** A response is bounded: 4,000 output tokens and 120 s for the canonicalizer; truncation is not retried; the cap is in the cache key. Rejected: the cap alone; the deadline alone; a lower read timeout; fewer attempts.
 
-`StageRouting` gains `max_output_tokens` and `total_timeout_s`. The canonicalizer sets
-them to 4,000 tokens and 120 seconds. A response truncated at the cap is **not** retried.
-The effective cap goes into the cache key. Extends ADR-033 and ADR-037.
-
-**What happened.** The first Qwen3.7 Flash run over the frozen corpus reached 64 posts at
-$0.000097 each and 4.8s mean latency — $0.18 and about 20 minutes projected, comfortably
-inside the phase 3 criterion — and then stopped dead. One post produced a **237,288
-character truncated JSON response**. The post was not large: the stalled chunk of 8 held
-posts of 43 to 663 characters, so this was the model looping, not a hard input. Seven
-minutes went into generating it, the body failed to parse, and the provider retried and
-began generating it again.
-
-**Nothing bounded it, for two separate reasons.** `max_output_tokens` was `None` for this
-stage, so no `max_tokens` was ever sent. And httpx's `timeout` — 90s here — is applied to
-connect, read, write and pool individually, which makes it a gap-between-bytes timeout and
-not a deadline. A response that keeps trickling bytes never trips it, however long it runs.
-Those are different failures and each one needed its own answer, which is why both bounds
-land together rather than one standing in for the other.
-
-**Why the cap is 4,000 and the deadline 120s.** Measured output on this stage is 367 tokens
-per call; a ten-item digest post would be perhaps 2,000. 4,000 is roughly ten times the
-mean and still stops a 100,000-token loop at once. Generating the full cap takes about 73s
-at the observed rate, so 120s sits past any legitimate call while still bounding the
-pathological one. A normal call meets neither bound.
-
-**Truncation is not retried, and that is the part worth keeping.** A body cut off by our own
-cap will be cut off at the same place on the next attempt, because the cap is deterministic
-and the temperature is 0. Retrying it pays three times for one useless answer, and turns a
-73-second failure into a 3.6-minute one. `finish_reason: length` is the signal, and it comes
-back as a non-retryable error. Every other schema failure stays retryable, because those do
-sometimes come back clean.
-
-**The cap is in the cache key.** A truncated answer is a different answer. `output_cap` is
-one function in `routing.py` that both `build_body` and `cache_key` call, so the body and
-the key cannot disagree about what bound applied — the failure that would otherwise be
-possible is a capped run serving an uncapped cached answer, or the reverse, with no way to
-tell from the file. Changing the cap therefore invalidates the cache, exactly as changing
-the prompt does (ADR-037).
-
-**What this costs.** A post that genuinely needs more than 4,000 output tokens now fails its
-schema check and is skipped, and the run reports it. That is the trade ADR-066 already
-describes for a failed post, and the alternative — an unbounded response — was measured at
-seven minutes and $0.013 per attempt for nothing. The cap treats an over-long answer as an
-error rather than truncating it into the database, which is right: half a JSON document is
-not a partial answer, it is no answer.
-
-**Alternatives considered.** *The cap alone*: fixes the observed failure, but leaves a
-response that hangs below the cap unbounded in time. *The deadline alone*: bounds the wall
-clock but not the bill, since the tokens are generated either way, and it cannot tell a
-loop from a slow provider. *Lower the read timeout*: does nothing, because the mechanism is
-a steady stream and not a silence. *Raise `MAX_ATTEMPTS` down to 1 for this stage*: would
-mask both problems by giving up sooner on failures that really are transient.
-
-*(Accepted 2026-09-30, from the phase 3 corpus run.)*
-
 ### ADR-071 — The fragment is mandatory, and the match tolerates typography · accepted
 
 **Short:** `fragment` is required and non-empty; a null now means the quote failed verification; the match normalizes typography and stays an exact substring; the model's text is stored. Rejected: null as a legal answer; a fragment derived in code; whitespace-only matching; a fuzzy match; `maxLength`.
@@ -798,8 +701,6 @@ line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
 
 **Short:** The provider's prompt cache served 4% of input tokens under the Russian prompt of `canon_v1` and 56% under the English prompt of `canon_v2`, so the "cache almost never engages" finding is closed; the unexplained cause stays with the `canon_v2` entry in `## Discovered`. Rejected: an explicit cache marker in the request body (nothing to fix at 56%).
 
-*(ADR-079 to ADR-084 accepted 2026-10-03, from a `## Discovered` triage.)*
-
 ### ADR-085 — The unused `industry` axis is one fact with the `domain` leak · dropped
 
 **Short:** The "0 `industry` rows in `canon_v1`" entry is closed as a duplicate: the `canon_v2` entry on `industry` values written into `domain` (298 claims, one `industry` row) carries the same fact with its cause, and stays in `## Discovered` as `[design]`. Rejected: keeping both entries (one fact in two places).
@@ -820,8 +721,6 @@ line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
 
 **Short:** The entries dated 2026-10-04 while the local clock read 2026-10-03 18:51 are correct: the machine is on Pacific time, the code stamps with `datetime.now(UTC)`, and 18:51 PDT is 01:51 UTC the next day. Rejected: rewriting the dates to local time (the probe file name carries the same UTC date).
 
-*(ADR-085 to ADR-089 accepted 2026-10-03, from a `## Discovered` triage.)*
-
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
@@ -831,16 +730,6 @@ line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
 ### ADR-037 — Deterministic replay via a content-addressed LLM cache · accepted
 
 **Short:** Replay through a content-addressed LLM cache under `eval/llm_cache/`, keyed by a hash of model, prompt, schema and params; misses are counted.
-
-Key = `sha256(model_id + prompt + schema + params)`, value = response JSON, stored
-under `eval/llm_cache/`. First run costs money; every replay is free and
-byte-identical. Cache misses are counted and reported.
-
-**Why it is load-bearing:** without it, "cheap to re-run" is false and the harness
-dies of neglect. With it, a prompt change shows its cost before it runs.
-
-ADR-065 says how it is built: a decorator over any `LLMProvider`, logging cache hits to
-`llm_calls` as well, and storing only a response that passed schema validation.
 
 ### ADR-038 — Gold labels are JSONL keyed by content hash · accepted
 
