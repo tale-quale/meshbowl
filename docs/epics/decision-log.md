@@ -1410,6 +1410,53 @@ goes out as `response_format`.
 
 *(Accepted 2026-10-03, from the fixture run of the ADR-073 item.)*
 
+### ADR-075 — The test database is dropped and recreated every session · accepted
+`test_database_url` in `tests/conftest.py` drops `<db>_test` with `DROP DATABASE IF EXISTS
+… WITH (FORCE)` and creates it again at the start of every pytest session, then builds the
+schema as before: `CREATE EXTENSION IF NOT EXISTS vector` and `Base.metadata.create_all`.
+The "does it exist?" check goes away. Nothing else in the fixture changes: the same sync
+driver, the same AUTOCOMMIT maintenance connection, the same skip when Postgres is
+unreachable. The database is left behind after the run, so a failure can be inspected.
+
+**Why:** `create_all` creates missing tables and never alters an existing one, so a
+`<db>_test` that outlived a schema change was silently stale. After migration `0003` added
+`facet_values.label_en`, 8 tests failed and 23 errored with `column "label_en" of relation
+"facet_values" does not exist` until the column was added to `meshbowl_test` by hand. A
+fresh clone was never affected, which is why the suite's own history did not show it.
+Nothing in the database is worth keeping: every test runs inside a transaction that is
+rolled back, so the tables are empty between sessions.
+
+**Understanding.** The test database must match the current models after any schema
+change, with no manual step. It is for whoever runs `uv run pytest` on a machine where
+`<db>_test` already exists. The dev database with the crawled corpus stays untouched.
+ADR-056 stays as it is: `<db>_test` is built from the models, and `<db>_migrations` is the
+only database built from the migrations. Not in scope: the `corpus load --schema` scratch
+schemas, the migrations, anything under `src/`.
+
+**Assumptions.** Nobody keeps data in `<db>_test` or reads it between runs. One pytest
+session runs at a time. The name is always the configured database name plus `_test`, so
+the drop cannot reach the dev database.
+
+**Alternatives rejected:** dropping and rebuilding the `public` schema inside the existing
+database gives the same guarantee, is slower, has to restore the `vector` extension the
+drop takes with it, and waits on a lock held by any open session instead of closing it.
+Rebuilding only when `compare_metadata` reports a difference costs as much as rebuilding
+always, needs both code paths, and brings the stale database back for any drift the
+comparison does not see. Building `<db>_test` with `alembic upgrade head` would turn one
+wrong migration into a failure of every database test instead of the single clear one
+ADR-056 provides.
+
+**Measured while deciding**, median of 5 on a scratch database, 2026-10-03: today's no-op
+`create_all` 0.064s; drop and recreate the database 0.164s; drop and rebuild the schema
+0.211s; comparison alone, no drift, 0.161s. The comparison did report the missing
+`label_en` column. Against a suite of about 13s the chosen option adds 0.1s.
+
+**Risks.** `WITH (FORCE)` closes every other connection to `<db>_test`, so an open `psql`
+window on it is disconnected, and a second pytest session started while one is running
+breaks the first. Neither happens today.
+
+*(Accepted 2026-10-03, from the phase 0 entry in `## Discovered`. Follows ADR-056.)*
+
 ---
 
 ## Evaluation

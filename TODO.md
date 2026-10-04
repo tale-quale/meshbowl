@@ -2,6 +2,27 @@
 
 ## Now
 
+- [ ] **[phase 0]** The test database is dropped and recreated every session (ADR-075).
+  - `tests/conftest.py`, fixture `test_database_url`: replace the `SELECT 1 FROM
+    pg_database` check and the conditional `CREATE DATABASE` with two unconditional
+    statements on the same AUTOCOMMIT maintenance connection:
+    `DROP DATABASE IF EXISTS "<name>" WITH (FORCE)`, then `CREATE DATABASE "<name>"` —
+    the same pair `migrated_database_url` in `tests/test_schema.py` uses
+  - nothing else in the fixture changes: the name stays `f"{settings.postgres_db}_test"`,
+    the skip when Postgres is unreachable keeps its message, and the schema is still
+    built with `CREATE EXTENSION IF NOT EXISTS vector` and `Base.metadata.create_all`.
+    No teardown: the database is left behind after the run
+  - bring the fixture's docstring and the module docstring of `tests/conftest.py` in
+    line: the database is recreated every session, not "created on demand", and say why
+    in one sentence (`create_all` never alters an existing table)
+  - no new test, and nothing under `src/` changes. `tests/test_schema.py` is not touched
+  - `CHANGELOG.md`: one entry with the test count and the suite time before and after,
+    against ADR-075's 0.1s estimate
+  **Done when:** all four checks of `CLAUDE.md` pass, and this proof is run once and
+  recorded in the `CHANGELOG.md` entry: `ALTER TABLE facet_values DROP COLUMN label_en`
+  on the existing `meshbowl_test`, then `uv run pytest` is green with no manual step and
+  the column is back afterwards.
+
 ## Discovered
 
 - [phase 9] The token bucket is per process; the breaker and the daily budget
@@ -178,13 +199,6 @@
 - [phase 5] Jev fits the clustering arbiter of ADR-017 — "are these two items the same
   event?" is a single `noul` question with a calibrated probability. The arbiter currently
   names `deepseek/deepseek-v4-flash-0731` (see the entry above on its 10x output rate).
-
-- [phase 0] An existing `<db>_test` database does not pick up a new column.
-  `test_database_url` in `tests/conftest.py` builds it with `create_all`, which creates
-  missing tables and never alters an existing one. After `facet_values.label_en` was added
-  (migration `0003`), 8 tests failed and 23 errored with `column "label_en" of relation
-  "facet_values" does not exist`, until the column was added to `meshbowl_test` by hand
-  with `ALTER TABLE`. A fresh clone is not affected. Observed 2026-10-03.
 
 - [phase 3] `canon run` reports, and budgets, only the cost of calls whose answer was
   accepted. In `Canonicalize.run` a failed or rejected call hits `continue` before
