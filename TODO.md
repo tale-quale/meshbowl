@@ -2,48 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** The prompt drops the channel's own promotion links, and rule 9 covers
-  the signature (ADR-078). Design: `docs/epics/canonicalizer.md`, section "Channel identity".
-  - `CanonPost` in `pipeline/canonicalizer.py` gains `own_usernames: tuple[str, ...] = ()`:
-    the canonical username and every alias from `channel_aliases`. `pipeline/canon.py` and
-    `pipeline/probe.py` fill it where they build `CanonPost`. `canonicalizer.py` still
-    imports nothing from `meshbowl.db`
-  - `build_user_prompt` drops, before the `Links:` block: a `t.me` / `telegram.me` link
-    whose first path segment (after an optional `s/`) is one of `own_usernames`,
-    case-insensitive, root or post; any link to `t.me/+…` or `t.me/joinchat/…`; any link to
-    `t.me/boost/…`. `http` and `https`, with or without `www.`. The order of the remaining
-    links is kept. No links left: the `Links:` block is omitted
-  - `posts.links`, the post text and `content_sha256` are not touched
-  - rule 9 in the English rules, after rule 8, with this meaning: a subscribe footer or a
-    channel signature is not part of the news; do not name the publishing channel as the
-    actor because it published the post; when the post speaks in the first person about its
-    own organisation, name that organisation. Rules 1 to 8 are not changed
-  - tests in `tests/test_canonicalizer.py`: each dropped kind is absent from the user part
-    (own root, own post, `/s/` form, an alias, different letter case, `+` invite,
-    `joinchat`, boost); a link to another channel and an external link stay, in order; a
-    post whose links are all dropped has no `Links:` header; the post text is still there
-    byte for byte; the system prompt contains rule 9 and still no Cyrillic
-  - **fixture run** against `fixture_2026-09-21_2026-09-24` in a fresh scratch schema with
-    a new name. Compare with the last fixture run recorded in `CHANGELOG.md`. **Stop and
-    report, do not tune,** if the verified share is under 50%, items fall outside 12 to
-    20, or any item has an empty `domain` array
-  - only when the fixture run passes: **one cold run of the whole frozen corpus** into a
-    fresh scratch schema `canon_v3`, `--max-usd 0.50`, then a second pass for failed calls.
-    Record in `CHANGELOG.md` against `canon_v2` (1,566 items, 92.7% verified, 35.2%
-    `domain=other`, $0.1308): cost, items, empty posts, verified share, `domain=other`,
-    cached input share, failures, and the number of prompts that still hold an own-channel,
-    invite or boost link (must be 0)
-  - from a `canon export` of `canon_v2` and of `canon_v3`, count the sentences that name
-    their own channel, per channel, and list them in `CHANGELOG.md`. The two known wrong
-    ones are `exploitex` («канал @exploitex опубликовал…») and `whackdoor` («канал «Бэкдор»
-    опубликовал…»), seen in `canon_v1`
-  - **stop and report, do not tune the wording,** if `canon_v3` has fewer than 1,490 items
-    (5% under `canon_v2`) or a verified share under 90%, or if a sentence still presents
-    `exploitex` or `whackdoor` as the actor
-  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, both ruff
-  checks pass, the fixture run passes its stop rule, and the `canon_v3` numbers and the
-  own-channel sentence counts are in `CHANGELOG.md`.
-
 ## Discovered
 
 - [phase 9] The token bucket is per process; the breaker and the daily budget
@@ -245,6 +203,25 @@
 
 - [phase 3] The top `CHANGELOG.md` entry (`canon probe`) and five `## Discovered` entries
   are dated 2026-10-04, and the system clock read 2026-10-03 18:51 after they were written.
+
+- [phase 2] `corpus load --schema` leaves `channel_aliases` empty. `load_snapshot` creates
+  channels through `resolve_channel` only, and `seed-channels` has no `--schema`. The link
+  filter of ADR-078 reads aliases from that table, and 4 `kod_ru` posts in the frozen corpus
+  link to `http://t.me/d_code`. For `canon_v3` and `canon_fx_adr078`, `seed_channels` was
+  called on the schema from a throwaway script before the load; with a plain load those 4
+  prompts keep the link and get a different cache key. Observed 2026-10-03.
+
+- [phase 3] Between `canon_v2` and `canon_v3`, 48 posts stopped producing items and 30
+  started: empty answers rose from 403 to 421 and `domain=other` from 35.2% to 37.0%, while
+  the item total moved from 1,566 to 1,575. Lost posts by channel: `provod` 11, `whackdoor`
+  10, `exploitex` 7. `whackdoor/31577` (the Free Upscaler service) had one item in
+  `canon_v2` and has an empty answer in `canon_v3`. Whether rule 9, the missing links or
+  run-to-run variation moved them was not measured. Observed 2026-10-03.
+
+- [phase 3] `canon run` prints the numbers of one pass only. Pass 2 of `canon_v3` printed
+  "437 post(s) … 12 items … 91.7% verified", which describes the 13 retried posts; the
+  schema-wide figures (1,575 items, 93.2%) came from SQL. The report's `posts` also counts
+  the 421 posts with an empty answer again, as cache hits, on every later pass.
 
 - [phase 8] Jev fits the query parser of ADR-025 — mapping a user query to one of ~10
   catalogue topics is a `choice` question, and its confidence is the threshold ADR-025

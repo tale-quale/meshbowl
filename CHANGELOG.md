@@ -1,5 +1,108 @@
 # Changelog
 
+## 2026-10-03 — The prompt drops the channel's own promotion links, and rule 9 covers the signature
+
+ADR-078. The model no longer sees a link to the post's own channel, an invite link or a
+boost link. A ninth rule tells it that a footer or a signature is not news and that the
+publishing channel is not the actor. The frozen corpus was run cold again, in scratch schema
+**`canon_v3`**: 1,575 items for $0.1347, against 1,566 for $0.1308 in `canon_v2`.
+
+### What changed
+
+- `CanonPost` has `own_usernames`: the canonical username, then the aliases, sorted. It is
+  never sent; it only filters `links`.
+- `is_promotion_link` in `pipeline/canonicalizer.py`, used by `build_user_prompt`. It drops
+  a `t.me` / `telegram.me` link whose first path segment, after an optional `s/`, is one of
+  the own usernames (any letter case, root or post), is `joinchat` or `boost`, or starts
+  with `+`. `http` and `https`, with or without `www.`. The other links keep their order.
+  With no link left the `Links:` block is omitted.
+- `own_usernames_by_channel` in `pipeline/canon.py` reads `channels` and `channel_aliases`
+  once per call. `posts_in_scope` and the probe's `gate_posts` fill the field from it.
+  `canonicalizer.py` still imports nothing from `meshbowl.db`.
+- Rule 9 follows rule 8 in the English rules. Rules 1 to 8 are unchanged.
+- `posts.links`, the post text and `content_sha256` are untouched.
+
+### The fixture run
+
+`fixture_2026-09-21_2026-09-24`, schema `canon_fx_adr078`, real calls.
+
+| | 2026-10-03, `canon_fx_en_schema` | 2026-10-03, `canon_fx_adr078` |
+|---|---|---|
+| Items | 15 | 15 |
+| Verified fragments | 14 of 15, 93.3% | 14 of 15, 93.3% |
+| Empty `domain` arrays | 0 | 0 |
+| `domain=other` | 20.0% | 20.0% |
+| Prompts with an own-channel, invite or boost link | not counted | 0 of 19 |
+| Cost | $0.0014 | $0.0014 |
+
+It passes the stop rule: verified share over 50%, items inside 12 to 20, no empty `domain`.
+
+### The corpus run
+
+`2026-09-14_2026-09-27`, schema `canon_v3`, `--max-usd 0.50`, two passes.
+
+| | `canon_v2` | `canon_v3` |
+|---|---|---|
+| Cost, as `canon run` reports it | $0.1308 | **$0.1347** ($0.1337 + $0.0010) |
+| Cost in `llm_calls`, failed calls included | $0.1393 | **$0.1426** ($0.1347 + $0.0079) |
+| Duration, pass 1 | 25.2 min | **13.0 min** (778s); pass 2 took 31s |
+| News items | 1,566 | **1,575** (1,563 + 12) |
+| Posts with text and an empty answer | 403 | **421** |
+| Verified fragments | 1,452 of 1,566, 92.7% | **1,468 of 1,575, 93.2%** |
+| `domain=other` | 35.2% (551 items) | **37.0%** (583 items) |
+| Empty `domain` arrays in the raw answers | 0 | **0** |
+| Cached input share, successful calls | 56% | **67%** (1,615,232 of 2,396,200 tokens) |
+| Failed calls, pass 1 | 14 | **13**, all the 4,000-token cap |
+| Posts still failing after pass 2 | 1 | **1** (`exploitex/36933`) |
+| Prompts with an own-channel, invite or boost link | not counted | **0** of 1,836 |
+
+805 of the 1,836 prompts have no `Links:` block at all.
+
+The stop rule passes: 1,575 items is over 1,490, the verified share is over 90%, and no
+sentence presents `exploitex` or `whackdoor` as the actor.
+
+The duration is the first cold run on the sliding window of ADR-076. The replay predicted
+11.4 minutes; the run took 13.0, with 13 failed calls against 14 under groups.
+
+The item total hides movement in both directions. 48 posts that produced items in
+`canon_v2` produce none in `canon_v3`, and 30 posts do the reverse. `whackdoor/31577`, one
+of the two known wrong posts, is among the 48: its answer is now an empty array.
+
+`canon_v3` holds `channel_aliases` because `seed_channels` was run against the schema by
+hand before `corpus load`. `corpus load` alone leaves the table empty, and 4 `kod_ru` posts
+link to `t.me/d_code`. See `## Discovered`.
+
+### Sentences that name their own channel
+
+Counted from a `canon export` of each schema. A sentence counts when it contains a username
+or alias of its own channel (any case), or the channel's title as written. The same rule
+finds the 24 sentences ADR-078 reports for `canon_v1`.
+
+| Channel | `canon_v1` | `canon_v2` | `canon_v3` |
+|---|---|---|---|
+| `yandex` | 17 | 14 | 14 |
+| `kod_ru` | 3 | 3 | 1 |
+| `cyberpolice_rus` | 2 | 2 | 2 |
+| `exploitex` | 1 | 0 | 0 |
+| `whackdoor` | 1 | 0 | 0 |
+| Total | 24 | 19 | 17 |
+
+The two known wrong sentences were already gone in `canon_v2`, before this change.
+
+- `yandex`, `canon_v2`: posts 5726, 5733, 5748, 5754, 5757, 5773, 5780, 5786 (two items),
+  5799, 5805, 5806, 5808, 5810. `canon_v3`: the same without 5799, and 5754 has two items.
+  All are Яндекс reporting on itself.
+- `cyberpolice_rus`, both runs: posts 5687 and 5721, «Киберполиция России предупредила…».
+- `kod_ru`, `canon_v2`: 27625 («…включая «Код.ру», столкнулись с массовой накруткой…»),
+  27720 («Журналисты Kod.ru провели тесты отечественного 5G…»), 27832 («На сайте kod.ru
+  опубликован обзор…»). `canon_v3`: 27625 only.
+- `exploitex/36637`, `canon_v3`: two items about macOS and Windows activity logs; neither
+  names the channel.
+- `exploitex/36934`, `canon_v2`: «Редакция сайта Exploit опубликовала обзор игры Control:
+  Resonant…». The counting rule misses «Exploit». `canon_v3` has no item for this post.
+
+393 tests pass, up from 367. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-03 — A tag candidate's label and justification ignore write order
 
 ADR-077, amending ADR-076. A `pending` candidate keeps the label and the justification that

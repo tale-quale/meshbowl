@@ -50,6 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.db.models import (
     Channel,
+    ChannelAlias,
     Entity,
     Facet,
     FacetValue,
@@ -228,6 +229,7 @@ async def posts_in_scope(
     if limit is not None:
         query = query.limit(limit)
     rows = (await session.execute(query)).all()
+    own = await own_usernames_by_channel(session)
     return [
         CanonPost(
             id=post.id,
@@ -235,9 +237,28 @@ async def posts_in_scope(
             published_at=post.published_at,
             text=post.text or "",
             links=tuple(post.links or ()),
+            own_usernames=own.get(post.channel_id, ()),
         )
         for post, _username in rows
     ]
+
+
+async def own_usernames_by_channel(session: AsyncSession) -> dict[int, tuple[str, ...]]:
+    """Every name a channel answers to: the canonical username, then its aliases, sorted.
+
+    The stage drops a post's links to its own channel from the prompt (ADR-078), and
+    ``t.me/zadrot`` is as much ``remedia``'s own link as ``t.me/remedia`` is (ADR-022).
+    """
+    names: dict[int, list[str]] = {
+        channel_id: [username]
+        for channel_id, username in (await session.execute(select(Channel.id, Channel.username)))
+    }
+    aliases = await session.execute(
+        select(ChannelAlias.channel_id, ChannelAlias.username).order_by(ChannelAlias.username)
+    )
+    for channel_id, alias in aliases:
+        names.setdefault(channel_id, []).append(alias)
+    return {channel_id: tuple(usernames) for channel_id, usernames in names.items()}
 
 
 # ------------------------------------------------------------------------------- write

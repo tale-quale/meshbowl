@@ -49,6 +49,7 @@ from meshbowl.pipeline.canon import (
     entities_by_news,
     facets_by_news,
     load_vocabulary,
+    own_usernames_by_channel,
 )
 from meshbowl.pipeline.canonicalizer import (
     NEWS_SCHEMA,
@@ -120,6 +121,7 @@ async def gate_posts(session: AsyncSession, *, limit: int | None = None) -> list
         (GATE_FRAGMENT, has_news.where(News.fragment.is_(None)).exists()),
         (GATE_EMPTY, (func.length(Post.text) >= PROBE_MIN_TEXT_CHARS) & ~has_news.exists()),
     )
+    own = await own_usernames_by_channel(session)
     found: list[ProbePost] = []
     for gate, condition in gates:
         rows = (
@@ -140,6 +142,7 @@ async def gate_posts(session: AsyncSession, *, limit: int | None = None) -> list
                     published_at=post.published_at,
                     text=post.text or "",
                     links=tuple(post.links or ()),
+                    own_usernames=own.get(post.channel_id, ()),
                 ),
             )
             for post, username in rows

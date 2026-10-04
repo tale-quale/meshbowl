@@ -70,6 +70,9 @@ ADR-073 designs that move: English instructions and labels. ADR-074 keeps the sc
 because without it the model left `domain` empty; the prefix is ~1,020 tokens, not ~600.
 Shipped 2026-10-03, corpus re-run in `canon_v2`: 1,566 items for $0.1308, 92.7% of quotes
 verified, `domain=other` 35.2%.
+ADR-078 drops the channel's own promotion links from the prompt and adds rule 9. Shipped
+2026-10-03, corpus re-run in `canon_v3`: 1,575 items for $0.1347, 93.2% verified,
+`domain=other` 37.0%.
 
 ## Phase 4 — Vertical slice · next
 

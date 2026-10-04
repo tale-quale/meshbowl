@@ -188,6 +188,16 @@ other posts, so an old post's prompt — and its cache key — can change as the
 grows, and replay stops being free. A hand-kept signature list avoids that and has to be
 maintained for every channel. Either is still open if rule 9 turns out not to hold.
 
+**Measured, `canon_v3`, 2026-10-03.** No prompt of the 1,836 holds an own-channel, invite or
+boost link, and 805 have no `Links:` block. 1,575 items against 1,566 in `canon_v2`, 93.2%
+of quotes verified against 92.7%. 17 sentences name their own channel against 19: `yandex`
+14, `cyberpolice_rus` 2, `kod_ru` 1, and none presents `exploitex` or `whackdoor` as the
+actor. That last point is a weak signal, as the ADR warned: both wrong sentences were
+already gone in `canon_v2`. Posts with an empty answer rose from 403 to 421 and
+`domain=other` from 35.2% to 37.0%. The filter needs `channel_aliases` rows, and
+`corpus load` into a scratch schema writes none; `canon_v3` got them from `seed_channels`
+run by hand. Full numbers are in `CHANGELOG.md`.
+
 A vocabulary change changes every cache key in the run. That is correct behaviour, not a
 bug — ADR-037 wants a prompt change to show its price before it runs.
 
@@ -417,6 +427,9 @@ calls a minute where the groups sent about 77. A rate-limited call is retried an
 its third attempt, skipped like any failed call — so a provider that pushes back shows up
 as **more failed calls, not as a slower run**. The first cold corpus run after this ships
 records its duration here and compares its failed-call count with the 14 of `canon_v2`.
+
+Recorded 2026-10-03, `canon_v3`: pass 1 took 13.0 minutes (778 s) for 1,806 calls, with 13
+failed calls, all the 4,000-token cap. No call failed on a rate limit.
 
 **The loop.** `Canonicalize.run` holds a set of at most `concurrency` open calls, each one a
 task paired with its post.

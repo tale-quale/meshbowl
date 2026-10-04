@@ -27,7 +27,16 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.cli import prepare_schema
-from meshbowl.db.models import Channel, Entity, Facet, LLMCall, News, Post, TagCandidate
+from meshbowl.db.models import (
+    Channel,
+    ChannelAlias,
+    Entity,
+    Facet,
+    LLMCall,
+    News,
+    Post,
+    TagCandidate,
+)
 from meshbowl.llm.base import LLMProvider, LLMRequest, LLMResult, LLMUsage
 from meshbowl.llm.cache import CachedProvider
 from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
@@ -37,6 +46,7 @@ from meshbowl.pipeline.canon import (
     VocabularyNotSeeded,
     export_news,
     load_vocabulary,
+    posts_in_scope,
     write_export,
 )
 from meshbowl.pipeline.corpus import CORPUS_ROOT, Snapshot, load_snapshot
@@ -163,6 +173,36 @@ async def news_ids_by_channel(session: AsyncSession) -> dict[str, list[int]]:
     for username, news_id in rows:
         out.setdefault(username, []).append(news_id)
     return out
+
+
+async def add_alias(session: AsyncSession, alias: str) -> tuple[int, str]:
+    """Give the first channel one alias. Returns the channel's id and canonical username."""
+    channel_id, username = (
+        await session.execute(select(Channel.id, Channel.username).order_by(Channel.username))
+    ).first() or (0, "")
+    session.add(ChannelAlias(channel_id=channel_id, username=alias, created_at=datetime.now(UTC)))
+    await session.flush()
+    return channel_id, username
+
+
+# ------------------------------------------------------------------------------ scope
+
+
+async def test_a_post_in_scope_carries_its_channels_username_and_every_alias(
+    loaded: AsyncSession,
+) -> None:
+    """The stage filters the prompt's links by these names and reads no database (ADR-078)."""
+    channel_id, username = await add_alias(loaded, "an_alias")
+    channel_of = dict((await loaded.execute(select(Post.id, Post.channel_id))).tuples().all())
+    canonical = dict((await loaded.execute(select(Channel.id, Channel.username))).tuples().all())
+
+    posts = await posts_in_scope(loaded)
+
+    assert len(posts) == FIXTURE_POSTS
+    for post in posts:
+        owner = channel_of[post.id]
+        expected = (username, "an_alias") if owner == channel_id else (canonical[owner],)
+        assert post.own_usernames == expected
 
 
 # ---------------------------------------------------------------------------- the run

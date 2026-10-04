@@ -1,7 +1,7 @@
 """A post becomes news items. The stage, with no database in it.
 
 Design in ``docs/epics/canonicalizer.md``; the decisions are ADR-003, ADR-014,
-ADR-016, ADR-018 to ADR-021, ADR-063, ADR-064 and ADR-073. The provider, cache and cost
+ADR-016, ADR-018 to ADR-021, ADR-063, ADR-064, ADR-073 and ADR-078. The provider, cache and cost
 accounting this runs on live in ``meshbowl.llm``.
 
 This module imports nothing from :mod:`meshbowl.db`. It is pure functions over a
@@ -34,6 +34,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from meshbowl.llm.base import LLMRequest, canonical_json
 
@@ -266,7 +267,7 @@ class CanonPost:
 
     A dataclass rather than the ORM row, so the stage stays testable without Postgres
     and the prompt cannot grow a field nobody meant to send. The channel name is
-    absent on purpose.
+    absent on purpose; ``own_usernames`` is never sent, it only filters ``links``.
     """
 
     id: int
@@ -274,6 +275,8 @@ class CanonPost:
     published_at: datetime
     text: str = ""
     links: tuple[str, ...] = ()
+    #: The canonical username and every alias from ``channel_aliases`` (ADR-078).
+    own_usernames: tuple[str, ...] = ()
 
     @property
     def has_text(self) -> bool:
@@ -401,6 +404,9 @@ Rules:
    news item is about; mentioned is anyone named in passing. Write names exactly as
    they appear in the text.
 8. confidence: from 0 to 1, your confidence in that specific value.
+9. A subscribe footer or a channel signature is not part of the news. Do not name the
+   publishing channel as the actor because it published the post. When the post speaks
+   in the first person about its own organisation, name that organisation.
 
 Answer with JSON only, no explanations and no markdown.\
 """
@@ -437,16 +443,50 @@ def build_system_prompt(vocabulary: VocabularySnapshot) -> str:
     return f"{_INSTRUCTIONS}\n\nFacet vocabulary:\n\n{axes}\n\nResponse schema:\n{schema}"
 
 
+_TELEGRAM_HOSTS = ("t.me", "telegram.me")
+_INVITE_SEGMENT = "joinchat"
+_BOOST_SEGMENT = "boost"
+
+
+def is_promotion_link(link: str, own_usernames: Sequence[str]) -> bool:
+    """True for a link that only promotes the channel that published the post (ADR-078).
+
+    Three kinds: a link to the post's own channel, root or post, under any of its
+    usernames; an invite link, whoever it belongs to, since it carries no readable name;
+    a boost link. A link to another Telegram channel is not one: it can be the source.
+    """
+    try:
+        parts = urlsplit(link.strip())
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parts.hostname or "").removeprefix("www.")
+    if host not in _TELEGRAM_HOSTS:
+        return False
+    segments = [segment for segment in parts.path.split("/") if segment]
+    if segments and segments[0] == "s":  # the web preview form, ``t.me/s/<username>``
+        segments = segments[1:]
+    if not segments:
+        return False
+    first = segments[0].casefold()
+    if first.startswith("+") or first in (_INVITE_SEGMENT, _BOOST_SEGMENT):
+        return True
+    return first in {username.casefold() for username in own_usernames}
+
+
 def build_user_prompt(post: CanonPost) -> str:
     """The variable part: the post, its date and its links.
 
     The date is here so «вчера» and «на следующей неделе» resolve to something. The
     links are here because a product name often appears only in a URL. Only the three
-    headers are English; the text and the links go out exactly as stored.
+    headers are English; the text goes out exactly as stored, and the links go out as
+    stored minus the channel's own promotion (ADR-078).
     """
     parts = [f"Published: {post.published_at.date().isoformat()}"]
-    if post.links:
-        parts.append("Links:\n" + "\n".join(f"- {link}" for link in post.links))
+    links = [link for link in post.links if not is_promotion_link(link, post.own_usernames)]
+    if links:
+        parts.append("Links:\n" + "\n".join(f"- {link}" for link in links))
     parts.append(f"Post text:\n{post.text}")
     return "\n\n".join(parts)
 

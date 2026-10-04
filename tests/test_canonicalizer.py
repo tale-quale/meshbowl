@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from meshbowl.llm.base import canonical_json, parse_answer
 from meshbowl.pipeline import canonicalizer as canon
 from meshbowl.pipeline.canonicalizer import (
@@ -255,6 +257,120 @@ def test_the_user_part_has_english_headers_and_the_post_text_byte_for_byte() -> 
         f"Post text:\n{post.text}"
     )
     assert user.encode("utf-8").endswith(post.text.encode("utf-8"))
+
+
+# ------------------------------------------------------------ channel identity (ADR-078)
+
+OWN_USERNAMES = ("remedia", "zadrot")
+
+
+def promoted(*links: str, text: str = "Сбер показал ГигаАгента.\n\n👍 Бэкдор") -> CanonPost:
+    """A post of `remedia`, which also answers to the alias `zadrot`."""
+    return CanonPost(
+        id=4,
+        permalink="https://t.me/remedia/500",
+        published_at=datetime(2026, 9, 23, 8, 0, tzinfo=UTC),
+        text=text,
+        links=links,
+        own_usernames=OWN_USERNAMES,
+    )
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param("https://t.me/remedia", id="own root"),
+        pytest.param("https://t.me/remedia/", id="own root, trailing slash"),
+        pytest.param("https://t.me/remedia/499", id="own post"),
+        pytest.param("https://t.me/remedia/499?single", id="own post, with a query"),
+        pytest.param("https://t.me/s/remedia", id="/s/ form, root"),
+        pytest.param("https://t.me/s/remedia/499", id="/s/ form, post"),
+        pytest.param("https://t.me/zadrot", id="an alias"),
+        pytest.param("https://t.me/zadrot/12", id="an alias, post"),
+        pytest.param("https://t.me/ReMedia", id="different letter case"),
+        pytest.param("https://T.ME/REMEDIA/499", id="upper-case host and name"),
+        pytest.param("http://t.me/remedia", id="http"),
+        pytest.param("https://www.t.me/remedia", id="www."),
+        pytest.param("https://telegram.me/remedia", id="telegram.me"),
+        pytest.param("http://www.telegram.me/s/zadrot/12", id="telegram.me, every variant"),
+        pytest.param("https://t.me/+AbCdEf123456", id="+ invite"),
+        pytest.param("https://t.me/joinchat/AAAAAEabcdef", id="joinchat"),
+        pytest.param("https://telegram.me/joinchat/AAAAAEabcdef", id="joinchat, telegram.me"),
+        pytest.param("https://t.me/boost/remedia", id="own boost"),
+        pytest.param("https://t.me/boost/somebody_else", id="another channel's boost"),
+    ],
+)
+def test_a_promotion_link_is_absent_from_the_user_part(link: str) -> None:
+    user = build_prompt(VOCABULARY, promoted("https://sber.ru/gigaagent", link)).user
+
+    assert link not in user
+    assert "Links:\n- https://sber.ru/gigaagent\n\n" in user
+
+
+def test_other_channels_and_external_links_stay_in_their_stored_order() -> None:
+    """A link to another channel can be the source of the news, so it is not promotion."""
+    post = promoted(
+        "https://t.me/remedia",
+        "https://t.me/neuroset_vidit/7",
+        "https://t.me/+AbCdEf123456",
+        "https://sber.ru/gigaagent",
+        "https://t.me/s/exploitex",
+        "https://t.me/boost/remedia",
+        "https://example.com/t.me/remedia",
+        "https://t.me/remedia_news",
+    )
+
+    user = build_prompt(VOCABULARY, post).user
+
+    assert (
+        "Links:\n"
+        "- https://t.me/neuroset_vidit/7\n"
+        "- https://sber.ru/gigaagent\n"
+        "- https://t.me/s/exploitex\n"
+        "- https://example.com/t.me/remedia\n"
+        "- https://t.me/remedia_news\n\n"
+    ) in user
+
+
+def test_a_post_whose_links_are_all_dropped_has_no_links_header() -> None:
+    post = promoted(
+        "https://t.me/remedia", "https://t.me/+AbCdEf123456", "https://t.me/boost/remedia"
+    )
+
+    user = build_prompt(VOCABULARY, post).user
+
+    assert "Links:" not in user
+    assert user == f"Published: 2026-09-23\n\nPost text:\n{post.text}"
+
+
+def test_the_filter_leaves_the_post_text_and_the_stored_links_alone() -> None:
+    """Only the prompt changes: the text keeps its signature and its own link."""
+    text = "  Сбер показал ГигаАгента — https://t.me/remedia​\n\n👍 Бэкдор @remedia  "
+    post = promoted("https://t.me/remedia", "https://sber.ru/gigaagent", text=text)
+
+    user = build_prompt(VOCABULARY, post).user
+
+    assert user.encode("utf-8").endswith(f"Post text:\n{text}".encode())
+    assert post.links == ("https://t.me/remedia", "https://sber.ru/gigaagent")
+
+
+def test_the_own_usernames_never_reach_the_prompt() -> None:
+    request = build_prompt(VOCABULARY, promoted("https://t.me/zadrot", text="Просто текст."))
+
+    assert "remedia" not in request.system + request.user
+    assert "zadrot" not in request.system + request.user
+
+
+def test_the_system_prompt_carries_rule_9_after_rule_8_and_keeps_the_first_eight() -> None:
+    system = build_prompt(VOCABULARY, POST).system
+
+    assert re.search("[Ѐ-ӿ]", system) is None
+    rule_8 = system.index("\n8. confidence: from 0 to 1")
+    rule_9 = system.index("\n9. A subscribe footer or a channel signature is not part of the news.")
+    assert rule_8 < rule_9 < system.index("\nAnswer with JSON only")
+    assert "Do not name the\n   publishing channel as the actor" in system
+    assert "in the first person about its own organisation, name that organisation." in system
+    assert "\n10. " not in system
 
 
 # ------------------------------------------------------------------------------- items

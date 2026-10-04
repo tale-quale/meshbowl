@@ -36,7 +36,7 @@ from meshbowl.pipeline.probe import (
     write_probe,
 )
 from tests.conftest import FakeAnswer, FakeProvider
-from tests.test_canon import FIXTURE_POSTS, TWO_ITEMS, cached, fixture_snapshot
+from tests.test_canon import FIXTURE_POSTS, TWO_ITEMS, add_alias, cached, fixture_snapshot
 
 
 @pytest_asyncio.fixture
@@ -120,6 +120,20 @@ async def test_a_post_with_verified_quotes_passes_both_gates(canonicalized: Asyn
     await canonicalized.execute(News.__table__.update().values(fragment="цитата"))
 
     assert await gate_posts(canonicalized) == []
+
+
+async def test_a_gate_post_carries_its_channels_username_and_every_alias(
+    canonicalized: AsyncSession,
+) -> None:
+    """An arm reads the prompt the stage read, so it needs the same link filter (ADR-078)."""
+    _channel_id, username = await add_alias(canonicalized, "an_alias")
+
+    selected = await gate_posts(canonicalized)
+
+    assert len(selected) == FIXTURE_POSTS
+    for entry in selected:
+        expected = (username, "an_alias") if entry.channel == username else (entry.channel,)
+        assert entry.post.own_usernames == expected
 
 
 async def test_limit_keeps_the_first_gate_posts_in_order(canonicalized: AsyncSession) -> None:
