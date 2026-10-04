@@ -399,7 +399,10 @@ By default it takes only posts with no `news` rows, so an interrupted run resume
 even with a cold cache. `--refresh` re-canonicalizes everything in scope.
 
 `--dry-run` counts the posts it would call and prices them from their character counts,
-without calling anything.
+without calling anything. The input side is counted from the real prompts. The output side
+is a flat 270 tokens per post: the mean `output_tokens` of the 1,805 non-replayed,
+successful canonicalizer calls in `canon_v3.llm_calls` is 267.7, rounded to the nearest 10
+(ADR-079, measured 2026-10-03).
 
 **It runs concurrent, default 8 in flight.** Sequentially, 1,836 calls at roughly three
 seconds each is about 90 minutes, and every prompt change pays that again — which would

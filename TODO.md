@@ -2,18 +2,6 @@
 
 ## Now
 
-- [ ] [phase 3] The dry-run output estimate is the measured mean (ADR-079). Measure the
-  mean `output_tokens` of the non-replayed, successful canonicalizer calls in
-  `canon_v3.llm_calls`, and set `ESTIMATED_OUTPUT_TOKENS_PER_POST` in
-  `src/meshbowl/pipeline/canon.py` to it, rounded to the nearest 10. Done when:
-  - the constant holds that value, and its comment names the schema, the number of calls
-    and the date of the measurement in place of the old derivation from the epic;
-  - the `--dry-run` paragraph of `docs/epics/canonicalizer.md` states the same figure
-    and source;
-  - any test that pins the old 350 is updated to the new value;
-  - the four checks in `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
-  If `canon_v3` is not in the database, stop and report; do not use another run.
-
 - [ ] [phase 3] `canon run` charges every paid call (ADR-087, amends ADR-066). In
   `Canonicalize._absorb` (`src/meshbowl/pipeline/canon.py`) move the
   `self._budget.charge(result.cost_usd)` block, with its `BudgetExceeded` handling, to

@@ -104,10 +104,11 @@ SEED_COMMAND = "meshbowl facets seed"
 #: characters of post text came to roughly 325,000 tokens. Used only by ``--dry-run``.
 CHARS_PER_TOKEN = 2.4
 
-#: Output tokens a post is assumed to produce, for ``--dry-run`` only. Derived from the
-#: epic's own figures rather than guessed: ~$0.28 uncached for 1,836 posts, of which the
-#: input side accounts for ~$0.16, leaving ~644,000 output tokens over 1,836 posts.
-ESTIMATED_OUTPUT_TOKENS_PER_POST = 350
+#: Output tokens a post is assumed to produce, for ``--dry-run`` only. Measured, not
+#: derived (ADR-079): the mean ``output_tokens`` of the 1,805 non-replayed, successful
+#: canonicalizer calls in ``canon_v3.llm_calls`` is 267.7, rounded to the nearest 10.
+#: Measured 2026-10-03.
+ESTIMATED_OUTPUT_TOKENS_PER_POST = 270
 
 #: The slug an unplaceable item lands on. Its share is the honest measure of how
 #: much of this corpus is not tech news at all (ADR-064).

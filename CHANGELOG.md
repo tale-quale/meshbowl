@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-10-03 — The dry-run output estimate is the measured mean
+
+ADR-079. `canon run --dry-run` assumed 350 output tokens per post, a figure derived from the
+epic's cost estimate. It now assumes 270, measured on the latest full run.
+
+### The measurement
+
+`canon_v3.llm_calls`, stage `canonicalizer`, measured 2026-10-03.
+
+| Calls | Count | Mean `output_tokens` |
+|---|---|---|
+| Not replayed, successful | 1,805 | **267.7** (483,178 tokens) |
+| Not replayed, failed | 14 | 4,000.0, the cap |
+| Replayed from the cache | 451 | 25.2 |
+
+Only the first row feeds the constant. 267.7 rounds to 270.
+
+### What changed
+
+- `ESTIMATED_OUTPUT_TOKENS_PER_POST` in `pipeline/canon.py` is 270, down from 350. Its
+  comment names the schema, the 1,805 calls and the date.
+- The `--dry-run` paragraph of `docs/epics/canonicalizer.md` states the same figure and source.
+- No test pinned 350, so no test changed.
+
+395 tests pass, unchanged. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-03 — `llm_call_failed` logs the attempts actually made
 
 ADR-080. The `llm_call_failed` line reported `attempts=3` for every failed call. It now
