@@ -1,5 +1,62 @@
 # Changelog
 
+## 2026-10-04 — Cheaper endpoints for the second try, measured
+
+ADR-096. A measurement only: no code changed, and `configs/models.yaml` is unchanged. The
+choice of provider is the owner's and is not made here.
+
+### The endpoint list
+
+Read live from the OpenRouter endpoints API of `deepseek/deepseek-v4.1-flash` on 2026-10-04:
+30 endpoints. One typical second call is 1,430 input and 320 output tokens. Five endpoints
+with structured outputs are cheaper than DeepInfra for that call. The three cheapest were
+measured.
+
+| Provider | Quantization | In / out, USD per Mtok | Typical call | Measured |
+|---|---|---|---|---|
+| InferenceNet | unknown | 0.025 / 0.30 | $0.000132 | yes |
+| Decart | fp4 | 0.09 / 0.18 | $0.000186 | yes |
+| Sail Research | fp4 | 0.08 / 0.40 | $0.000242 | yes |
+| Morph | fp8 | 0.058 / 0.50 | $0.000243 | no |
+| Wafer | unknown | 0.05 / 0.60 | $0.000264 | no |
+| DeepInfra, the baseline | fp8 | 0.14 / 0.42 | $0.000335 | `canon_v4` |
+
+### The runs
+
+For each provider: `provider_order` of `canonicalizer_retry` set to it alone in the working
+copy, the frozen corpus loaded into a fresh scratch schema, `canon run --max-usd 0.20`.
+Schemas: `inferencenet`, `decart`, `sail_research`. First calls came from the cache in every
+run. Each run tried the same 107 posts again; 2 of the 107 second calls came from the cache
+in every run.
+
+| Provider | Quantization | In / out | Posts tried again | Second answers accepted | Verified share of the schema | Failed second calls | Median latency | Cost of the second calls |
+|---|---|---|---|---|---|---|---|---|
+| DeepInfra (`canon_v4`) | fp8 | 0.14 / 0.42 | 107 | 106 | 99.9% (1,592 of 1,593) | 0 | 2.7 s | $0.0358 |
+| InferenceNet | unknown | 0.025 / 0.30 | 107 | 97 | 99.4% (1,592 of 1,602) | 9 | 2.9 s | $0.0238 |
+| Decart | fp4 | 0.09 / 0.18 | 107 | 106 | 99.9% (1,592 of 1,593) | 0 | 4.5 s | $0.0262 |
+| Sail Research | fp4 | 0.08 / 0.40 | 107 | 94 | 99.2% (1,573 of 1,586) | 12 | 4.5 s | $0.0427 |
+
+**How the cost is computed.** The price table is keyed by model id and holds DeepInfra's
+row, so the cost in `llm_calls` is wrong for the other three. Each cost above is the tokens
+of the real second calls in that schema's `llm_calls`, failed calls included, times that
+endpoint's live price. The latency is the median of the real, successful second calls.
+
+**What the numbers hide.**
+
+- A failed second call is billed. All 9 failures of InferenceNet and 8 of the 12 of Sail
+  Research hit the 4,000-token cap. They are $0.0111 of InferenceNet's $0.0238 and $0.0187
+  of Sail Research's $0.0427. Sail Research costs more than DeepInfra because of them.
+- The endpoints count tokens differently for the same prompts. For 105 real calls DeepInfra
+  billed 152,053 input tokens and Decart 218,518, 44% more. So Decart saves 27% against
+  DeepInfra, not the 44% its typical-call price suggests.
+- Decart had 2 rate-limit retries (HTTP 429). Both calls succeeded on a later attempt.
+- The Sail Research row is from two passes. In the first pass 17 second calls failed with
+  `getaddrinfo failed`, a DNS error on this machine, and never reached the provider. A
+  `--refresh` pass re-attempted the 29 failed calls: 17 succeeded and 12 failed again (8 at
+  the cap, 3 with truncated JSON, 1 read error). The first pass had 12 provider failures
+  too. The row counts one pass of failures; both passes together cost $0.0632.
+- Each provider was measured once, on 107 posts. A difference of a few posts is not proof.
+
 ## 2026-10-04 — A post with an unverified quote gets a second try on DeepSeek V4.1 Flash
 
 ADR-094, ADR-095. Qwen3.7 Flash still answers every post. When its answer holds a quote the
