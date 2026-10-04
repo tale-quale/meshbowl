@@ -11,6 +11,9 @@ Status values: **accepted** (decided, may not be built yet), **superseded**.
 ## Product
 
 ### ADR-001 — Editorial desk without an editor · accepted
+
+**Short:** One curated channel corpus, cross-channel ranking, one digest for everyone; zero user setup. Rejected: a personal filter over channels the user adds (no value before the user works).
+
 One curated channel corpus, cross-channel ranking, one digest for everyone. The
 user does zero setup before first value.
 
@@ -19,6 +22,9 @@ channels the user adds themselves, which means the product is worthless until th
 user does work. Ours answers the first message with finished text.
 
 ### ADR-002 — Public web preview as source, behind an adapter · accepted
+
+**Short:** Scrape `t.me/s/<channel>` behind a `SourceAdapter`; no Telethon/MTProto in v1 (account-ban risk). Forward and comment counts are not available.
+
 Scrape `https://t.me/s/<channel>`. No Telethon/MTProto in v1. The scraper sits
 behind a `SourceAdapter` contract: channel + range → normalized posts.
 
@@ -29,6 +35,9 @@ timestamp, views, per-emoji reactions, subscriber count, `?before=` pagination.
 Not available: forward counts, comment counts.
 
 ### ADR-003 — The unit is a news item, not a post · accepted
+
+**Short:** The unit is a news item, not a post: the canonicalizer returns an array of items per post. Rejected: post-level units (a multi-news post pollutes every cluster).
+
 The canonicalizer returns an array of news items per post — usually one, sometimes
 five. Each has its own canonical sentence, facets and entities. The link still
 points at the whole post.
@@ -37,10 +46,16 @@ points at the whole post.
 and robotics. A post-level unit inherits every tag and pollutes every cluster.
 
 ### ADR-004 — A pipeline, not a multi-agent system · accepted
+
+**Short:** A deterministic pipeline with LLMs at four stages. Rejected: agentic loops, an orchestrator that decides.
+
 Deterministic ETL with LLMs at four stages. No agentic loops, no orchestrator
 making its own decisions.
 
 ### ADR-005 — Editor and Renderer are separate stages · accepted
+
+**Short:** Editor builds a neutral JSON skeleton; Renderer turns it into text. The split stays for later "voices".
+
 Editor produces a neutral JSON skeleton (what happened, why it matters, importance
 order, link whitelist). Renderer turns the skeleton into text.
 
@@ -48,12 +63,18 @@ order, link whitelist). Renderer turns the skeleton into text.
 skeleton is computed once and renders are cheap and numerous.
 
 ### ADR-006 — The renderer never writes URLs · accepted
+
+**Short:** The renderer writes markers `[1]`, `[2]`; code substitutes URLs from the whitelist. Rejected: the model writes URLs (losses).
+
 It emits markers `[1]`, `[2]`; code substitutes real URLs from the whitelist stored
 in `digest_item_sources`.
 
 **Why:** asking a generative model to emit URLs guarantees losses.
 
 ### ADR-007 — Digests are precomputed per topic and period · accepted
+
+**Short:** Digests are precomputed per topic and period; a user request is intent parsing plus a cache lookup.
+
 Cost is O(topics × periods), not O(users). A user request is intent parsing plus a
 cache lookup.
 
@@ -62,6 +83,9 @@ cache lookup.
 ## Metrics and ranking
 
 ### ADR-008 — Metrics captured at fixed post ages · accepted
+
+**Short:** Metrics are captured at post ages +1h, +6h, +24h, +72h; `post_metrics.age_seconds` holds the real age.
+
 Snapshots at +1h, +6h, +24h, +72h. `post_metrics.age_seconds` records the actual
 age at capture.
 
@@ -70,6 +94,9 @@ weekly digest. Cron jitter means a "+24h" sample is never exactly 24h old, and t
 ranker needs to know how far off it was.
 
 ### ADR-009 — The ranking snapshot age is per-period, not global · accepted
+
+**Short:** The ranking snapshot age is per period: week ranks on +24h, day on +6h; the ER z-score is per (channel, snapshot age), with the baseline stored as of each day. Rejected: one global +24h rule (the daily digest ranks nothing recent).
+
 Week ranks on the +24h snapshot. Day ranks on +6h. The ER z-score is computed per
 (channel, snapshot age) — a +6h z-score and a +24h z-score are not one scale.
 `channel_stats.er_median_30d` / `er_mad_30d` are stored *as of each day*.
@@ -82,6 +109,9 @@ that was true then, not today's.
 *(Raised as D1; accepted 2026-09-24.)*
 
 ### ADR-010 — Rounding: reactions are exact, views and subscribers are not · accepted
+
+**Short:** Reactions are exact; views and subscribers are rounded and carry `is_rounded`.
+
 Measured across 957 reaction counts on the seed corpus: 6 were rounded, and only
 above 1000. Views were rounded in every sample (`8.9K`, `65.3K`). Rounded values
 carry an `is_rounded` flag.
@@ -90,6 +120,9 @@ carry an `is_rounded` flag.
 matter for subscriber counts and views, not reactions.
 
 ### ADR-011 — Attribution: first published, forwarders excluded · accepted
+
+**Short:** Attribution goes to the channel that published first, by the post's own timestamp; forwarders never win; tie-break lowest `channel_id`; a topic's priority channel overrides. Rejected: crawl order (arbitrary); "smallest channel" as default.
+
 Link to the channel that published the item first, by the post's own publication
 timestamp. A forwarding channel can never win first-publication. Tie-break for
 identical timestamps: lowest `channel_id`. Priority channel for a topic group
@@ -105,6 +138,9 @@ boring on purpose — it has to be replayable.
 *(Raised as D4; accepted 2026-09-24.)*
 
 ### ADR-012 — Ranking formula · accepted
+
+**Short:** Ranking score: 0.45·log1p(independent channels) + 0.25·z_er + 0.15·z_velocity + 0.05·authority + 0.10·recency − penalties; weights in config. Validation by graded NDCG@10, at most two fitted parameters. Rejected: fitting all five weights (overfitting); a full manual ordering.
+
 ```
 score = 0.45·log1p(independent_channels)
       + 0.25·clamp(z_er, -2, 3)
@@ -128,6 +164,9 @@ weights against fifteen labels is overfitting. Sensitivity is reported, not a
 single tuned number.
 
 ### ADR-013 — Cross-channel coverage is smoothed and independence-aware · accepted
+
+**Short:** Coverage enters as `log1p(count)`; channels with one `owner_group` count once; the signal needs ~40 channels. Rejected: a raw count (measures copy-paste speed).
+
 Coverage enters as `log1p(count)`, not a raw count. Channels sharing an
 `owner_group` count once. Target corpus size for this signal to be meaningful is
 ~40 channels; 14 is enough for the vertical slice, not for trusting it.
@@ -142,6 +181,9 @@ the sparse coverage counts this decision was written about are even more common.
 *(Raised as D2; accepted 2026-09-24.)*
 
 ### ADR-014 — Ads are detected by `erid` · accepted
+
+**Short:** Ads are detected by the `erid` token, flagged and penalized in ranking, never dropped from storage.
+
 Russian law requires an `erid` token on paid posts. Detection is a regex; ad posts
 are flagged and penalized in ranking, never dropped from storage.
 
@@ -154,6 +196,9 @@ How the pipeline implements this: ADR-049.
 ## Deduplication and clustering
 
 ### ADR-015 — Two-stage dedup with hard signals first · accepted
+
+**Short:** Two-stage dedup: hard signals first (forward origin, shared links, arxiv IDs, repos, entities), then embeddings in pgvector over 7–10 days; `join_reason` records the signal.
+
 Stage 1, exact: a shared forward origin, shared external links, arxiv IDs, github
 repos, domain+slug, named entities. Stage 2: embeddings and incremental clustering
 in pgvector over a 7–10 day sliding window. `cluster_news.join_reason` records
@@ -166,6 +211,9 @@ needed. Recording the join reason is what lets the eval harness attribute a bad
 merge to the signal that caused it.
 
 ### ADR-016 — Embed the canonical sentence, never the raw post · accepted
+
+**Short:** Embed the canonical sentence with Qwen3-Embedding-0.6B; the model name is stored per row. Rejected: embedding the raw post (footers and emoji poison the vector).
+
 Embedder: Qwen3-Embedding-0.6B, 1024 dimensions. `news.embedding_model` stores the
 model name per row; changing the model means re-indexing the whole base.
 
@@ -173,6 +221,9 @@ model name per row; changing the model means re-indexing the whole base.
 the vector — two posts can collapse together because they share a footer.
 
 ### ADR-017 — Two clustering thresholds, chosen by asymmetric cost · accepted
+
+**Short:** Two clustering thresholds: `t_high` auto-merges at ~0.95 precision, `t_low` auto-rejects, an LLM arbiter takes the band between. Rejected: max-F1 (a false merge costs more than a false split); random pair sampling for labels.
+
 `t_high` auto-merges, `t_low` auto-rejects, and the band between goes to a cheap
 LLM arbiter. `t_high` is set at ~0.95 precision rather than at max F1.
 
@@ -195,6 +246,9 @@ boundary.
 ## Classification
 
 ### ADR-018 — Four facet axes · accepted
+
+**Short:** Four facet axes: `domain` (max 3), `industry`, `event_type` (single), `geo` (single); English slugs; the LLM assigns them inside the canonicalizer call. Rejected: a flat tag list; entity-level values such as "LLM" as facets.
+
 - `domain` — multi-valued, max 3: ai, software, hardware, chips, telecom, crypto,
   robotics, biotech, space, energy, transport, science
 - `industry` — multi-valued, usually empty: medicine, finance, education, defense,
@@ -224,10 +278,16 @@ axis when the model names a value the vocabulary does not have.
 *(Raised as Q1; `geo` proposed by Claude and accepted 2026-09-24.)*
 
 ### ADR-019 — Per-assignment confidence · accepted
+
+**Short:** Each facet assignment has a confidence; `topics.min_confidence` sets the bar per topic.
+
 `news_facets.confidence`. Narrow digests demand high confidence; broad ones stay
 generous. `topics.min_confidence` sets the bar per topic.
 
 ### ADR-020 — Vocabulary grows only through an admin decision · accepted
+
+**Short:** The vocabulary grows only by an admin decision, after ≥5 items from ≥3 channels in 14 days; the model only proposes, into `tag_candidates`.
+
 The model must choose from the live vocabulary. Anything else goes to
 `proposed_tags` with a justification and accumulates in `tag_candidates`.
 Promotion requires ≥5 items from ≥3 distinct channels within 14 days, **and** an
@@ -238,6 +298,9 @@ Phase 3 starts collecting the evidence (ADR-064, ADR-066): the canonicalizer wri
 replay cannot inflate the threshold. The queue, the decision and the backfill stay phase 8.
 
 ### ADR-021 — Near-duplicate check before promotion · accepted
+
+**Short:** Before promotion a candidate is compared with existing facet values; a near-duplicate becomes an alias; an accepted value gets a mandatory backfill.
+
 Embed the candidate name plus its example items, compare against existing facet
 value centroids. Above threshold the candidate becomes an alias, not a new value.
 The admin queue shows: "5 items proposed X. Nearest existing: Y (0.71).
@@ -249,6 +312,9 @@ four separate values within a week. Without backfill a new value has no history 
 its first digest is empty.
 
 ### ADR-064 — An unknown domain becomes `other`, never a dropped post · accepted
+
+**Short:** An unknown domain becomes `other`, with the model's proposal in `tag_candidates`; fallbacks: `event_type` → `other`, `geo` → `global`, `industry` → dropped. Rejected: dropping or filtering off-topic posts (loses information, hides filter mistakes); forcing a wrong domain.
+
 `domain` gains a twelfth-plus-one value, `{slug: other, label_ru: "Другое"}`. When the
 canonicalizer wants a domain the live vocabulary does not have, the item is assigned
 `other` and the model's own proposal goes to `tag_candidates` alongside it. The post is
@@ -295,6 +361,9 @@ first; the evidence phase 3 collects is the same either way.
 ADR-020 and ADR-021 intact.)*
 
 ### ADR-022 — Channel identity is the canonical username · accepted
+
+**Short:** Channel identity is the canonical username from `data-post`, lowercased; alternates go to `channel_aliases`.
+
 `t.me/s/zadrot` serves posts whose `data-post` attributes read `remedia/…`:
 `zadrot` and `remedia` are two usernames for one channel, as are `d_code` and
 `kod_ru`. Canonical identity is resolved from `data-post` on first contact;
@@ -308,6 +377,9 @@ clusters. Telegram tells us the canonical name for free, so this needs no heuris
 *(Raised as N1; confirmed 2026-09-24. 16 supplied URLs resolve to 14 channels.)*
 
 ### ADR-023 — Channel role is derived, reviewed, and never gates ingestion · accepted
+
+**Short:** Channel role is derived from 30-day counters plus one LLM profile pass per month, reviewed by the admin, and never gates ingestion. Rejected: a hand-set label (goes stale); gating ingestion by role (stops the data that would overturn it).
+
 `channels.role` ∈ {news, corporate, forwarder, community, mixed}, with
 `role_source` recording whether a human overrode it.
 
@@ -341,12 +413,18 @@ cross-channel coverage double-counts the subject as a witness.
 ## Query and output
 
 ### ADR-024 — Query resolution runs two paths · accepted
+
+**Short:** Query resolution runs two paths: a facet filter where the query maps cleanly, vector search always, then merge and re-rank.
+
 Where the query maps cleanly onto facets, filter; always, vector search over news
 items; then merge and re-rank.
 
 **Why:** people do not speak in our tags.
 
 ### ADR-025 — Cache-miss policy · accepted
+
+**Short:** Cache miss: ~10 catalogue topics; above a confidence threshold serve the cached digest, below it build an ad-hoc digest from the vector path, rate-limited; every query is logged to `topic_demand`.
+
 v1 publishes a catalogue of ~10 topics. The query parser maps a query to the
 nearest with a confidence. Above threshold, serve the cached digest. Below, build
 an ad-hoc digest from the vector path — one Editor and one Renderer call,
@@ -359,6 +437,9 @@ catalogue then grows from measured demand rather than from guesses.
 *(Raised as D5; accepted 2026-09-24.)*
 
 ### ADR-026 — Digest format · accepted
+
+**Short:** Digest format: week 7±2 items of 90–130 words, day 4±1 items of 60–80 words; at most three extra links; rendered output capped at 3,800 characters.
+
 - **Week:** 7±2 items, 90–130 Russian words each. **Day:** 4±1 items, 60–80 words.
 - Per item: bold headline ≤70 chars, then what happened / why it matters / one
   number if one exists.
@@ -373,6 +454,9 @@ Russian words is roughly 5,500 characters — it would overflow.
 *(Raised as Q4; accepted 2026-09-24.)*
 
 ### ADR-027 — Periods: day and week only; week is rolling · accepted
+
+**Short:** Periods are day and week; the week is a rolling 7 days rebuilt daily, plus a Monday edition. Rejected: monthly digests in v1 (deferred).
+
 The weekly digest is recomputed daily at 08:00 over a rolling 7 days, with a
 calendar-week edition on Monday at 09:00. Monthly digests are deferred.
 
@@ -383,6 +467,9 @@ means anything and doubles the digest matrix for no early value.
 *(Raised as Q5; accepted 2026-09-24.)*
 
 ### ADR-028 — Validator normalizes before matching · accepted
+
+**Short:** The validator matches names and numbers against the skeleton over normalized forms: lemmas, numerals, transliteration. Rejected: plain substring matching (false alarms).
+
 Every proper noun and number in the rendered text must appear in the skeleton, and
 every link must be in the whitelist — but matching runs over normalized forms. The
 skeleton carries explicit `allowed_entities` and `allowed_numbers`; the validator
@@ -400,6 +487,9 @@ switched off within a week.
 ## Infrastructure
 
 ### ADR-029 — Polite scraping · accepted
+
+**Short:** Polite scraping: one global token bucket at ~0.3 req/s, a per-host circuit breaker on throttle signals, a daily request budget. Rejected: per-channel parallelism; UA rotation (evasion).
+
 One **global** token bucket at ~0.3 req/s, not per-channel parallelism — a full
 sweep of 14 channels takes ~45s. HTTP/2, one connection pool, a plain realistic
 user agent, `Accept-Language: ru`. No UA rotation.
@@ -421,6 +511,9 @@ fetches in a row, for the same reason ADR-050 requires three silent ones.
 *(Raised as Q7; accepted 2026-09-24.)*
 
 ### ADR-030 — Crawl and snapshot cadence · accepted
+
+**Short:** New-post sweep every 30 min per channel; a 10-min worker batches due metric snapshots by channel.
+
 New-post sweep every 30 min per channel. A worker every 10 min finds posts whose
 +1h/+6h/+24h/+72h mark has come due and batches them by channel — one page fetch
 covers up to 20 posts, so many due snapshots collapse into one request. Subscriber
@@ -430,10 +523,16 @@ count is taken from the page header on the day's first fetch, at no extra cost.
 page holds 5–20 posts, so a 30-minute sweep cannot miss posts.
 
 ### ADR-031 — Page size is never assumed · accepted
+
+**Short:** Pagination follows observed message ids; page size is never assumed.
+
 Pagination is driven by observed message ids. Pages carrying media albums return as
 few as 5 posts where text-only pages return 20.
 
 ### ADR-032 — Post text excludes nested text nodes · accepted
+
+**Short:** Post text is extracted inside each message container and excludes nested link-preview and reply-quote text.
+
 Extraction is scoped inside each `tgme_widget_message` container, excluding
 link-preview and reply-quote text, which nest their own `tgme_widget_message_text`
 nodes. One channel in the seed corpus shows 7 posts against 11 text blocks.
@@ -442,6 +541,9 @@ nodes. One channel in the seed corpus shows 7 posts against 11 text blocks.
 wrong assumption, and the parser is the most fragile component in the system.
 
 ### ADR-033 — LLM provider and model pinning · accepted
+
+**Short:** OpenRouter; models pinned to dated versions; provider pinned with `allow_fallbacks: false`; every call logged to `llm_calls`; an `LLMProvider` interface. Rejected: floating aliases; unpinned providers (8× price spread, some without structured outputs). Amended by ADR-069 for the canonicalizer.
+
 OpenRouter, separate key, `.env` gitignored from the first commit. Models pinned to
 dated versions, never floating aliases. Provider pinned via `provider.order` with
 `allow_fallbacks: false`. Prompt caching with static content first. Every call
@@ -469,6 +571,9 @@ return about 9% of them as content. The table above is also out of date: the
 ADR-069 records where it could not be kept.
 
 ### ADR-034 — No batch endpoints in v1 · accepted
+
+**Short:** No batch endpoints in v1; the interface stays batch-capable. Rejected: batch now (dearer on the cheap tier, 24h SLA).
+
 Keep the `LLMProvider` interface batch-capable; ship v1 synchronous.
 
 **Why:** the cheap tier's batch endpoint is *more expensive* than its sync endpoint
@@ -479,6 +584,9 @@ runs to 24h, which a daily 08:00 digest cannot absorb.
 *(Raised as D6; accepted 2026-09-24.)*
 
 ### ADR-035 — Stack · accepted
+
+**Short:** Stack: Python 3.12+, aiogram 3, Postgres + pgvector, Redis, arq, Docker Compose, httpx + selectolax, FastAPI + SQLAdmin; enum-like columns are text with CHECK; SQLAlchemy `<2.1`; no `.python-version`. Rejected: APScheduler; Go for the scraper; native PG enums.
+
 Python 3.12+, aiogram 3, Postgres + pgvector, Redis, arq, Docker Compose. Scraping:
 httpx + selectolax. Admin: FastAPI + SQLAdmin, plus mirrored bot commands for edits
 from a phone. Target deployment: home Debian server; development on a laptop.
@@ -497,6 +605,9 @@ duplicate extra name that uv refuses to parse.
 `python` in the project directory. The version floor lives in `requires-python`.
 
 ### ADR-044 — Local service lifecycle and the port variable · accepted
+
+**Short:** `postgres` and `redis` restart `unless-stopped`; `app` does not. `POSTGRES_PORT` is read twice, so free the host port rather than change the variable.
+
 `postgres` and `redis` carry `restart: unless-stopped`, so the data services come back
 after a host reboot or a Docker restart without anyone running `compose up` again. The
 `app` service deliberately does not: its command is `sleep infinity` and workers are
@@ -512,6 +623,9 @@ over changing the variable: that keeps the compose file identical to the server'
 *(Accepted 2026-09-28, while standing up the first local environment.)*
 
 ### ADR-045 — `mypy --strict` is a gate on `src/meshbowl`, and JSONB types follow their producer · accepted
+
+**Short:** `mypy --strict` on `src/meshbowl` is a gate; a JSONB column takes its producer's type, else `dict[str, Any]` with the phase that will tighten it. Rejected: per-module `strict = false`; guessed shapes for unbuilt phases; `tests/` in the gate.
+
 `mypy src/meshbowl` must exit 0 before a task is complete. `strict` has been configured
 in `pyproject.toml` since phase 0, but `db/models.py` never passed it — 7 `type-arg`
 errors on bare `dict` / `list` in JSONB columns — so the check reported noise and gated
@@ -535,6 +649,9 @@ phase that has to honour it, and was never designed.
 *(Accepted 2026-09-28, from the phase 0 entry in `## Discovered`.)*
 
 ### ADR-046 — The decision log lives in `docs/epics/` · accepted
+
+**Short:** The decision log lives at `docs/epics/decision-log.md`. Rejected: `docs/decisions.md` (the workflow skills read `docs/epics/`).
+
 `docs/decisions.md` is now `docs/epics/decision-log.md`. `PLAN.md`, `README.md` and
 `readme.txt` point at the new path. The `CHANGELOG.md` line recording what the phase 0
 commit shipped is left as written, because it describes that commit correctly.
@@ -548,6 +665,9 @@ sessions have no reason to open.
 *(Accepted 2026-09-28.)*
 
 ### ADR-048 — A content hash decides when a stored post changed · accepted
+
+**Short:** `posts.content_sha256` over the parsed content fields decides when a stored post changed; a new hash resets `canonicalized_at`; a NULL stored hash is only filled in. Rejected: `raw_html_sha256` for this (moves with view counts); capturing the `edited` label (no timestamp).
+
 `posts.content_sha256` holds a sha256 over the parsed fields the canonicalizer reads:
 `text`, `links`, `media_kinds`, `is_forward`, `fwd_from_username`, `fwd_from_msg_id`.
 The collector computes it from `RawPost`, so every adapter gets it without being able
@@ -588,6 +708,9 @@ fetches seconds apart; a hash over the parsed content fields matched for 35 of 3
 together because they are one question.)*
 
 ### ADR-049 — The collector writes `is_ad` and `erid` · accepted
+
+**Short:** The collector fills `is_ad` and `erid` by scanning text and links for an `erid` token. Rejected: a legal-disclosure text rule (adds nothing); text only (misses half the ads); detection in an adapter.
+
 `upsert_posts` fills `posts.is_ad` and `posts.erid` from the parsed post. It scans
 `RawPost.text` first, then each entry of `RawPost.links`, for `erid` followed by `:`
 or `=` and a token of 6-64 characters from `[A-Za-z0-9_-]`, case-insensitive.
@@ -619,6 +742,9 @@ corpus grows toward the ~40 channels of ADR-013.
 *(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`.)*
 
 ### ADR-050 — Silence is a throttle signal, after three in a row · accepted
+
+**Short:** A fetch with no response counts per host; the third in a row trips the breaker as `no_response`; `throttle_signal` is written only on the tripping fetch. Rejected: trip on the first failure (noise skips the sweep).
+
 A fetch that produces no response at all — connect or read timeout, connection
 reset, DNS failure — counts toward a per-host failure counter in Redis. On the third
 consecutive failure the counter resets and the circuit breaker trips with a new
@@ -653,6 +779,9 @@ number, and `fetch_log` now carries what is needed to revisit it.
 *(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`. Extends ADR-029.)*
 
 ### ADR-051 — The parser repairs Telegram's double-escaped hrefs · accepted
+
+**Short:** The parser unescapes each `href` one further level, because `t.me/s` double-escapes `&`. Nothing else about a link changes. Rejected: touching the forward href (no query string there).
+
 `_links` unescapes the `href` one further level after reading it. `t.me/s` writes
 query separators as `&amp;amp;`. The HTML parser decodes that once, correctly, leaving
 `&amp;` in the value. Without a second decode the stored URL is not the published URL:
@@ -683,6 +812,9 @@ there. The change is confined to where the evidence is.
 session, while measuring ADR-049.)*
 
 ### ADR-056 — `db/models.py` declares every index, and a test proves the migrations agree · accepted
+
+**Short:** `db/models.py` declares every index, also raw-SQL ones; a test compares `alembic upgrade head` with the models. Rejected: excluding the index in `env.py` (models stay wrong); `alembic check` as a manual step.
+
 `db/models.py` is the authoritative description of the schema. Every index the
 migrations create is declared there too, including ones a migration has to write as raw
 SQL because SQLAlchemy has no construct for them. `news.embedding`'s HNSW index is the
@@ -717,6 +849,9 @@ operations, 192 tests pass and `mypy src/meshbowl` exits 0. Suite time 12.81s ag
 *(Accepted 2026-09-28, from the phase 0 entry in `## Discovered`.)*
 
 ### ADR-057 — A slow page is a throttle signal, after three in a row · accepted
+
+**Short:** A slow page trips the breaker only after three in a row (`detection.slow_consecutive`); slow fetches stay out of the baseline; the capture manifest records `duration_ms`. Rejected: an absolute millisecond floor; one shared threshold with silence; a signal on a non-tripping fetch.
+
 `slow_response` stops tripping the circuit breaker on its own. A fetch slower than
 `detection.slow_factor` times the rolling median counts toward a per-host consecutive
 counter held in the breaker store; on the third in a row the counter resets and the
@@ -772,6 +907,9 @@ against the sweep's 0.3 req/s, so sweep data does not answer questions about it.
 follows ADR-050.)*
 
 ### ADR-059 — The check list names the commands, not a test count · accepted
+
+**Short:** The check list names the commands, not a test count; the count lives in `CHANGELOG.md`. Rejected: a count in `CLAUDE.md` (drifted); a machine-checked floor (guards nothing new).
+
 The `## Checks` block in the project `CLAUDE.md` lists `uv run pytest` with no number
 beside it. The per-change count lives in `CHANGELOG.md`, one line per entry, and
 nowhere else.
@@ -792,6 +930,9 @@ step is the design that just failed.
 *(Accepted 2026-09-28, from the phase 0 entry in `## Discovered`.)*
 
 ### ADR-060 — A tolerated silent fetch logs at warning, a tolerated slow one at info · accepted
+
+**Short:** A tolerated silent fetch logs at warning, a tolerated slow one at info, because only the silent one loses the rest of a channel. Rejected: one helper for both; both at one level; a signal on the tolerated fetch.
+
 `record_no_response` emits `silent_fetch_tolerated` — host, consecutive count, threshold
 and the error text — every time it counts a failure without opening the breaker. The
 level is **warning**, one step above the `slow_fetch_tolerated` line of ADR-057.
@@ -828,6 +969,9 @@ two neighbouring methods, and only a test on both prevents the next one.
 follows ADR-057.)*
 
 ### ADR-065 — The LLM cache is a provider decorator, and every call is logged · accepted
+
+**Short:** The LLM cache is a `CachedProvider` decorator; every call writes one `llm_calls` row, cache hits too; only validated answers are cached; prices live in one map keyed by model id. Rejected: a cache inside the provider or inside each stage; the provider's reported cost.
+
 `CachedProvider` wraps any `LLMProvider` and satisfies the same Protocol, so the cache is
 composed in at the call site — `CachedProvider(OpenRouterProvider(...))` — rather than
 built into the provider or into each stage. Every call writes one `llm_calls` row,
@@ -863,6 +1007,9 @@ stage naming a model with no price raises at load time.
 follows ADR-033.)*
 
 ### ADR-066 — A canonicalization run is concurrent, capped in dollars, and replaces per post · accepted
+
+**Short:** `canon run` sends 8 requests in flight, stops at `--max-usd`, replaces news per post in a transaction, and recomputes tag-candidate counts. Rejected: sequential calls (90 minutes); replace per snapshot (wipes other channels); incremented counts.
+
 `canon run` sends 8 requests in flight by default, stops when a running cost total
 crosses `--max-usd`, and replaces news one post at a time inside a transaction per post.
 
@@ -893,6 +1040,9 @@ promotion threshold is worthless if a replay inflates the numbers it is measured
 *(Accepted 2026-09-29, from the phase 3 brainstorming session.)*
 
 ### ADR-067 — Ruff is in the gate, and the formatter leaves Markdown alone · accepted
+
+**Short:** `ruff check .` and `ruff format --check .` are in the gate; `line-length = 100`; the formatter skips `*.md`. Rejected: lint only; dropping ruff; formatting Markdown; a hook or CI. Amended by ADR-068.
+
 `## Checks` in `CLAUDE.md` gains two commands, `uv run ruff check .` and
 `uv run ruff format --check .`, and both must exit 0 for a task to be done.
 `[tool.ruff.format]` excludes `*.md`.
@@ -943,6 +1093,9 @@ RUF001 and RUF002. Everything else in this entry is unchanged.
 *(Accepted 2026-09-29, from the phase 0 `## Discovered` brainstorming session.)*
 
 ### ADR-068 — Cyrillic is allowed to look like Latin · accepted
+
+**Short:** `allowed-confusables` lists the 23 Cyrillic lookalike letters; RUF001–RUF003 stay on. Rejected: rewording the words; ignoring the rules outright; escaping each letter.
+
 `[tool.ruff.lint]` lists the 23 Cyrillic letters ruff treats as Latin lookalikes under
 `allowed-confusables`. RUF001, RUF002 and RUF003 stay selected, and keep their reach over
 every other script. Amends ADR-067.
@@ -987,6 +1140,9 @@ that file that had nothing to do with a Russian word.
 *(Accepted 2026-09-30, from the phase 3 implementation handover.)*
 
 ### ADR-069 — The canonicalizer runs Qwen3.7 Flash with thinking off · accepted
+
+**Short:** The canonicalizer runs `qwen/qwen3.7-flash` on Alibaba with reasoning off; the pin is provisional and has no dated version; the price table was re-verified. Rejected: DeepSeek V4 Flash (reasoning tokens, $10.62 per corpus); a `max_output_tokens` cap alone; raising the cost criterion.
+
 The canonicalizer stage moves from `deepseek/deepseek-v4-flash-0731` to
 `qwen/qwen3.7-flash`, pinned to the only endpoint that serves it, Alibaba, with
 `reasoning: {enabled: false}` on every request. `StageRouting` gains a `reasoning`
@@ -1076,6 +1232,9 @@ it is why ADR-072 records rather than decides. What it said:
 *(Accepted 2026-09-30, from the phase 3 corpus run.)*
 
 ### ADR-070 — A response is bounded in tokens and in time · accepted
+
+**Short:** A response is bounded: 4,000 output tokens and 120 s for the canonicalizer; truncation is not retried; the cap is in the cache key. Rejected: the cap alone; the deadline alone; a lower read timeout; fewer attempts.
+
 `StageRouting` gains `max_output_tokens` and `total_timeout_s`. The canonicalizer sets
 them to 4,000 tokens and 120 seconds. A response truncated at the cap is **not** retried.
 The effective cap goes into the cache key. Extends ADR-033 and ADR-037.
@@ -1132,6 +1291,9 @@ mask both problems by giving up sooner on failures that really are transient.
 *(Accepted 2026-09-30, from the phase 3 corpus run.)*
 
 ### ADR-071 — The fragment is mandatory, and the match tolerates typography · accepted
+
+**Short:** `fragment` is required and non-empty; a null now means the quote failed verification; the match normalizes typography and stays an exact substring; the model's text is stored. Rejected: null as a legal answer; a fragment derived in code; whitespace-only matching; a fuzzy match; `maxLength`.
+
 `fragment` joins the schema's `required` list with a non-empty string type, so the model
 can no longer omit it. Prompt rule 4 loses its null escape. The verification normalizes
 typography on both sides before the substring test. Implements the guard
@@ -1214,6 +1376,9 @@ the thing being guarded against.
 *(Accepted 2026-10-01, from the phase 3 fragment brainstorming session.)*
 
 ### ADR-072 — Where Qwen3.7 Flash fails, three other configurations are recorded, not used · accepted
+
+**Short:** `canon probe` re-asks three other configurations on posts that fail two SQL gates and writes the answers to a committed file under `eval/probes/`; nothing goes to `news`; `reasoning` joins the cache key. Rejected: thinking as a production fallback; a full-corpus A/B; probe answers in the database.
+
 A new `canon probe` command finds the posts the canonicalizer handled badly, asks three
 other configurations the same question, and writes every answer to
 `eval/probes/<snapshot>_<date>.jsonl`. It writes nothing to `news`. Qwen3.7 Flash stays the
@@ -1302,6 +1467,9 @@ and ADR-063 keeps the news layer as the one authority.
 *(Accepted 2026-10-01, from the phase 3 fragment brainstorming session, continued.)*
 
 ### ADR-073 — Instructions are English, the post keeps its language · accepted
+
+**Short:** Canonicalizer instructions are English; the post and `canonical_sentence` keep the post's language; the vocabulary shows slug plus `label_en`; the quote is one contiguous span. Rejected: sentences always Russian or always English; bare slugs; Russian labels; a per-language vocabulary; Jev for facets. Its "no schema text" part is superseded by ADR-074.
+
 Every instruction to the canonicalizer is in English; the post text and links are passed in
 their own language. `canonical_sentence` is written in the language of the post. The JSON
 schema leaves the instruction text and travels only as `response_format`. The vocabulary is
@@ -1366,6 +1534,9 @@ the full corpus run records `domain=other` against the 41.2% baseline.
 *(Accepted 2026-10-03, from the phase 3 prompt brainstorming session.)*
 
 ### ADR-074 — The schema text stays in the prompt · accepted
+
+**Short:** The JSON schema text stays at the end of the system prompt, compact, about 420 tokens a call. Rejected: no schema text (empty `domain` on most items); `minItems: 1` (not measured); a rule line naming `domain`; accepting the empty axis.
+
 The system part ends with the JSON schema again, as compact text under an English header.
 Supersedes ADR-073's "schema not repeated in the text". Everything else in ADR-073 stands:
 English instructions, `label_en`, the post's own language, one contiguous quote.
@@ -1411,6 +1582,9 @@ goes out as `response_format`.
 *(Accepted 2026-10-03, from the fixture run of the ADR-073 item.)*
 
 ### ADR-075 — The test database is dropped and recreated every session · accepted
+
+**Short:** The test database is dropped with `WITH (FORCE)` and recreated every pytest session. Rejected: rebuilding the `public` schema; rebuilding only on detected drift; building it with `alembic upgrade head`.
+
 `test_database_url` in `tests/conftest.py` drops `<db>_test` with `DROP DATABASE IF EXISTS
 … WITH (FORCE)` and creates it again at the start of every pytest session, then builds the
 schema as before: `CREATE EXTENSION IF NOT EXISTS vector` and `Base.metadata.create_all`.
@@ -1471,6 +1645,9 @@ breaks the first. Neither happens today.
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
+
+**Short:** The frozen corpus keeps raw HTML, a manifest and `posts.jsonl`, so a parser change can be replayed. Rejected: normalized rows only. Partly superseded by ADR-052: raw HTML is not committed.
+
 `eval/corpus/<snapshot_id>/` holds `raw/<channel>/<cursor>.html.gz` (exact bytes as
 fetched), `manifest.json` (URLs, timestamps, parser version) and `posts.jsonl`
 (normalized). Roughly 4 MB gzipped for 14 days; committed to the repo.
@@ -1485,6 +1662,9 @@ estimate no longer hold. Raw HTML is git-ignored; only `posts.jsonl` and
 `manifest.json` are committed. Everything else in this entry stands.
 
 ### ADR-037 — Deterministic replay via a content-addressed LLM cache · accepted
+
+**Short:** Replay through a content-addressed LLM cache under `eval/llm_cache/`, keyed by a hash of model, prompt, schema and params; misses are counted.
+
 Key = `sha256(model_id + prompt + schema + params)`, value = response JSON, stored
 under `eval/llm_cache/`. First run costs money; every replay is free and
 byte-identical. Cache misses are counted and reported.
@@ -1496,11 +1676,17 @@ ADR-065 says how it is built: a decorator over any `LLMProvider`, logging cache 
 `llm_calls` as well, and storing only a response that passed schema validation.
 
 ### ADR-038 — Gold labels are JSONL keyed by content hash · accepted
+
+**Short:** Gold labels are JSONL keyed by content hash or permalink. Rejected: database row ids (change on re-import).
+
 `eval/gold/*.jsonl`, one file per metric, each line `{id, label, labeled_at,
 labeler}`, keyed to `news.content_sha256` or a post permalink — never to database
 row ids, which change on re-import.
 
 ### ADR-039 — Metrics and the runner · accepted
+
+**Short:** `eval.run` replays the pipeline into a scratch schema and writes metrics with `n=`; `eval.diff` prints metric deltas and a text diff of the digests.
+
 `python -m eval.run --snapshot <id> --config <path>` replays the pipeline into a
 scratch schema, computes the metrics with `n=` beside each, and writes
 `eval/runs/<ts>.json`. `python -m eval.diff <a> <b>` prints metric deltas **and a
@@ -1513,6 +1699,9 @@ correctness, hallucination rate, facet precision, ranking quality (NDCG@10).
 it. That is the part people actually read.
 
 ### ADR-040 — Labeling is scoped to four hours · accepted
+
+**Short:** Labeling is scoped to four hours and ~120 labels over a 14-day corpus, two independent weeks; event recall is labeled from a candidate list. Rejected: recall from memory (3× slower).
+
 Freeze 14 days across all 14 channels — measured at 200–320 posts/day, so roughly
 2,800–4,500 posts and ~$0.35 to canonicalize in full. Two independent weeks: tune
 on one, check on the other.
@@ -1538,6 +1727,9 @@ optimistic end. `canonicalizer.md` holds the breakdown.
 *(Raised as Q8; accepted 2026-09-24.)*
 
 ### ADR-041 — First four test digests · accepted
+
+**Short:** The first four test digests: AI releases, Russian tech sector, AI in medicine, hardware and chips; chosen to break the schema.
+
 1. **ИИ: релизы моделей за неделю** — `domain=ai` + `event_type=release`. High
    volume, heavy duplication: the clustering stress case.
 2. **Российский техсектор** — `geo=ru`, all domains. Exercises the geo axis and
@@ -1555,6 +1747,9 @@ one value.
 *(Raised as Q6; accepted 2026-09-24.)*
 
 ### ADR-047 — Every field of `_probe_meta.json` is asserted, or declared unassertable · accepted
+
+**Short:** Every field of `_probe_meta.json` is asserted by a test or marked as capture provenance; `fwd` counts the forward container class. Rejected: unasserted expectation fields (two were silently wrong).
+
 The probe measurements captured with the 16 `t.me/s` fixtures are the parser's
 expectation, so each field is either checked by
 `test_fixture_parses_against_probe_measurements` or explicitly marked as capture
@@ -1588,6 +1783,9 @@ a parser change; it would not catch Telegram renaming the class.
 *(Accepted 2026-09-28, from the phase 1 entry in `## Discovered`.)*
 
 ### ADR-052 — Raw corpus HTML is kept on disk, not in git · accepted
+
+**Short:** Raw corpus HTML is git-ignored; `posts.jsonl` and `manifest.json` with a sha256 per raw file are committed. Rejected: committing everything (permanent size in every clone); database-only freezing (no parser replay).
+
 `eval/corpus/<id>/raw/` is git-ignored. `posts.jsonl` and `manifest.json` are
 committed. `manifest.json` carries a sha256 per raw file, so a local `raw/` can be
 checked against the `posts.jsonl` committed beside it.
@@ -1615,6 +1813,9 @@ twice this repository's entire history.
 *(Accepted 2026-09-28. Partly supersedes ADR-036.)*
 
 ### ADR-053 — Capture writes files; a separate command loads the database · accepted
+
+**Short:** `corpus capture` writes only files; `corpus load` inserts posts through `upsert_posts`. Rejected: writing posts during the crawl (a second writer to the same table).
+
 `meshbowl corpus capture` writes only to `eval/corpus/<id>/` and touches no database
 table, not even `fetch_log`. `meshbowl corpus load <id>` reads `posts.jsonl` and
 inserts posts, with an optional target schema. Load reuses `upsert_posts`, so
@@ -1637,6 +1838,9 @@ half way; a failure then leaves a resumable folder and an untouched database.
 *(Accepted 2026-09-28, with ADR-039's scratch schema reconfirmed.)*
 
 ### ADR-054 — The manifest is the resume journal · accepted
+
+**Short:** The manifest is the resume journal: each page is appended and flushed atomically; a re-run skips recorded pages. Rejected: a separate journal file.
+
 Every fetched page is appended to `manifest.json` and flushed before the next request
 is sent, written through a temp file and an atomic rename. Re-running `capture` on an
 existing snapshot id skips the `(channel, cursor)` pairs already recorded and
@@ -1651,6 +1855,9 @@ already records exactly the fields resume needs.
 *(Accepted 2026-09-28.)*
 
 ### ADR-055 — The window is filtered in the normalized file, not in the stored bytes · accepted
+
+**Short:** The window filter applies to `posts.jsonl`, not to stored raw pages; `posts.jsonl` holds full `RawPost` with views and reactions, in a deterministic serialization. Rejected: trimming pages before storing.
+
 A channel's last page straddles the window boundary. `raw/` keeps the whole page as
 fetched; `posts.jsonl` keeps only the posts inside the window. `corpus verify`
 re-parses whole pages and applies the same filter before comparing.
@@ -1673,6 +1880,9 @@ between the two.
 *(Accepted 2026-09-28.)*
 
 ### ADR-058 — One capture owns a snapshot, and says so in a heartbeat · accepted
+
+**Short:** One capture owns a snapshot through `capture.lock` with a heartbeat; a marker younger than 120 s blocks a second capture; `verify` reports orphan raw files. Rejected: a `--force` flag; merging manifests; a process-id check; several workers.
+
 `corpus capture` writes `capture.lock` into the snapshot root: JSON holding the host,
 the process id, `started_at` and `heartbeat_at`, flushed through a temp file and an
 atomic rename like the manifest beside it. The heartbeat is refreshed once per page,
@@ -1727,6 +1937,9 @@ source instead.
 *(Accepted 2026-09-28, from the phase 2 entry in `## Discovered`. Refines ADR-054.)*
 
 ### ADR-061 — A complete snapshot is read-only, and `finished_at` says the corpus is complete · accepted
+
+**Short:** A complete snapshot is read-only: `run` checks completeness from `stops` before writing, identical manifest writes are skipped, `finished_at` is stamped only when complete. Rejected: refusing to run on a finished manifest (needs a flag); a second `completed_at` field.
+
 Two changes to `Capture.run`, one to `Snapshot.write_manifest`.
 
 `run` decides completeness before it writes anything. A manifest whose `channels` are
@@ -1792,6 +2005,9 @@ problems, and all 14 channels carry `window_edge`. So the drift was confined to
 ADR-058, and corrects a field ADR-057 made visible.)*
 
 ### ADR-062 — The corpus is half the size every estimate assumed · accepted
+
+**Short:** Measured corpus: 164 pages, 1,839 posts, 131 posts/day, 3.78 MB raw, about $0.14 to canonicalize; half of every estimate. ADR-013, ADR-040 and ADR-052 stand. Rejected: a 28-day window or more channels to restore volume; a test on the documented rates.
+
 The real 14-day capture of all 14 channels is **164 pages and 1,839 posts** — 131
 posts/day, 3.78 MB of gzipped raw HTML (20.2 MB plain), a 2.75 MB `posts.jsonl`, and
 about 14 minutes of crawling at 1 req/5s inside a 20-minute wall clock that held two
@@ -1850,6 +2066,9 @@ from crawling.
 ADR-040, ADR-052 and ADR-013; overturns none of them.)*
 
 ### ADR-063 — The news layer lives in the database; its export is not committed · accepted
+
+**Short:** The canonicalizer writes the news layer to the database; `canon export` dumps sorted JSONL for byte comparison; `eval/exports/` is git-ignored. Rejected: a file as the primary store (a second loader); committing the export (grows with the channel count).
+
 The canonicalizer reads `posts` rows and writes `news`, `news_facets`, `entities`,
 `news_entities` and `tag_candidates`. `meshbowl canon export` dumps those rows as sorted
 JSONL, and that dump is what the "byte-identical twice" criterion compares.
@@ -1891,10 +2110,16 @@ git-size reasoning parallels ADR-052.)*
 ## Scope and legal
 
 ### ADR-042 — Out of scope for v1 · accepted
+
+**Short:** Out of scope for v1: voice stylization, audio, multi-language, mini app, payments, personalization, Telethon, Go.
+
 Voice stylization, audio, multi-language, mini app, payments, per-user
 personalization, Telethon, Go.
 
 ### ADR-043 — We do not republish posts · accepted
+
+**Short:** We do not republish posts; a digest is original text plus a link to the source.
+
 A digest is original text plus a link to the source.
 
 **Why:** cleaner legally, and better as a product.
