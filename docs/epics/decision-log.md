@@ -721,6 +721,18 @@ line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
 
 **Short:** The entries dated 2026-10-04 while the local clock read 2026-10-03 18:51 are correct: the machine is on Pacific time, the code stamps with `datetime.now(UTC)`, and 18:51 PDT is 01:51 UTC the next day. Rejected: rewriting the dates to local time (the probe file name carries the same UTC date).
 
+### ADR-090 — `canon run` also prints the totals of the whole schema · accepted
+
+**Short:** After the pass line, `canon run` prints one line read from the schema: all items, the verified share and the `domain=other` share; the pass line and `CanonReport` keep their per-pass meaning. Rejected: leaving it (pass 2 of `canon_v3` printed "12 items, 91.7% verified" for 13 retried posts while the schema held 1,575 items at 93.2%, found only by SQL); making the pass line cumulative (a cache hit is still a post of this pass, and the per-pass cost and call counts are what a retry is judged on).
+
+### ADR-091 — The forward share of `cyberpolice_rus` waits for the role queue · dropped
+
+**Short:** No work on `cyberpolice_rus` being 40% forwards: the figure is 4 of 10 posts on one sampled page, and the channel-role queue of phase 8 measures every channel on real counters. Rejected: a queue entry until then (nothing can be decided from ten posts).
+
+### ADR-092 — Forward origins as a discovery list is already in `PLAN.md` · dropped
+
+**Short:** The entry on forward origins pointing outside the corpus (e.g. `lapshamedia`) is closed as a duplicate: phase 9 of `PLAN.md` already grows the corpus toward the ~40 channels of ADR-013 "seeded from observed forward origins". Rejected: keeping both (one fact in two places).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

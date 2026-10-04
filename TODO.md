@@ -2,9 +2,28 @@
 
 ## Now
 
+- [ ] **[phase 3]** `canon run` also prints the totals of the whole schema (ADR-090).
+  - after the pass line, `_print_canon` in `cli.py` prints one more line, read from the
+    schema the run wrote to: all items in `news`, the verified share and the
+    `domain=other` share, e.g. `schema total: 1575 items, 93.2% verified, domain=other 37.0%`
+  - verified = items whose `fragment` is not null, over all items — the same meaning
+    `fragment_verified_share` has (ADR-071); `domain=other` is counted the way
+    `domain_other_items` counts it for one pass
+  - the totals cover the whole schema even under `--channel` or `--limit`, and the label
+    says so
+  - the pass line, `CanonReport.posts` and the per-pass cost stay as they are; a cache hit
+    is still a post of this pass
+  - not printed on `--dry-run`; an empty schema prints zeros, never divides by zero
+  - tests with `FakeProvider`: a second pass that only replays from the cache prints the
+    same totals as the first; a `--channel` run over one of two canonicalized channels
+    prints the totals of both
+  **Done when:** the four checks of `CLAUDE.md` pass, and a second `canon run` on the
+  fixture snapshot prints schema totals equal to a `SELECT` over `news`. `CHANGELOG.md`
+  carries the entry and the test count.
+
 ## Discovered
 
-- [phase 9] The token bucket is per process; the breaker and the daily budget
+- [phase 9] [design] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open
   breaker and the request budget are shared across processes, but
   `TokenBucket(rate, burst)` is plain in-memory state. One crawler at a time
@@ -13,21 +32,14 @@
   the source — the per-channel-parallelism mistake ADR-029 was written to
   prevent, arrived at from the process side instead.
 
-- [phase 8] `cyberpolice_rus` is 40% forwards (4 of 10 posts on the sampled page).
-  Under ADR-011 a forwarder can never be credited as origin, so as a source it may
-  contribute almost nothing but coverage noise. Worth a look once role
-  classification runs on real counters.
 
-- [phase 9] Forward origins observed in the seed probe point at channels outside
-  the corpus (e.g. `lapshamedia`). These are a free discovery list for growing
-  toward the ~40 channels ADR-013 needs.
-
-- [phase 5] Every sweep parses views and per-emoji reactions and then discards
+- [phase 5] [design] Every sweep parses views and per-emoji reactions and then discards
   them: the snapshot worker of ADR-008/ADR-030 that would write `post_metrics` does
   not exist, and `posts` has nowhere to put them. Ranking needs `z_er` and
   `z_velocity` from that table, so the first `+1h` samples are being lost for
   every post crawled until it is built. 215 posts swept on 2026-09-28 carry views
   and 1049 reaction counts in the fixtures alone.
+
 
 - [phase 3] [design] A/B the canonicalizer model on the frozen corpus: `qwen/qwen3.7-flash`
   (pinned today by ADR-069) against `qwen/qwen3.8-flash` and
@@ -46,6 +58,7 @@
   ADR-069 were superseded by ADR-072, which deliberately decides nothing. Reading the probe
   file is itself the next brainstorming session.
 
+
 - [phase 3] [design] The arbiter, editor and channel profiler still name
   `deepseek/deepseek-v4-flash-0731`, whose real output rate is $1.28/Mtok — 10x Qwen3.7
   Flash — and which billed 4,503 output tokens a call as a reasoning model. ADR-069
@@ -53,7 +66,8 @@
   prompts and volumes are nothing like it. Each will need the same measurement when it is
   built, and none of them should inherit that model by default.
 
-- [phase 9] `llm_calls` has no run identifier, so "what did this run cost" can only be
+
+- [phase 9] [design] `llm_calls` has no run identifier, so "what did this run cost" can only be
   asked as a timestamp range. Measuring the corpus run needed
   `WHERE created_at >= <start>` to exclude 16 rows from an abandoned DeepSeek run and 8
   from a pre-flight check in the same schema, and the first reading taken without that
@@ -61,6 +75,7 @@
   over this table in phase 9, and per-run attribution by clock alone breaks as soon as
   two runs overlap — which ADR-030's own 30-minute sweep and 10-minute metrics worker
   will do. `ref_table`/`ref_id` identify the object a call was about, not the run.
+
 
 - [phase 3] [design] A post whose call fails keeps the `news` rows an earlier run wrote, and
   nothing marks the corpus as mixed. `replace_news` only deletes inside the successful
@@ -73,11 +88,13 @@
   against the run's start. It matters more now: ADR-072's gates are queries over whatever is
   in the schema, so a silently mixed corpus selects the wrong posts to probe.
 
-- [phase 8] 18 tag candidates already clear ADR-020's promotion bar of five items from
+
+- [phase 8] [design] 18 tag candidates already clear ADR-020's promotion bar of five items from
   three channels, out of 124 proposed, and the largest has 127 items from 9 channels.
   The admin queue that would decide them is phase 8 work, so the evidence is piling up
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
+
 
 - [phase 3] [design] Jev (TypeSafe's System One model, on OpenRouter as `typesafe/jev-1.13`,
   served through `POST /api/v1/systemone`; it answers typed questions about a text, such
@@ -87,9 +104,11 @@
   Qwen call (~$0.00007). On the three test posts Jev's `noul` gave 0.91 for the news post,
   0.02 for the meme and 0.05 for the ad, at ~$0.000024 a call.
 
-- [phase 5] Jev fits the clustering arbiter of ADR-017 — "are these two items the same
+
+- [phase 5] [design] Jev fits the clustering arbiter of ADR-017 — "are these two items the same
   event?" is a single `noul` question with a calibrated probability. The arbiter currently
   names `deepseek/deepseek-v4-flash-0731` (see the entry above on its 10x output rate).
+
 
 - [phase 3] [design] The model writes `industry` values into `domain`. In the raw answers of the
   `canon_v2` run, `domain` carries 298 claims on slugs that are not domain values: media
@@ -100,6 +119,7 @@
   candidates are `media` (165 items, 8 channels), `gaming` (82) and `finance` (42) — all
   existing `industry` values. Measured 2026-10-03.
 
+
 - [phase 3] [design] The `deepseek/deepseek-v4-flash-0731` price row matches no endpoint its stages
   are pinned to. `configs/models.yaml` holds 0.01 in / 1.28 out. Live on 2026-10-04 the
   model list's headline is 0.0152 / 1.28, which is Relace's endpoint, one without
@@ -108,17 +128,20 @@
   (`qwen/qwen3.7-flash`, `anthropic/claude-sonnet-5`, `openai/gpt-5-nano`) match the live
   list. No stage that uses the row is built yet, so no logged cost is affected.
 
+
 - [phase 3] [design] The price table is keyed by model id (ADR-065), and one model id is served at
   many prices. `deepseek/deepseek-v4.1-flash` has 31 endpoints from 0.003 to 0.45 in and
   0.18 to 3.12 out, and the model list's headline (0.30 / 1.20) is not the price of the
   pinned endpoint. A stage with two providers in `provider_order` at different prices has
   no single correct row. Observed 2026-10-04 while pricing the probe arms.
 
+
 - [phase 3] [design] Alibaba's `qwen/qwen3.7-flash` endpoint lists `response_format` among its
   supported parameters and not `structured_outputs`. The canonicalizer stage sets
   `structured_outputs: true` and sends a `json_schema` response format with `strict`. The
   `qwen/qwen3.8-flash` endpoint lists both. Read from the OpenRouter endpoints API on
   2026-10-04; what the 3.7 endpoint does with `strict` was not tested.
+
 
 - [phase 2] [design] `corpus load --schema` leaves `channel_aliases` empty. `load_snapshot` creates
   channels through `resolve_channel` only, and `seed-channels` has no `--schema`. The link
@@ -127,18 +150,15 @@
   called on the schema from a throwaway script before the load; with a plain load those 4
   prompts keep the link and get a different cache key. Observed 2026-10-03.
 
-- [phase 3] Between `canon_v2` and `canon_v3`, 48 posts stopped producing items and 30
+
+- [phase 3] [design] Between `canon_v2` and `canon_v3`, 48 posts stopped producing items and 30
   started: empty answers rose from 403 to 421 and `domain=other` from 35.2% to 37.0%, while
   the item total moved from 1,566 to 1,575. Lost posts by channel: `provod` 11, `whackdoor`
   10, `exploitex` 7. `whackdoor/31577` (the Free Upscaler service) had one item in
   `canon_v2` and has an empty answer in `canon_v3`. Whether rule 9, the missing links or
   run-to-run variation moved them was not measured. Observed 2026-10-03.
 
-- [phase 3] `canon run` prints the numbers of one pass only. Pass 2 of `canon_v3` printed
-  "437 post(s) … 12 items … 91.7% verified", which describes the 13 retried posts; the
-  schema-wide figures (1,575 items, 93.2%) came from SQL. The report's `posts` also counts
-  the 421 posts with an empty answer again, as cache hits, on every later pass.
 
-- [phase 8] Jev fits the query parser of ADR-025 — mapping a user query to one of ~10
+- [phase 8] [design] Jev fits the query parser of ADR-025 — mapping a user query to one of ~10
   catalogue topics is a `choice` question, and its confidence is the threshold ADR-025
   serves a cached digest against.
