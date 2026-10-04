@@ -562,6 +562,49 @@ class CanonReport:
         return not self.budget_exceeded
 
 
+@dataclass(frozen=True, slots=True)
+class SchemaTotals:
+    """What the whole schema holds, whatever the last pass touched (ADR-090).
+
+    A pass over 13 retried posts reports those 13 posts. These are the numbers the
+    schema is judged on, and they used to be found only by SQL.
+    """
+
+    items: int = 0
+    verified_items: int = 0
+    domain_other_items: int = 0
+
+    @property
+    def verified_share(self) -> float:
+        """The meaning ``CanonReport.fragment_verified_share`` has, over every item."""
+        return self.verified_items / self.items if self.items else 0.0
+
+    @property
+    def domain_other_share(self) -> float:
+        return self.domain_other_items / self.items if self.items else 0.0
+
+
+async def schema_totals(session: AsyncSession) -> SchemaTotals:
+    """Count every ``news`` row of the schema the session points at.
+
+    Verified is a non-null ``fragment``: a quote that failed the check is stored as
+    null (ADR-071). ``domain=other`` is an item carrying the fallback value on the
+    domain axis, which is what ``domain_other_items`` counts for one pass.
+    """
+    items, verified = (
+        await session.execute(select(func.count(News.id), func.count(News.fragment)))
+    ).one()
+    other = (
+        await session.execute(
+            select(func.count(func.distinct(NewsFacet.news_id)))
+            .join(FacetValue, FacetValue.id == NewsFacet.facet_value_id)
+            .join(Facet, Facet.id == FacetValue.facet_id)
+            .where(Facet.key == DOMAIN, FacetValue.slug == _DOMAIN_OTHER)
+        )
+    ).scalar_one()
+    return SchemaTotals(items=items, verified_items=verified, domain_other_items=other)
+
+
 # --------------------------------------------------------------------------------- run
 
 

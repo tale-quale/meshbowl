@@ -1,5 +1,37 @@
 # Changelog
 
+## 2026-10-04 — `canon run` also prints the totals of the whole schema
+
+ADR-090. A pass over 13 retried posts printed "12 items, 91.7% verified" while the schema
+held 1,575 items at 93.2%. The real figures were found only by SQL. Now `canon run` prints
+them itself.
+
+### What changed
+
+- `schema_totals` in `pipeline/canon.py` counts all `news` rows of the schema: the items,
+  the items with a stored `fragment`, and the items with `domain=other`.
+- `cmd_canon_run` reads the totals after the run, inside the same session. `_print_canon`
+  prints them after the two pass lines, e.g.
+  `schema total: 1575 items, 93.2% verified, domain=other 37.0%`.
+- The totals cover the whole schema under `--channel` and `--limit` too.
+- The pass lines, `CanonReport` and the per-pass cost are unchanged.
+- `--dry-run` prints no totals. An empty schema prints zeros.
+
+### The proof
+
+5 new tests in `tests/test_canon.py`, all with `FakeProvider`. No real model call was made.
+
+- A second pass that only replays from the cache prints the same totals as the first, and
+  they equal a plain `SELECT` over `news` and `news_facets`.
+- A `--channel` run over one of two canonicalized channels prints the totals of both.
+- A dry run prints no totals line. A schema with no items prints zeros.
+- An item with a stored `fragment` counts as verified.
+
+Read-only check on `canon_v3`, 2026-10-04: `schema_totals` gives 1575 items, 93.2% verified,
+`domain=other` 37.0%. `SELECT count(*), count(fragment)` gives 1575 and 1468.
+
+416 tests pass, up from 411. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-04 — `corpus load` writes the aliases of its channels
 
 ADR-093. A load into a fresh schema left `channel_aliases` empty, so 4 `kod_ru` posts kept

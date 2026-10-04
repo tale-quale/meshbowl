@@ -893,3 +893,22 @@ Search it by keyword and read only the matching item. Never read it whole.
   2026-09-14_2026-09-27 --schema <fresh name>` prints `aliases: 2 (2 created)` with no
   other step run before it. `CHANGELOG.md` carries the entry and the test count.
 
+- [x] **[phase 3]** `canon run` also prints the totals of the whole schema (ADR-090).
+  - after the pass line, `_print_canon` in `cli.py` prints one more line, read from the
+    schema the run wrote to: all items in `news`, the verified share and the
+    `domain=other` share, e.g. `schema total: 1575 items, 93.2% verified, domain=other 37.0%`
+  - verified = items whose `fragment` is not null, over all items — the same meaning
+    `fragment_verified_share` has (ADR-071); `domain=other` is counted the way
+    `domain_other_items` counts it for one pass
+  - the totals cover the whole schema even under `--channel` or `--limit`, and the label
+    says so
+  - the pass line, `CanonReport.posts` and the per-pass cost stay as they are; a cache hit
+    is still a post of this pass
+  - not printed on `--dry-run`; an empty schema prints zeros, never divides by zero
+  - tests with `FakeProvider`: a second pass that only replays from the cache prints the
+    same totals as the first; a `--channel` run over one of two canonicalized channels
+    prints the totals of both
+  **Done when:** the four checks of `CLAUDE.md` pass, and a second `canon run` on the
+  fixture snapshot prints schema totals equal to a `SELECT` over `news`. `CHANGELOG.md`
+  carries the entry and the test count.
+

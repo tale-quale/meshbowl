@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -23,10 +24,10 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meshbowl.cli import prepare_schema
+from meshbowl.cli import cmd_canon_run, prepare_schema
 from meshbowl.db.models import (
     Channel,
     ChannelAlias,
@@ -47,6 +48,7 @@ from meshbowl.pipeline.canon import (
     export_news,
     load_vocabulary,
     posts_in_scope,
+    schema_totals,
     write_export,
 )
 from meshbowl.pipeline.corpus import CORPUS_ROOT, Snapshot, load_snapshot
@@ -1055,3 +1057,145 @@ def test_write_export_creates_the_directory_it_needs(tmp_path: Path) -> None:
     target = write_export(b"one\n", tmp_path / "nested" / "news.jsonl")
 
     assert target.read_bytes() == b"one\n"
+
+
+# ------------------------------------------------- totals of the whole schema (ADR-090)
+
+#: One item the vocabulary places and one it cannot: half of every answer is `other`.
+ONE_PLACED_ONE_OTHER = answer(
+    news_item("Компания выпустила новую модель."),
+    news_item("Телеканал вручил премию.", domain=[facet("other", 0.8)]),
+)
+
+
+class _Transport:
+    """What `cmd_canon_run` closes when it is done. Nothing to close here."""
+
+    async def aclose(self) -> None:
+        return None
+
+
+def run_command_over(
+    session: AsyncSession, provider: LLMProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Point `cmd_canon_run` at the test session and a fake provider."""
+
+    @asynccontextmanager
+    async def scope() -> AsyncIterator[AsyncSession]:
+        yield session
+
+    monkeypatch.setattr("meshbowl.cli.session_scope", scope)
+    monkeypatch.setattr(
+        "meshbowl.cli.build_llm_provider", lambda routing, concurrency: (provider, _Transport())
+    )
+
+
+async def canon_run(
+    capsys: pytest.CaptureFixture[str],
+    *,
+    channels: list[str] | None = None,
+    refresh: bool = False,
+    dry_run: bool = False,
+) -> list[str]:
+    """Run the command and return the lines it printed."""
+    exit_code = await cmd_canon_run(None, channels, None, 4, None, refresh, dry_run)
+    assert exit_code == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def totals_line(lines: Sequence[str]) -> str:
+    (line,) = [line for line in lines if line.startswith("schema total:")]
+    return line
+
+
+async def test_a_replayed_pass_prints_the_same_schema_totals_as_the_first(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=ONE_PLACED_ONE_OTHER))
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+
+    first = await canon_run(capsys)
+    calls_after_first = fake.calls
+    second = await canon_run(capsys, refresh=True)
+
+    assert fake.calls == calls_after_first
+    assert f"{FIXTURE_POSTS} cached" in second[0]
+    assert totals_line(first) == "schema total: 38 items, 0.0% verified, domain=other 50.0%"
+    assert totals_line(second) == totals_line(first)
+    # The line is the schema, so it has to agree with a plain count over `news`.
+    stored = (await loaded.execute(text("SELECT count(*), count(fragment) FROM news"))).one()
+    other = await loaded.execute(
+        text(
+            "SELECT count(DISTINCT nf.news_id) FROM news_facets nf "
+            "JOIN facet_values fv ON fv.id = nf.facet_value_id "
+            "JOIN facets f ON f.id = fv.facet_id "
+            "WHERE f.key = 'domain' AND fv.slug = 'other'"
+        )
+    )
+    assert (*stored, other.scalar_one()) == (38, 0, 19)
+
+
+async def test_a_channel_run_prints_the_totals_of_every_channel(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=ONE_PLACED_ONE_OTHER))
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+    await canon_run(capsys)
+
+    lines = await canon_run(capsys, channels=["exploitex"], refresh=True)
+
+    # The pass is one channel of 7 posts and 14 items; the schema still holds both.
+    assert lines[0].startswith("7 post(s): 0 called, 7 cached, 14 items")
+    assert totals_line(lines) == "schema total: 38 items, 0.0% verified, domain=other 50.0%"
+
+
+async def test_a_dry_run_prints_no_schema_totals(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=ONE_PLACED_ONE_OTHER))
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+
+    lines = await canon_run(capsys, dry_run=True)
+
+    assert not any(line.startswith("schema total:") for line in lines)
+
+
+async def test_an_empty_schema_prints_zeros(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No item at all: the shares are zero, not a division by zero."""
+    fake = FakeProvider(FakeAnswer(content=answer()))
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+
+    lines = await canon_run(capsys)
+
+    assert totals_line(lines) == "schema total: 0 items, 0.0% verified, domain=other 0.0%"
+
+
+async def test_schema_totals_count_a_stored_quote_as_verified(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """Verified is a non-null `fragment`, the meaning `fragment_verified_share` has."""
+    fake = FakeProvider(FakeAnswer(content=ONE_PLACED_ONE_OTHER))
+    await canonicalizer(loaded, cached(fake, tmp_path)).run()
+    first = (await loaded.execute(select(News).order_by(News.id).limit(1))).scalar_one()
+    first.fragment = "цитата"
+    await loaded.flush()
+
+    totals = await schema_totals(loaded)
+
+    assert (totals.items, totals.verified_items, totals.domain_other_items) == (38, 1, 19)
+    assert totals.verified_share == pytest.approx(1 / 38)
+    assert totals.domain_other_share == pytest.approx(0.5)

@@ -31,8 +31,10 @@ from meshbowl.llm.routing import Routing
 from meshbowl.pipeline.canon import (
     Canonicalize,
     CanonReport,
+    SchemaTotals,
     VocabularyNotSeeded,
     export_news,
+    schema_totals,
     write_export,
 )
 from meshbowl.pipeline.collector import AliasClash, Collector, SweepReport, seed_channels
@@ -337,13 +339,16 @@ async def cmd_canon_run(
                 # An expected answer, not a fault: one line, no traceback.
                 print(exc)
                 return 1
+            # Read from the schema the run wrote to, so `--channel` and `--limit` do
+            # not narrow it (ADR-090). A dry run wrote nothing and prints no totals.
+            totals = None if dry_run else await schema_totals(session)
     finally:
         await transport.aclose()
-    _print_canon(report, dry_run=dry_run)
+    _print_canon(report, dry_run=dry_run, totals=totals)
     return 0 if report.ok else 1
 
 
-def _print_canon(report: CanonReport, *, dry_run: bool) -> None:
+def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | None = None) -> None:
     if dry_run:
         posts = report.posts - sum(report.skipped.values())
         print(f"{posts} post(s) would be called, estimated ${report.estimated_cost_usd:.4f}")
@@ -359,6 +364,12 @@ def _print_canon(report: CanonReport, *, dry_run: bool) -> None:
         f"({report.fragment_verified_share:.1%} verified); "
         f"dropped entities: {report.counters.dropped_entities}"
     )
+    if totals is not None:
+        # The lines above describe this pass. This one describes everything stored.
+        print(
+            f"schema total: {totals.items} items, {totals.verified_share:.1%} verified, "
+            f"domain=other {totals.domain_other_share:.1%}"
+        )
     _print_skipped(report)
     if report.candidates_removed:
         print(f"{report.candidates_removed} stale pending tag candidate(s) removed")
