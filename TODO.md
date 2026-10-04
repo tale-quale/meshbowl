@@ -2,29 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** Measure cheaper endpoints for the second try (ADR-096). Only after the
-  item above is closed. A measurement: no code change, and no config change is committed.
-  - read the live OpenRouter endpoint list of `deepseek/deepseek-v4.1-flash`. Price one
-    typical second call, 1,430 input and 320 output tokens, at each endpoint that supports
-    structured outputs; DeepInfra is the baseline (0.14 in / 0.42 out on 2026-10-04). Take
-    up to three endpoints cheaper than DeepInfra, cheapest first. If none is cheaper,
-    record the list in `CHANGELOG.md` and close the item
-  - for each one: set `provider_order` of `canonicalizer_retry` to that provider alone in
-    the working copy, `corpus load` the frozen corpus into a fresh scratch schema named
-    after the provider, and `canon run` it with `--max-usd 0.20`. The provider order is in
-    the cache key, so first calls replay from the cache and second calls are new
-  - record one table in `CHANGELOG.md`, DeepInfra's `canon_v4` row first: provider, its
-    quantization as listed, live price in and out, posts tried again, second answers
-    accepted, verified share of the schema, failed second calls, median latency of the
-    second calls, and the cost of the second calls. The price table is keyed by model id
-    (ADR-065) and holds DeepInfra's row, so compute each cost from the tokens in
-    `llm_calls` and that endpoint's live price, and say so beside the table
-  - restore `provider_order: [DeepInfra]`; `git status` shows `configs/models.yaml` unchanged
-  **Done when:** the table is in `CHANGELOG.md`. Then stop: the choice of provider is the
-  owner's, and this item stays unticked until they answer.
-  **Status 2026-10-04:** measured, the table is in `CHANGELOG.md`. Waits for the owner's
-  choice of provider.
-
 ## Discovered
 
 - [phase 9] [design] The token bucket is per process; the breaker and the daily budget

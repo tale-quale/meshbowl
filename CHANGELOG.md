@@ -5,6 +5,9 @@
 ADR-096. A measurement only: no code changed, and `configs/models.yaml` is unchanged. The
 choice of provider is the owner's and is not made here.
 
+**The owner's choice, 2026-10-04: stay on DeepInfra.** `provider_order` of
+`canonicalizer_retry` stays `[DeepInfra]`.
+
 ### The endpoint list
 
 Read live from the OpenRouter endpoints API of `deepseek/deepseek-v4.1-flash` on 2026-10-04:
