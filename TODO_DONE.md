@@ -721,3 +721,24 @@ Search it by keyword and read only the matching item. Never read it whole.
   checks pass, `eval/probes/<snapshot>_<date>.jsonl` is committed with three lines per gate
   post, and `CHANGELOG.md` holds the gate counts and the per-arm cost.
 
+- [x] **[phase 0]** The test database is dropped and recreated every session (ADR-075).
+  - `tests/conftest.py`, fixture `test_database_url`: replace the `SELECT 1 FROM
+    pg_database` check and the conditional `CREATE DATABASE` with two unconditional
+    statements on the same AUTOCOMMIT maintenance connection:
+    `DROP DATABASE IF EXISTS "<name>" WITH (FORCE)`, then `CREATE DATABASE "<name>"` —
+    the same pair `migrated_database_url` in `tests/test_schema.py` uses
+  - nothing else in the fixture changes: the name stays `f"{settings.postgres_db}_test"`,
+    the skip when Postgres is unreachable keeps its message, and the schema is still
+    built with `CREATE EXTENSION IF NOT EXISTS vector` and `Base.metadata.create_all`.
+    No teardown: the database is left behind after the run
+  - bring the fixture's docstring and the module docstring of `tests/conftest.py` in
+    line: the database is recreated every session, not "created on demand", and say why
+    in one sentence (`create_all` never alters an existing table)
+  - no new test, and nothing under `src/` changes. `tests/test_schema.py` is not touched
+  - `CHANGELOG.md`: one entry with the test count and the suite time before and after,
+    against ADR-075's 0.1s estimate
+  **Done when:** all four checks of `CLAUDE.md` pass, and this proof is run once and
+  recorded in the `CHANGELOG.md` entry: `ALTER TABLE facet_values DROP COLUMN label_en`
+  on the existing `meshbowl_test`, then `uv run pytest` is green with no manual step and
+  the column is back afterwards.
+

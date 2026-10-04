@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-10-03 — The test database is dropped and recreated every session
+
+ADR-075. `test_database_url` in `tests/conftest.py` no longer asks whether `<db>_test`
+exists. It runs `DROP DATABASE IF EXISTS … WITH (FORCE)` and `CREATE DATABASE` at the start
+of every pytest session, then builds the schema from the models as before. A test database
+that outlived a schema change can no longer be stale. Nothing under `src/` changed, and no
+test was added.
+
+### The proof
+
+Run once on the existing `meshbowl_test`:
+
+1. `ALTER TABLE facet_values DROP COLUMN label_en` — the column was there before, gone after.
+2. `uv run pytest`, with no manual step: 351 passed.
+3. The column is back in `meshbowl_test` afterwards.
+
+### The cost
+
+| | Before | After |
+|---|---|---|
+| Fixture setup, median of 5 | 0.051s | 0.161s |
+| Whole suite, single runs | 50.2s, 49.8s | 52.4s, 51.7s, 63.1s |
+
+The fixture costs 0.11s more per session, which matches ADR-075's 0.1s estimate and its
+measured 0.164s for drop and recreate. The whole-suite times differ by more than that from
+run to run, so they show only that nothing got visibly slower. The suite takes about 50s
+on this machine, not the "about 13s" ADR-075 quotes.
+
+351 tests pass, unchanged. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-04 — `canon probe`: three other configurations answer the gate posts
 
 ADR-072. A new command finds the posts the canonicalizer handled badly, asks three other

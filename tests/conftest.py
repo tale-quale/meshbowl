@@ -4,9 +4,11 @@ The ``t.me/s`` fixtures are the parser's regression suite: 16 pages captured on
 2026-09-24, one per supplied username, stored gzipped as the exact bytes fetched
 so a parser change can be replayed against them (ADR-036).
 
-Database tests run against a *separate* database, ``<db>_test``, created on
-demand. The dev database holds the real crawled corpus, and a suite that asserts
-"14 channels" must not be reading it — nor be able to damage it.
+Database tests run against a *separate* database, ``<db>_test``, dropped and
+recreated every session: ``create_all`` never alters an existing table, so a
+database kept between runs goes stale after a schema change (ADR-075). The dev
+database holds the real crawled corpus, and a suite that asserts "14 channels"
+must not be reading it — nor be able to damage it.
 
 ``FakeProvider`` lives here for the same reason the fixtures do: it is the LLM
 layer's regression harness, and every stage from the canonicalizer onward needs
@@ -73,7 +75,11 @@ def probe_meta() -> dict[str, dict]:
 
 @pytest.fixture(scope="session")
 def test_database_url() -> Iterator[str]:
-    """Create ``<db>_test`` and its schema once, and hand back its async URL.
+    """Drop and recreate ``<db>_test`` with its schema, and hand back its async URL.
+
+    Recreated every session, because ``create_all`` never alters an existing table: a
+    database that outlived a schema change would be silently stale (ADR-075). It is left
+    behind after the run, so a failure can be inspected.
 
     Set up with the sync driver on purpose: creating a database needs AUTOCOMMIT on
     a maintenance connection, and doing it synchronously keeps this out of every
@@ -86,11 +92,8 @@ def test_database_url() -> Iterator[str]:
     admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
         with admin.connect() as connection:
-            exists = connection.execute(
-                text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": name}
-            ).scalar()
-            if not exists:
-                connection.execute(text(f'CREATE DATABASE "{name}"'))
+            connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+            connection.execute(text(f'CREATE DATABASE "{name}"'))
     except Exception as exc:  # pragma: no cover - environment, not behaviour
         pytest.skip(f"postgres unavailable ({type(exc).__name__}); run `docker compose up -d`")
     finally:

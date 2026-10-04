@@ -2,27 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 0]** The test database is dropped and recreated every session (ADR-075).
-  - `tests/conftest.py`, fixture `test_database_url`: replace the `SELECT 1 FROM
-    pg_database` check and the conditional `CREATE DATABASE` with two unconditional
-    statements on the same AUTOCOMMIT maintenance connection:
-    `DROP DATABASE IF EXISTS "<name>" WITH (FORCE)`, then `CREATE DATABASE "<name>"` —
-    the same pair `migrated_database_url` in `tests/test_schema.py` uses
-  - nothing else in the fixture changes: the name stays `f"{settings.postgres_db}_test"`,
-    the skip when Postgres is unreachable keeps its message, and the schema is still
-    built with `CREATE EXTENSION IF NOT EXISTS vector` and `Base.metadata.create_all`.
-    No teardown: the database is left behind after the run
-  - bring the fixture's docstring and the module docstring of `tests/conftest.py` in
-    line: the database is recreated every session, not "created on demand", and say why
-    in one sentence (`create_all` never alters an existing table)
-  - no new test, and nothing under `src/` changes. `tests/test_schema.py` is not touched
-  - `CHANGELOG.md`: one entry with the test count and the suite time before and after,
-    against ADR-075's 0.1s estimate
-  **Done when:** all four checks of `CLAUDE.md` pass, and this proof is run once and
-  recorded in the `CHANGELOG.md` entry: `ALTER TABLE facet_values DROP COLUMN label_en`
-  on the existing `meshbowl_test`, then `uv run pytest` is green with no manual step and
-  the column is back afterwards.
-
 ## Discovered
 
 - [phase 9] The token bucket is per process; the breaker and the daily budget
@@ -239,6 +218,14 @@
   `structured_outputs: true` and sends a `json_schema` response format with `strict`. The
   `qwen/qwen3.8-flash` endpoint lists both. Read from the OpenRouter endpoints API on
   2026-10-04; what the 3.7 endpoint does with `strict` was not tested.
+
+- [phase 0] The suite takes about 50s on this machine, and ADR-075 quotes "a suite of about
+  13s". Five runs on 2026-10-03, before and after the ADR-075 change: 50.2s, 49.8s, 52.4s,
+  51.7s, 63.1s, all 351 tests. `--durations` shows about 0.9s of setup on each
+  `tests/test_probe.py` test.
+
+- [phase 3] The top `CHANGELOG.md` entry (`canon probe`) and five `## Discovered` entries
+  are dated 2026-10-04, and the system clock read 2026-10-03 18:51 after they were written.
 
 - [phase 8] Jev fits the query parser of ADR-025 — mapping a user query to one of ~10
   catalogue topics is a `choice` question, and its confidence is the threshold ADR-025
