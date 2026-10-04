@@ -733,6 +733,39 @@ line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
 
 **Short:** The entry on forward origins pointing outside the corpus (e.g. `lapshamedia`) is closed as a duplicate: phase 9 of `PLAN.md` already grows the corpus toward the ~40 channels of ADR-013 "seeded from observed forward origins". Rejected: keeping both (one fact in two places).
 
+### ADR-093 — `corpus load` writes the aliases of its channels from the seed file · accepted
+
+**Short:** `corpus load` files, for every channel found in `posts.jsonl`, the aliases `configs/channels.yaml` lists under that canonical username, after all channels are resolved, with and without `--schema`; a name clash or an unreadable seed file fails the load and writes nothing; the output line prints the aliases held and the aliases created. Rejected: aliases recorded in the manifest (a new manifest version and a hand edit of two read-only snapshots, ADR-061, for 2 aliases and 4 posts); `seed-channels --schema` as a separate step (a forgotten step fails silently, which is the defect); skipping a clashing alias with a warning (the same silent defect, raised in review).
+
+**Understanding.** A load into a fresh schema left `channel_aliases` empty, so the own-link
+filter of ADR-078 kept `http://t.me/d_code` in 4 `kod_ru` posts and those prompts got other
+cache keys; `canon_v3` was repaired by a throwaway script. The load is for the owner and
+for the phase 7 eval runner, which both fill a fresh schema from a snapshot. It stays
+offline and fast, and stored posts do not change. Success: a plain load needs no extra
+step and yields the prompts `canon_v3` had. Not a goal: aliases stored in the snapshot, or
+any change to `seed-channels`.
+
+**Assumptions.** Aliases only — no titles or subscriber counts from the seed file, and no
+channel the snapshot lacks. A second load creates nothing. Tests pass their own seed list.
+The owner accepted that a later change to the seed file changes how an old snapshot loads;
+the affected posts are paid again, 4 posts today.
+
+**Limits, stated and accepted.** A load never removes an alias, so the exact set is
+guaranteed only for a fresh schema. A channel renamed after its capture gets no aliases.
+
+**Review (Skeptic, 2026-10-04), verdict REVISE, approved by the owner.** Accepted: a
+skipped alias repeats the silent failure — the load fails instead; the acceptance tested a
+missing link, not the goal — it is now prompt equality against a full `seed_channels`; a
+count of created aliases cannot tell a second load from a miss — both numbers are printed;
+the result depended on walk order — channels first, aliases second. Answered in the text:
+the load is additive; a renamed channel; "channel of the snapshot" means found in
+`posts.jsonl`. Rejected: an unknown contract of the alias writer (it inserts one row and
+nothing else); username case (both sides are lowercased already); dropping the
+no-`--schema` case (a fresh main database has the same defect).
+
+*(Accepted 2026-10-04, from a `## Discovered` entry. Design in the `load` section of
+`docs/epics/frozen-corpus.md`.)*
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

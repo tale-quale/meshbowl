@@ -2,6 +2,35 @@
 
 ## Now
 
+- [ ] **[phase 2]** `corpus load` writes the aliases of its channels from the seed file
+  (ADR-093). Design: `docs/epics/frozen-corpus.md`, section `load`, "Aliases".
+  - `load_snapshot` in `pipeline/corpus.py` gains `seeds: Sequence[SeedChannel] | None =
+    None`, read with `load_seed_channels()` when `None`, as `Capture` does
+  - two passes: every channel found in `posts.jsonl` is resolved and its posts upserted as
+    today; then, for each of those channels, every alias the seeds list under that
+    canonical username is filed through the collector's alias writer. Nothing else is
+    taken from the seeds: no title, no subscriber count, no channel the snapshot lacks
+  - an alias already filed under the same channel is left alone
+  - a clash raises an error: the alias is the username of another channel row, or is
+    filed under a different channel. `corpus load` prints a message naming the alias, the
+    channel the seed file gives it to and the channel that holds it, exits non-zero and
+    commits nothing, posts included. A missing or unparsable seed file fails the same way
+  - `LoadReport` gains the aliases the snapshot's channels hold and the aliases this load
+    created; the output line of `cmd_corpus_load` ends with e.g. `aliases: 2 (0 created)`
+  - the same with and without `--schema`; `seed-channels` is not changed
+  - tests: injected seeds file an alias, and a second load creates none; each of the two
+    clash kinds raises and leaves no post and no alias behind; a seed for a channel the
+    snapshot lacks creates no channel; a load of `2026-09-14_2026-09-27` with the committed
+    seed file leaves `d_code` under `kod_ru` and `zadrot` under `remedia`; after that load,
+    the prompts built for all posts are equal before and after a full `seed_channels` on
+    the same database; the existing load tests pass unchanged
+  - docs: drop "designed, not built yet" from the "Aliases" heading in
+    `docs/epics/frozen-corpus.md`; in `docs/epics/canonicalizer.md`, the sentence that
+    says a load into a scratch schema writes no aliases gains "until ADR-093"
+  **Done when:** the four checks of `CLAUDE.md` pass, and `corpus load
+  2026-09-14_2026-09-27 --schema <fresh name>` prints `aliases: 2 (2 created)` with no
+  other step run before it. `CHANGELOG.md` carries the entry and the test count.
+
 - [ ] **[phase 3]** `canon run` also prints the totals of the whole schema (ADR-090).
   - after the pass line, `_print_canon` in `cli.py` prints one more line, read from the
     schema the run wrote to: all items in `news`, the verified share and the
@@ -141,14 +170,6 @@
   `structured_outputs: true` and sends a `json_schema` response format with `strict`. The
   `qwen/qwen3.8-flash` endpoint lists both. Read from the OpenRouter endpoints API on
   2026-10-04; what the 3.7 endpoint does with `strict` was not tested.
-
-
-- [phase 2] [design] `corpus load --schema` leaves `channel_aliases` empty. `load_snapshot` creates
-  channels through `resolve_channel` only, and `seed-channels` has no `--schema`. The link
-  filter of ADR-078 reads aliases from that table, and 4 `kod_ru` posts in the frozen corpus
-  link to `http://t.me/d_code`. For `canon_v3` and `canon_fx_adr078`, `seed_channels` was
-  called on the schema from a throwaway script before the load; with a plain load those 4
-  prompts keep the link and get a different cache key. Observed 2026-10-03.
 
 
 - [phase 3] [design] Between `canon_v2` and `canon_v3`, 48 posts stopped producing items and 30

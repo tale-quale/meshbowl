@@ -87,6 +87,59 @@ of answers.
 `--schema` targets the scratch schema ADR-039 needs for phase 7. The default is the
 configured database.
 
+#### Aliases (ADR-093, designed, not built yet)
+
+A snapshot records posts under canonical usernames and nothing about aliases, so a load
+used to leave `channel_aliases` empty. The canonicalizer's own-link filter (ADR-078) reads
+that table: with it empty, 4 `kod_ru` posts of the frozen corpus keep their
+`http://t.me/d_code` link, get a different prompt and so a different cache key. `canon_v3`
+got its aliases from a throwaway script that called `seed_channels` before the load.
+
+`load` writes the aliases itself, from `configs/channels.yaml`:
+
+- two passes: every channel found in `posts.jsonl` is resolved first, as today; only then
+  are aliases written, so the result never depends on the order channels are walked in
+- for each of those channels, every alias the seed file lists under that canonical
+  username is filed, through the collector's alias writer. That writer inserts one
+  `channel_aliases` row and nothing else: it moves no post, merges no channel and touches
+  no other table. The lookup is by canonical username only; both sides are already
+  lowercased (ADR-022)
+- aliases only: titles and subscriber counts are not copied from the seed file, and a
+  channel the seed file lists but the snapshot lacks is not created
+- the same with and without `--schema`
+- an alias already filed under the same channel is left alone, so a second load creates
+  none and changes no row
+- a name clash **fails the load**: the alias is the username of another channel row, or
+  is already filed under a different channel. The message names the alias, the channel the
+  seed file gives it to and the channel that holds it; the exit code is non-zero and
+  nothing is written, posts included, because a load is one transaction. A seed file that
+  is missing or does not parse fails the load the same way. A skipped alias would be the
+  silent defect again
+- the output line reports the aliases the snapshot's channels hold and how many this load
+  created, e.g. `aliases: 2 (0 created)`, so a second load and a load that matched nothing
+  do not look alike
+- `load_snapshot` takes an optional seed list, as `Capture` does, so tests do not depend on
+  the committed file; the fixture snapshot holds no channel with an alias
+
+Accepted cost: the result of a load depends on the seed file at that commit, not on the
+snapshot alone. An alias added to the file later changes how an old snapshot loads, and the
+affected posts get new prompts and are paid for again — 4 posts today. The alternatives
+were aliases recorded in the manifest (a new manifest version and a hand edit of two
+read-only snapshots, ADR-061) and `seed-channels --schema` as a separate step (a forgotten
+step fails silently, which is the defect itself).
+
+Two stated limits. A load never removes an alias, so the exact alias set is guaranteed
+only for a fresh schema: in a schema loaded before, an alias since removed from the seed
+file stays. And a channel renamed after the capture gets no aliases, because the seed file
+no longer lists the snapshot's name as a canonical username; no channel has been renamed
+so far.
+
+Acceptance, as tests. A load of `2026-09-14_2026-09-27` with the committed seed file leaves
+`d_code` filed under `kod_ru` and `zadrot` under `remedia`. The prompts built for every
+post after that load are equal to the prompts built after `seed_channels` is then run in
+full on the same database — the way `canon_v3` got its aliases — which holds because a
+prompt reads only a post's text, links, date, permalink and own usernames.
+
 ### `verify`
 
 ```
