@@ -35,12 +35,13 @@ from meshbowl.pipeline.canon import (
     export_news,
     write_export,
 )
-from meshbowl.pipeline.collector import Collector, SweepReport, seed_channels
+from meshbowl.pipeline.collector import AliasClash, Collector, SweepReport, seed_channels
 from meshbowl.pipeline.corpus import (
     CORPUS_ROOT,
     Capture,
     CaptureInProgress,
     CaptureReport,
+    SeedFileUnreadable,
     Snapshot,
     Window,
     load_snapshot,
@@ -238,14 +239,22 @@ async def prepare_schema(session: AsyncSession, name: str) -> None:
 async def cmd_corpus_load(snapshot_id: str, schema: str | None) -> int:
     """Read ``posts.jsonl`` into the database through ``upsert_posts``. No network."""
     snapshot = open_snapshot(snapshot_id)
-    async with session_scope() as session:
-        if schema:
-            await prepare_schema(session, schema)
-        report = await load_snapshot(session, snapshot)
+    try:
+        async with session_scope() as session:
+            if schema:
+                await prepare_schema(session, schema)
+            report = await load_snapshot(session, snapshot)
+    except (AliasClash, SeedFileUnreadable) as exc:
+        # The load is one transaction, so the posts are rolled back with the aliases
+        # (ADR-093). One line, not a traceback: the message names what to fix.
+        print(exc)
+        print("nothing was loaded")
+        return 1
     target = schema or get_settings().postgres_db
     print(
         f"{report.snapshot_id} -> {target}: {report.channels} channels, "
-        f"{report.posts} posts (+{report.inserted} new, ~{report.updated} updated)"
+        f"{report.posts} posts (+{report.inserted} new, ~{report.updated} updated), "
+        f"aliases: {report.aliases} ({report.aliases_created} created)"
     )
     return 0
 

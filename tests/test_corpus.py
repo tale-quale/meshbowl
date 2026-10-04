@@ -23,7 +23,8 @@ import hashlib
 import json
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -32,9 +33,17 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meshbowl.cli import capture_window, main, prepare_schema
-from meshbowl.db.models import Channel, Post
-from meshbowl.pipeline.collector import SeedChannel, content_sha256, find_erid
+from meshbowl.cli import capture_window, cmd_corpus_load, main, prepare_schema
+from meshbowl.db.models import Channel, ChannelAlias, Post
+from meshbowl.pipeline.canon import load_vocabulary, posts_in_scope
+from meshbowl.pipeline.canonicalizer import build_prompt
+from meshbowl.pipeline.collector import (
+    AliasClash,
+    SeedChannel,
+    content_sha256,
+    find_erid,
+    seed_channels,
+)
 from meshbowl.pipeline.corpus import (
     CORPUS_ROOT,
     STALE_LOCK_S,
@@ -43,6 +52,7 @@ from meshbowl.pipeline.corpus import (
     CaptureLock,
     Manifest,
     PageRecord,
+    SeedFileUnreadable,
     Snapshot,
     StopReason,
     Window,
@@ -56,6 +66,7 @@ from meshbowl.pipeline.corpus import (
     verify_snapshot,
     write_posts_jsonl,
 )
+from meshbowl.pipeline.facets import Vocabulary, seed_facets
 from meshbowl.sources.base import RawPost
 from meshbowl.sources.throttle import (
     CircuitBreaker,
@@ -1404,6 +1415,224 @@ async def test_a_scratch_schema_name_must_be_a_plain_identifier(
     """The name goes into DDL, which no parameter binding can carry."""
     with pytest.raises(SystemExit):
         await prepare_schema(session, 'public"; DROP TABLE posts; --')
+
+
+# ------------------------------------------------------------ load: aliases (ADR-093)
+
+#: The full 14-channel corpus. Only `posts.jsonl` is read, and that file is committed.
+CORPUS_SNAPSHOT = Snapshot(CORPUS_ROOT / "2026-09-14_2026-09-27")
+
+
+async def aliases_by_channel(session: AsyncSession) -> dict[str, str]:
+    """Every filed alias, mapped to the canonical username of the channel that holds it."""
+    rows = await session.execute(
+        select(ChannelAlias.username, Channel.username).join(
+            Channel, Channel.id == ChannelAlias.channel_id
+        )
+    )
+    return {alias: holder for alias, holder in rows.tuples()}
+
+
+async def count_of(session: AsyncSession, table: type[Post] | type[ChannelAlias]) -> int:
+    return (await session.execute(select(func.count()).select_from(table))).scalar_one()
+
+
+async def test_load_files_the_aliases_the_seeds_list_and_a_second_load_creates_none(
+    session: AsyncSession,
+) -> None:
+    seeds = [SeedChannel(username="exploitex", aliases=("exploit_old", "Exploit_Older"))]
+
+    first = await load_snapshot(session, FIXTURE_SNAPSHOT, seeds=seeds)
+    filed = await aliases_by_channel(session)
+    second = await load_snapshot(session, FIXTURE_SNAPSHOT, seeds=seeds)
+
+    assert (first.aliases, first.aliases_created) == (2, 2)
+    assert filed == {"exploit_old": "exploitex", "exploit_older": "exploitex"}
+    # Both numbers, so a second load does not look like a load that matched nothing.
+    assert (second.aliases, second.aliases_created) == (2, 0)
+    assert await aliases_by_channel(session) == filed
+
+
+async def test_load_without_a_matching_seed_reports_no_aliases(session: AsyncSession) -> None:
+    report = await load_snapshot(session, FIXTURE_SNAPSHOT, seeds=[])
+
+    assert (report.aliases, report.aliases_created) == (0, 0)
+    assert await count_of(session, ChannelAlias) == 0
+
+
+async def test_an_alias_that_is_another_channels_username_fails_the_load(
+    session: AsyncSession,
+) -> None:
+    session.add(Channel(username="taken", lang="ru", first_seen_at=NOW))
+    await session.flush()
+    seeds = [SeedChannel(username="exploitex", aliases=("fine", "taken"))]
+
+    with pytest.raises(AliasClash) as raised:
+        # The savepoint stands in for `session_scope`, which rolls the load back whole.
+        async with session.begin_nested():
+            await load_snapshot(session, FIXTURE_SNAPSHOT, seeds=seeds)
+
+    assert (raised.value.alias, raised.value.channel, raised.value.holder) == (
+        "taken",
+        "exploitex",
+        "taken",
+    )
+    assert await count_of(session, Post) == 0
+    assert await count_of(session, ChannelAlias) == 0
+
+
+async def test_an_alias_filed_under_a_different_channel_fails_the_load(
+    session: AsyncSession,
+) -> None:
+    other = Channel(username="other", lang="ru", first_seen_at=NOW)
+    session.add(other)
+    await session.flush()
+    session.add(ChannelAlias(channel_id=other.id, username="held", created_at=NOW))
+    await session.flush()
+    seeds = [SeedChannel(username="exploitex", aliases=("fine", "held"))]
+
+    with pytest.raises(AliasClash) as raised:
+        async with session.begin_nested():
+            await load_snapshot(session, FIXTURE_SNAPSHOT, seeds=seeds)
+
+    assert (raised.value.alias, raised.value.channel, raised.value.holder) == (
+        "held",
+        "exploitex",
+        "other",
+    )
+    for name in ("held", "exploitex", "other"):
+        assert name in str(raised.value)
+    assert await count_of(session, Post) == 0
+    # Only the row that was there before: `fine` went with the rollback.
+    assert await aliases_by_channel(session) == {"held": "other"}
+
+
+async def test_a_seed_for_a_channel_the_snapshot_lacks_creates_no_channel(
+    session: AsyncSession,
+) -> None:
+    seeds = [SeedChannel(username="remedia", title="Рестарт", aliases=("zadrot",))]
+
+    report = await load_snapshot(session, FIXTURE_SNAPSHOT, seeds=seeds)
+
+    assert (report.aliases, report.aliases_created) == (0, 0)
+    names = (await session.execute(select(Channel.username).order_by(Channel.username))).scalars()
+    assert list(names) == ["exploitex", "neuroset_vidit"]
+    assert await count_of(session, ChannelAlias) == 0
+
+
+async def test_load_takes_nothing_but_aliases_from_the_seeds(session: AsyncSession) -> None:
+    seeds = [SeedChannel(username="exploitex", title="Эксплойт", aliases=("exploit_old",))]
+
+    await load_snapshot(session, FIXTURE_SNAPSHOT, seeds=seeds)
+
+    title = await session.execute(select(Channel.title).where(Channel.username == "exploitex"))
+    assert title.scalar_one() is None
+
+
+async def test_the_corpus_loads_with_the_two_aliases_of_the_committed_seed_file(
+    session: AsyncSession,
+) -> None:
+    report = await load_snapshot(session, CORPUS_SNAPSHOT)
+
+    assert (report.aliases, report.aliases_created) == (2, 2)
+    assert await aliases_by_channel(session) == {"d_code": "kod_ru", "zadrot": "remedia"}
+
+
+async def test_prompts_after_a_load_equal_prompts_after_a_full_seed_channels(
+    session: AsyncSession,
+) -> None:
+    """The goal of ADR-093, not a proxy for it: a plain load yields the prompts
+    `canon_v3` got from a `seed_channels` run by hand."""
+    await load_snapshot(session, CORPUS_SNAPSHOT)
+    await seed_facets(session, Vocabulary.load())
+    vocabulary = await load_vocabulary(session)
+    before = [build_prompt(vocabulary, post) for post in await posts_in_scope(session)]
+
+    await seed_channels(session)
+    after = [build_prompt(vocabulary, post) for post in await posts_in_scope(session)]
+
+    assert len(before) == 1839
+    assert before == after
+    # The 4 `kod_ru` posts that link to the alias no longer show that link.
+    assert not any("t.me/d_code" in prompt.user for prompt in before)
+
+
+def scope_over(session: AsyncSession) -> Callable[[], object]:
+    """`session_scope` over the test session: a savepoint that rolls back on an error."""
+
+    @asynccontextmanager
+    async def scope() -> AsyncIterator[AsyncSession]:
+        async with session.begin_nested():
+            yield session
+
+    return scope
+
+
+async def test_the_load_command_prints_the_aliases_held_and_created(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("meshbowl.cli.session_scope", scope_over(session))
+    monkeypatch.setattr(
+        "meshbowl.pipeline.corpus.load_seed_channels",
+        lambda: (SeedChannel(username="exploitex", aliases=("exploit_old",)),),
+    )
+
+    first = await cmd_corpus_load(FIXTURE_SNAPSHOT.id, None)
+    first_line = capsys.readouterr().out.strip()
+    second = await cmd_corpus_load(FIXTURE_SNAPSHOT.id, "corpus_alias_test")
+    second_line = capsys.readouterr().out.strip()
+    third = await cmd_corpus_load(FIXTURE_SNAPSHOT.id, "corpus_alias_test")
+    third_line = capsys.readouterr().out.strip()
+
+    assert (first, second, third) == (0, 0, 0)
+    assert first_line.endswith("aliases: 1 (1 created)")
+    # The same with `--schema`: a fresh scratch schema gets the alias too.
+    assert second_line.endswith("aliases: 1 (1 created)")
+    assert third_line.endswith("aliases: 1 (0 created)")
+
+
+async def test_the_load_command_fails_on_a_clash_and_commits_nothing(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.add(Channel(username="taken", lang="ru", first_seen_at=NOW))
+    await session.flush()
+    monkeypatch.setattr("meshbowl.cli.session_scope", scope_over(session))
+    monkeypatch.setattr(
+        "meshbowl.pipeline.corpus.load_seed_channels",
+        lambda: (SeedChannel(username="exploitex", aliases=("taken",)),),
+    )
+
+    exit_code = await cmd_corpus_load(FIXTURE_SNAPSHOT.id, None)
+
+    out = capsys.readouterr().out
+    assert exit_code != 0
+    assert "'taken'" in out and "'exploitex'" in out
+    assert await count_of(session, Post) == 0
+    assert await count_of(session, ChannelAlias) == 0
+
+
+@pytest.mark.parametrize("content", [None, "channels: [unclosed", "just a string"])
+async def test_the_load_command_fails_on_a_seed_file_it_cannot_read(
+    content: str | None,
+    session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Missing or unparsable: the same exit as a clash, and nothing written."""
+    seed_file = tmp_path / "channels.yaml"
+    if content is not None:
+        seed_file.write_text(content, encoding="utf-8")
+    monkeypatch.setattr("meshbowl.cli.session_scope", scope_over(session))
+    monkeypatch.setattr("meshbowl.pipeline.collector.CHANNELS_CONFIG", seed_file)
+
+    exit_code = await cmd_corpus_load(FIXTURE_SNAPSHOT.id, None)
+
+    assert exit_code != 0
+    assert "cannot read" in capsys.readouterr().out
+    assert await count_of(session, Post) == 0
+    with pytest.raises(SeedFileUnreadable):
+        await load_snapshot(session, FIXTURE_SNAPSHOT)
 
 
 # ------------------------------------------------------ one writer at a time (ADR-058)

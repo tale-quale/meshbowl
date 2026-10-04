@@ -195,7 +195,7 @@ of quotes verified against 92.7%. 17 sentences name their own channel against 19
 actor. That last point is a weak signal, as the ADR warned: both wrong sentences were
 already gone in `canon_v2`. Posts with an empty answer rose from 403 to 421 and
 `domain=other` from 35.2% to 37.0%. The filter needs `channel_aliases` rows, and
-`corpus load` into a scratch schema writes none; `canon_v3` got them from `seed_channels`
+`corpus load` into a scratch schema writes none until ADR-093; `canon_v3` got them from `seed_channels`
 run by hand. Full numbers are in `CHANGELOG.md`.
 
 A vocabulary change changes every cache key in the run. That is correct behaviour, not a

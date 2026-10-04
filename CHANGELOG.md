@@ -1,5 +1,47 @@
 # Changelog
 
+## 2026-10-04 — `corpus load` writes the aliases of its channels
+
+ADR-093. A load into a fresh schema left `channel_aliases` empty, so 4 `kod_ru` posts kept
+their `t.me/d_code` link in the prompt and got other cache keys. `canon_v3` needed a
+throwaway script. Now a plain load files the aliases itself, from `configs/channels.yaml`.
+
+### What changed
+
+- `load_snapshot` in `pipeline/corpus.py` takes `seeds`, read with `load_seed_channels()`
+  when `None`. It works in two passes: all channels and posts first, aliases second.
+- Only aliases come from the seeds. No title, no subscriber count, no channel the snapshot
+  lacks.
+- `file_alias` in `pipeline/collector.py` files one alias or raises `AliasClash`. A clash is
+  an alias that is another channel's username, or that is filed under a different channel.
+  `seed_channels` and `_add_alias` are unchanged.
+- A missing or unparsable seed file raises `SeedFileUnreadable`.
+- `cmd_corpus_load` prints the message on either error, exits 1 and commits nothing, posts
+  included.
+- `LoadReport` gains `aliases` and `aliases_created`. The output line ends with e.g.
+  `aliases: 2 (0 created)`.
+- `docs/epics/frozen-corpus.md` and `docs/epics/canonicalizer.md` say the load is built.
+
+### The proof
+
+13 new tests in `tests/test_corpus.py`. No real model call was made.
+
+- Injected seeds file the aliases, and a second load creates none.
+- Each of the two clash kinds raises and leaves no post and no new alias behind.
+- A seed for a channel the snapshot lacks creates no channel.
+- A load of `2026-09-14_2026-09-27` with the committed seed file leaves `d_code` under
+  `kod_ru` and `zadrot` under `remedia`.
+- After that load, the prompts of all 1,839 posts are equal before and after a full
+  `seed_channels`, and none holds `t.me/d_code`.
+- The command prints the alias counts with and without `--schema`, and exits non-zero on a
+  clash and on a missing or unparsable seed file.
+
+The existing load tests pass unchanged. Run for real on 2026-10-04:
+`corpus load 2026-09-14_2026-09-27 --schema adr093_check` printed `aliases: 2 (2 created)`,
+and a second run printed `aliases: 2 (0 created)`.
+
+411 tests pass, up from 398. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-03 — `canon run` charges every paid call
 
 ADR-087, amending ADR-066. `canon run` charged only the calls whose answer was accepted. A

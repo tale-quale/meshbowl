@@ -159,6 +159,46 @@ async def _add_alias(session: AsyncSession, channel: Channel, username: str) -> 
     return True
 
 
+class AliasClash(ValueError):
+    """An alias the seed file gives to one channel is already another channel's name."""
+
+    def __init__(self, alias: str, channel: str, holder: str) -> None:
+        super().__init__(
+            f"alias {alias!r}: the seed file gives it to {channel!r}, but {holder!r} holds it"
+        )
+        self.alias = alias
+        self.channel = channel
+        self.holder = holder
+
+
+async def file_alias(session: AsyncSession, channel: Channel, username: str) -> bool:
+    """File an alias, or raise when another channel holds the name (ADR-093).
+
+    ``_add_alias`` leaves a taken name alone and says nothing, which is right for a
+    sweep and wrong for ``corpus load``: a skipped alias changes the prompts of that
+    channel's posts with no trace. Two ways a name is held: it is the username of
+    another channel row, or it is filed as an alias of a different channel. An alias
+    already filed under ``channel`` is left alone.
+    """
+    name = normalize_username(username)
+    if name == channel.username:
+        return False
+    other = (
+        await session.execute(select(Channel).where(Channel.username == name))
+    ).scalar_one_or_none()
+    if other is not None:
+        raise AliasClash(name, channel.username, other.username)
+    existing = (
+        await session.execute(select(ChannelAlias).where(ChannelAlias.username == name))
+    ).scalar_one_or_none()
+    if existing is not None and existing.channel_id != channel.id:
+        holder = (
+            await session.execute(select(Channel.username).where(Channel.id == existing.channel_id))
+        ).scalar_one()
+        raise AliasClash(name, channel.username, holder)
+    return await _add_alias(session, channel, name)
+
+
 async def resolve_channel(session: AsyncSession, page: ChannelPage) -> Channel:
     """Find or create the channel this page actually belongs to (ADR-022).
 

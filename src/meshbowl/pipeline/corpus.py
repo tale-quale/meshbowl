@@ -41,10 +41,15 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+import yaml
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meshbowl.db.models import Channel, ChannelAlias
 from meshbowl.pipeline.collector import (
+    CHANNELS_CONFIG,
     SeedChannel,
+    file_alias,
     load_seed_channels,
     resolve_channel,
     upsert_posts,
@@ -1179,6 +1184,25 @@ class LoadReport:
     posts: int = 0
     inserted: int = 0
     updated: int = 0
+    #: Aliases the snapshot's channels hold after the load, and how many of them this
+    #: load created. Both, so a second load and a load that matched nothing differ
+    #: (ADR-093).
+    aliases: int = 0
+    aliases_created: int = 0
+
+
+class SeedFileUnreadable(RuntimeError):
+    """``configs/channels.yaml`` is missing or does not parse, so no alias is known."""
+
+
+def _seeds_for_load() -> tuple[SeedChannel, ...]:
+    """The committed seed list, or one error type for every way it can be unreadable."""
+    try:
+        return load_seed_channels()
+    except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise SeedFileUnreadable(
+            f"cannot read {CHANNELS_CONFIG}: {type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def _synthetic_page(channel: str, fetched_at: datetime) -> ChannelPage:
@@ -1205,7 +1229,11 @@ def _synthetic_page(channel: str, fetched_at: datetime) -> ChannelPage:
 
 
 async def load_snapshot(
-    session: AsyncSession, snapshot: Snapshot, *, now: datetime | None = None
+    session: AsyncSession,
+    snapshot: Snapshot,
+    *,
+    now: datetime | None = None,
+    seeds: Sequence[SeedChannel] | None = None,
 ) -> LoadReport:
     """Insert a snapshot's ``posts.jsonl`` through the live sweep's writer.
 
@@ -1214,8 +1242,16 @@ async def load_snapshot(
     second writer would be a second set of answers about the same bytes, and the
     two would have to agree forever.
 
+    Two passes (ADR-093). Every channel found in ``posts.jsonl`` is resolved and its
+    posts upserted; only then are the aliases the seeds list under those canonical
+    usernames filed, so the result does not depend on the order channels are walked in.
+    Aliases are all the seeds supply: no title, no subscriber count, no channel the
+    snapshot lacks. A clash raises ``AliasClash`` and an unreadable seed file raises
+    ``SeedFileUnreadable``; the caller owns the transaction and must write nothing then.
+
     No network, so it runs in seconds and as often as the database is emptied.
     """
+    seeded = _seeds_for_load() if seeds is None else tuple(seeds)
     posts = read_posts_jsonl(snapshot.posts_path)
     by_channel: dict[str, list[RawPost]] = {}
     for post in posts:
@@ -1223,9 +1259,27 @@ async def load_snapshot(
 
     moment = now or datetime.now(UTC)
     report = LoadReport(snapshot_id=snapshot.id, channels=len(by_channel), posts=len(posts))
+    resolved: dict[str, Channel] = {}
     for name in sorted(by_channel):
         channel = await resolve_channel(session, _synthetic_page(name, moment))
+        resolved[name] = channel
         stored = await upsert_posts(session, channel, by_channel[name], now=moment)
         report.inserted += stored.inserted
         report.updated += stored.updated
+
+    for seed in seeded:
+        owner = resolved.get(seed.username)
+        if owner is None:
+            continue
+        for alias in seed.aliases:
+            if await file_alias(session, owner, alias):
+                report.aliases_created += 1
+    if resolved:
+        report.aliases = (
+            await session.execute(
+                select(func.count())
+                .select_from(ChannelAlias)
+                .where(ChannelAlias.channel_id.in_({channel.id for channel in resolved.values()}))
+            )
+        ).scalar_one()
     return report

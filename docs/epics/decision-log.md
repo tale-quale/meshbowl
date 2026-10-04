@@ -63,20 +63,6 @@ ranker needs to know how far off it was.
 
 **Short:** Attribution goes to the channel that published first, by the post's own timestamp; forwarders never win; tie-break lowest `channel_id`; a topic's priority channel overrides. Rejected: crawl order (arbitrary); "smallest channel" as default.
 
-Link to the channel that published the item first, by the post's own publication
-timestamp. A forwarding channel can never win first-publication. Tie-break for
-identical timestamps: lowest `channel_id`. Priority channel for a topic group
-overrides. "Smallest channel" stays available as a mode but is not the default.
-`first_seen_at`, `published_at` and the full cluster channel list are stored
-regardless of which channel we link.
-
-**Why:** crawl order depends on our polling schedule and would be arbitrary.
-Forwards carry the forwarding channel's own timestamp, so without the exclusion a
-relay channel can be credited as the origin. The tie-break is deterministic and
-boring on purpose — it has to be replayable.
-
-*(Raised as D4; accepted 2026-09-24.)*
-
 ### ADR-012 — Ranking formula · accepted
 
 **Short:** Ranking score: 0.45·log1p(independent channels) + 0.25·z_er + 0.15·z_velocity + 0.05·authority + 0.10·recency − penalties; weights in config. Validation by graded NDCG@10, at most two fitted parameters. Rejected: fitting all five weights (overfitting); a full manual ordering.
@@ -84,19 +70,6 @@ boring on purpose — it has to be replayable.
 ### ADR-013 — Cross-channel coverage is smoothed and independence-aware · accepted
 
 **Short:** Coverage enters as `log1p(count)`; channels with one `owner_group` count once; the signal needs ~40 channels. Rejected: a raw count (measures copy-paste speed).
-
-Coverage enters as `log1p(count)`, not a raw count. Channels sharing an
-`owner_group` count once. Target corpus size for this signal to be meaningful is
-~40 channels; 14 is enough for the vertical slice, not for trusting it.
-
-**Why:** with 14 sources most events score 1 or 2, and Russian tech channels
-rewrite each other within the hour, so a raw count partly measures copy-paste
-velocity rather than significance.
-
-**Supported by ADR-062:** the corpus runs at 131 posts/day, not the 200-320 assumed, so
-the sparse coverage counts this decision was written about are even more common.
-
-*(Raised as D2; accepted 2026-09-24.)*
 
 ### ADR-014 — Ads are detected by `erid` · accepted
 
@@ -645,38 +618,6 @@ and ADR-063 keeps the news layer as the one authority.
 
 **Short:** `build_user_prompt` drops links to the post's own channel, every invite link and every boost link; rule 9 says a footer or signature is not news and the publishing channel is not the actor, except an organisation speaking about itself; stored text and `posts.links` are unchanged. Rejected: links only (both wrong sentences come from the text signature); cutting repeated signature lines in code (depends on the channel's other posts, so cache keys drift and replay is no longer free); a hand-kept signature list per channel (maintenance for ~40 channels); leaving it and amending the epic.
 
-**Understanding.** The epic keeps the channel name out of the prompt so sentences stay
-neutral for the digest reader. The name still reached the model through the channel's
-self-link and through the signature in the post text. The fix must not edit stored text or
-stored links, and must keep replay free and byte-identical. Success: no prompt holds a
-link to the post's own channel, and the two wrong sentences no longer name the channel.
-Not a goal: hiding a name that sits inside a sentence, or cutting signatures.
-
-**Measured, frozen corpus `2026-09-14_2026-09-27`, 1,836 posts with text.** 671 posts link
-to their own channel; 1,005 carry an own-channel, invite or boost link; 501 have only such
-links. 1,026 posts end in a repeated signature line. In the 1,482 sentences of the
-`canon_v1` export, 24 name their own channel: 17 `yandex`, 3 `kod_ru`, 2 `cyberpolice_rus`,
-and 2 wrong ones (`exploitex`, `whackdoor`), both taken from the text signature. The
-`canon_v2` sentences were not checked.
-
-**Why the rule and not the cut.** The simulated cut (a trailing line repeated in ≥10% of a
-channel's posts, at least 5 times) removed 2.4% of the text from 1,026 posts, emptied none
-and matched nothing mid-text, but missed 32 posts with the name inside a sentence. Its rule
-is a function of the channel's whole post set, so it is not stable per post. The rule costs
-about 30 tokens in the cached prefix, roughly $0.002 per corpus run uncached. Whether the
-model obeys it is not measured before the build; the corpus re-run measures it.
-
-**Assumptions.** Links to other Telegram channels stay. All invite links go, not only the
-channel's own. Aliases count as the own channel. The exact English wording of rule 9 is a
-build detail. One cold corpus re-run (~$0.13) is accepted. If items or verified quotes
-drop clearly against `canon_v2`, the work stops and reports rather than tuning the wording.
-
-**Risk.** The model may ignore rule 9, and for 2 sentences in 1,482 the re-run gives a weak
-signal either way. The declined cut stays available.
-
-*(Accepted 2026-10-03, from a `## Discovered` entry. Amends the "passed exactly as stored"
-line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
-
 ### ADR-079 — The dry-run output estimate is the measured mean · accepted
 
 **Short:** `ESTIMATED_OUTPUT_TOKENS_PER_POST` becomes the mean output tokens of the non-replayed successful canonicalizer calls of the latest full run (`canon_v3`), with the source and date in its comment. Rejected: keeping the flat 350 (prices the corpus about 1.6x high against the 220 measured in `canon_v1`); a per-post model of the distribution (not needed for an estimate).
@@ -736,35 +677,6 @@ line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
 ### ADR-093 — `corpus load` writes the aliases of its channels from the seed file · accepted
 
 **Short:** `corpus load` files, for every channel found in `posts.jsonl`, the aliases `configs/channels.yaml` lists under that canonical username, after all channels are resolved, with and without `--schema`; a name clash or an unreadable seed file fails the load and writes nothing; the output line prints the aliases held and the aliases created. Rejected: aliases recorded in the manifest (a new manifest version and a hand edit of two read-only snapshots, ADR-061, for 2 aliases and 4 posts); `seed-channels --schema` as a separate step (a forgotten step fails silently, which is the defect); skipping a clashing alias with a warning (the same silent defect, raised in review).
-
-**Understanding.** A load into a fresh schema left `channel_aliases` empty, so the own-link
-filter of ADR-078 kept `http://t.me/d_code` in 4 `kod_ru` posts and those prompts got other
-cache keys; `canon_v3` was repaired by a throwaway script. The load is for the owner and
-for the phase 7 eval runner, which both fill a fresh schema from a snapshot. It stays
-offline and fast, and stored posts do not change. Success: a plain load needs no extra
-step and yields the prompts `canon_v3` had. Not a goal: aliases stored in the snapshot, or
-any change to `seed-channels`.
-
-**Assumptions.** Aliases only — no titles or subscriber counts from the seed file, and no
-channel the snapshot lacks. A second load creates nothing. Tests pass their own seed list.
-The owner accepted that a later change to the seed file changes how an old snapshot loads;
-the affected posts are paid again, 4 posts today.
-
-**Limits, stated and accepted.** A load never removes an alias, so the exact set is
-guaranteed only for a fresh schema. A channel renamed after its capture gets no aliases.
-
-**Review (Skeptic, 2026-10-04), verdict REVISE, approved by the owner.** Accepted: a
-skipped alias repeats the silent failure — the load fails instead; the acceptance tested a
-missing link, not the goal — it is now prompt equality against a full `seed_channels`; a
-count of created aliases cannot tell a second load from a miss — both numbers are printed;
-the result depended on walk order — channels first, aliases second. Answered in the text:
-the load is additive; a renamed channel; "channel of the snapshot" means found in
-`posts.jsonl`. Rejected: an unknown contract of the alias writer (it inserts one row and
-nothing else); username case (both sides are lowercased already); dropping the
-no-`--schema` case (a fresh main database has the same defect).
-
-*(Accepted 2026-10-04, from a `## Discovered` entry. Design in the `load` section of
-`docs/epics/frozen-corpus.md`.)*
 
 ## Evaluation
 

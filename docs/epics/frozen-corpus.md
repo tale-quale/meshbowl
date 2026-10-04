@@ -87,7 +87,7 @@ of answers.
 `--schema` targets the scratch schema ADR-039 needs for phase 7. The default is the
 configured database.
 
-#### Aliases (ADR-093, designed, not built yet)
+#### Aliases (ADR-093)
 
 A snapshot records posts under canonical usernames and nothing about aliases, so a load
 used to leave `channel_aliases` empty. The canonicalizer's own-link filter (ADR-078) reads
