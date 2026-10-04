@@ -27,10 +27,6 @@
   every post crawled until it is built. 215 posts swept on 2026-09-28 carry views
   and 1049 reaction counts in the fixtures alone.
 
-- [phase 3] `canon probe` still sends posts in groups of `concurrency` and waits for the
-  slowest call of each group (`pipeline/probe.py`). ADR-076 changed `canon run` only. The
-  probe's thinking arm has the widest latency spread of the three.
-
 - [phase 3] The channel identity leaks into the prompt through the links.
   `build_user_prompt` passes `post.links`, and the first link is almost always
   `https://t.me/<channel>` — the channel's own self-link. The epic states the channel name

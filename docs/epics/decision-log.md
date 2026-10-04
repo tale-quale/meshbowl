@@ -780,6 +780,13 @@ A replay, not a run: it ignores write time and assumes latency does not depend o
 - *Scope is `canon run` only.* Alternatives: `canon run` and `canon probe`; one shared runner
   for every LLM stage. The probe ran once and needs whole posts in its file; the later
   stages are unbuilt, so a shared runner would guess their needs.
+  Re-confirmed 2026-10-03 on the `## Discovered` entry about the probe's groups, with a
+  replay of the 468 latencies in `eval/probes/2026-09-14_2026-09-27_2026-10-04.jsonl`:
+  groups of 8 posts 16.8 minutes, a sliding window of 8 calls 11.3, floor 10.9. The thinking
+  arm sets the pace (mean 26.5 s a call against 4.4 and 2.6). The 5.5 minutes a run were
+  judged not worth new code in a tool that has run once. Also not taken: `--concurrency 16`,
+  which replays at 8.7 minutes with groups and was not tested against the provider. Revisit
+  if the probe starts to run after every prompt or model change.
 - *Sliding window.* Alternatives and their costs are in the table and the Short paragraph.
   The window is the only option that takes the whole gain and leaves `--max-usd` as tight as
   ADR-066 made it.
