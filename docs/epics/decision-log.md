@@ -829,6 +829,42 @@ chunk pacing.)*
 
 **Short:** A pending tag candidate keeps the `proposed_label_ru` and the `justification_ru` that sort first in code-point order, each field picked separately; a decided candidate's text is frozen. Rejected: the text of the earliest post (the upsert must compare post dates); storing every proposal's wording (a migration for a screen that does not exist); leaving first-seen (text differs between cold runs); keeping the two fields as a pair from one proposal (a pair can have an empty half, more logic).
 
+### ADR-078 — The prompt drops the channel's own promotion links, and a rule covers the signature · accepted
+
+**Short:** `build_user_prompt` drops links to the post's own channel, every invite link and every boost link; rule 9 says a footer or signature is not news and the publishing channel is not the actor, except an organisation speaking about itself; stored text and `posts.links` are unchanged. Rejected: links only (both wrong sentences come from the text signature); cutting repeated signature lines in code (depends on the channel's other posts, so cache keys drift and replay is no longer free); a hand-kept signature list per channel (maintenance for ~40 channels); leaving it and amending the epic.
+
+**Understanding.** The epic keeps the channel name out of the prompt so sentences stay
+neutral for the digest reader. The name still reached the model through the channel's
+self-link and through the signature in the post text. The fix must not edit stored text or
+stored links, and must keep replay free and byte-identical. Success: no prompt holds a
+link to the post's own channel, and the two wrong sentences no longer name the channel.
+Not a goal: hiding a name that sits inside a sentence, or cutting signatures.
+
+**Measured, frozen corpus `2026-09-14_2026-09-27`, 1,836 posts with text.** 671 posts link
+to their own channel; 1,005 carry an own-channel, invite or boost link; 501 have only such
+links. 1,026 posts end in a repeated signature line. In the 1,482 sentences of the
+`canon_v1` export, 24 name their own channel: 17 `yandex`, 3 `kod_ru`, 2 `cyberpolice_rus`,
+and 2 wrong ones (`exploitex`, `whackdoor`), both taken from the text signature. The
+`canon_v2` sentences were not checked.
+
+**Why the rule and not the cut.** The simulated cut (a trailing line repeated in ≥10% of a
+channel's posts, at least 5 times) removed 2.4% of the text from 1,026 posts, emptied none
+and matched nothing mid-text, but missed 32 posts with the name inside a sentence. Its rule
+is a function of the channel's whole post set, so it is not stable per post. The rule costs
+about 30 tokens in the cached prefix, roughly $0.002 per corpus run uncached. Whether the
+model obeys it is not measured before the build; the corpus re-run measures it.
+
+**Assumptions.** Links to other Telegram channels stay. All invite links go, not only the
+channel's own. Aliases count as the own channel. The exact English wording of rule 9 is a
+build detail. One cold corpus re-run (~$0.13) is accepted. If items or verified quotes
+drop clearly against `canon_v2`, the work stops and reports rather than tuning the wording.
+
+**Risk.** The model may ignore rule 9, and for 2 sentences in 1,482 the re-run gives a weak
+signal either way. The declined cut stays available.
+
+*(Accepted 2026-10-03, from a `## Discovered` entry. Amends the "passed exactly as stored"
+line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

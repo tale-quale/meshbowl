@@ -83,8 +83,9 @@ That is what lets a value an admin promotes take effect without a code change, w
 whole point of ADR-020.
 
 **`user`** — the post: its text, its publish date, and its outbound links. The three
-section headers are English (`Published:`, `Links:`, `Post text:`); the text and the links
-are passed exactly as stored.
+section headers are English (`Published:`, `Links:`, `Post text:`); the text is passed
+exactly as stored, and the links are stored links minus the channel's own promotion
+(ADR-078, "Channel identity" below).
 
 ### What the system part carries
 
@@ -146,6 +147,46 @@ The publish date is there so "вчера" and "на следующей неде�
 links are there because a product name often appears only in a URL. The channel name is
 deliberately **not** there: it invites the model to write channel branding into a sentence
 that is supposed to be neutral.
+
+### Channel identity (ADR-078)
+
+Leaving the channel name out of the prompt was not enough: it came back through two doors.
+Measured on the frozen corpus (1,836 posts with text): 671 posts link to their own channel,
+1,005 carry some promotion link (own channel, invite, boost), and 501 have nothing else in
+`Links:`. The text leaks too — 1,026 posts end in a signature line the channel repeats
+(`@concertzaal`, `👍 Бэкдор`, `⚡Провод`).
+
+The model rarely uses it. Of the 1,482 sentences of the first corpus run, 24 name their own
+channel; 20 are `yandex` and `kod_ru` reporting on themselves, 2 are `cyberpolice_rus`
+warnings, and 2 are plainly wrong («канал @exploitex опубликовал…», «канал «Бэкдор»
+опубликовал…»). Both wrong ones come from the signature in the text, not from a link.
+
+So the fix is small and has two parts.
+
+**The link filter, in the prompt only.** `build_user_prompt` drops, before it writes the
+`Links:` block:
+
+- any `t.me` or `telegram.me` link to the post's own channel — the root or a post, with or
+  without the `/s/` prefix, under the canonical username or any alias, case-insensitive;
+- every invite link (`t.me/+…`, `t.me/joinchat/…`), whoever it belongs to: it carries no
+  readable name, so it never tells the model a product;
+- every boost link (`t.me/boost/…`).
+
+Links to other Telegram channels stay — they can be the source of the news. If nothing is
+left, the `Links:` block is omitted, as it is for a post that has no links. `posts.links`
+is not touched: the hard dedup signals of ADR-015 read the stored list.
+
+**Rule 9, in the system part.** A subscribe footer or a channel signature is not part of
+the news, and the publishing channel is not the actor merely because it published the
+post. When a post speaks in the first person about its own organisation, that organisation
+is named — «Яндекс запустил…» and «Киберполиция России предупредила…» stay correct.
+
+**What this does not do.** The signature stays in the text the model reads; the rule asks
+the model to ignore it. Cutting it in code was measured and declined: a "line repeated in
+10% of the channel's posts" rule cuts 1,026 posts cleanly, but it depends on the channel's
+other posts, so an old post's prompt — and its cache key — can change as the channel
+grows, and replay stops being free. A hand-kept signature list avoids that and has to be
+maintained for every channel. Either is still open if rule 9 turns out not to hold.
 
 A vocabulary change changes every cache key in the run. That is correct behaviour, not a
 bug — ADR-037 wants a prompt change to show its price before it runs.

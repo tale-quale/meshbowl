@@ -2,6 +2,48 @@
 
 ## Now
 
+- [ ] **[phase 3]** The prompt drops the channel's own promotion links, and rule 9 covers
+  the signature (ADR-078). Design: `docs/epics/canonicalizer.md`, section "Channel identity".
+  - `CanonPost` in `pipeline/canonicalizer.py` gains `own_usernames: tuple[str, ...] = ()`:
+    the canonical username and every alias from `channel_aliases`. `pipeline/canon.py` and
+    `pipeline/probe.py` fill it where they build `CanonPost`. `canonicalizer.py` still
+    imports nothing from `meshbowl.db`
+  - `build_user_prompt` drops, before the `Links:` block: a `t.me` / `telegram.me` link
+    whose first path segment (after an optional `s/`) is one of `own_usernames`,
+    case-insensitive, root or post; any link to `t.me/+…` or `t.me/joinchat/…`; any link to
+    `t.me/boost/…`. `http` and `https`, with or without `www.`. The order of the remaining
+    links is kept. No links left: the `Links:` block is omitted
+  - `posts.links`, the post text and `content_sha256` are not touched
+  - rule 9 in the English rules, after rule 8, with this meaning: a subscribe footer or a
+    channel signature is not part of the news; do not name the publishing channel as the
+    actor because it published the post; when the post speaks in the first person about its
+    own organisation, name that organisation. Rules 1 to 8 are not changed
+  - tests in `tests/test_canonicalizer.py`: each dropped kind is absent from the user part
+    (own root, own post, `/s/` form, an alias, different letter case, `+` invite,
+    `joinchat`, boost); a link to another channel and an external link stay, in order; a
+    post whose links are all dropped has no `Links:` header; the post text is still there
+    byte for byte; the system prompt contains rule 9 and still no Cyrillic
+  - **fixture run** against `fixture_2026-09-21_2026-09-24` in a fresh scratch schema with
+    a new name. Compare with the last fixture run recorded in `CHANGELOG.md`. **Stop and
+    report, do not tune,** if the verified share is under 50%, items fall outside 12 to
+    20, or any item has an empty `domain` array
+  - only when the fixture run passes: **one cold run of the whole frozen corpus** into a
+    fresh scratch schema `canon_v3`, `--max-usd 0.50`, then a second pass for failed calls.
+    Record in `CHANGELOG.md` against `canon_v2` (1,566 items, 92.7% verified, 35.2%
+    `domain=other`, $0.1308): cost, items, empty posts, verified share, `domain=other`,
+    cached input share, failures, and the number of prompts that still hold an own-channel,
+    invite or boost link (must be 0)
+  - from a `canon export` of `canon_v2` and of `canon_v3`, count the sentences that name
+    their own channel, per channel, and list them in `CHANGELOG.md`. The two known wrong
+    ones are `exploitex` («канал @exploitex опубликовал…») and `whackdoor` («канал «Бэкдор»
+    опубликовал…»), seen in `canon_v1`
+  - **stop and report, do not tune the wording,** if `canon_v3` has fewer than 1,490 items
+    (5% under `canon_v2`) or a verified share under 90%, or if a sentence still presents
+    `exploitex` or `whackdoor` as the actor
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, both ruff
+  checks pass, the fixture run passes its stop rule, and the `canon_v3` numbers and the
+  own-channel sentence counts are in `CHANGELOG.md`.
+
 ## Discovered
 
 - [phase 9] The token bucket is per process; the breaker and the daily budget
@@ -26,16 +68,6 @@
   `z_velocity` from that table, so the first `+1h` samples are being lost for
   every post crawled until it is built. 215 posts swept on 2026-09-28 carry views
   and 1049 reaction counts in the fixtures alone.
-
-- [phase 3] The channel identity leaks into the prompt through the links.
-  `build_user_prompt` passes `post.links`, and the first link is almost always
-  `https://t.me/<channel>` — the channel's own self-link. The epic states the channel name
-  is "deliberately **not** there: it invites the model to write channel branding into a
-  sentence that is supposed to be neutral". Observed doing exactly the inferring that
-  exclusion was meant to prevent: `cyberpolice_rus/5688` produced «Киберполиция России
-  предупредила…» for a post whose text never names who warns. It also weakens the 15
-  byte-identical cache hits recorded below, since two channels posting the same text only
-  collide when neither self-link differs.
 
 - [phase 3] A/B the canonicalizer model on the frozen corpus: `qwen/qwen3.7-flash`
   (pinned today by ADR-069) against `qwen/qwen3.8-flash` and
