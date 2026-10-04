@@ -774,6 +774,32 @@ signal either way. The declined cut stays available.
 *(Accepted 2026-10-03, from a `## Discovered` entry. Amends the "passed exactly as stored"
 line of the canonicalizer epic; ADR-073's user-part headers are unchanged.)*
 
+### ADR-079 — The dry-run output estimate is the measured mean · accepted
+
+**Short:** `ESTIMATED_OUTPUT_TOKENS_PER_POST` becomes the mean output tokens of the non-replayed successful canonicalizer calls of the latest full run (`canon_v3`), with the source and date in its comment. Rejected: keeping the flat 350 (prices the corpus about 1.6x high against the 220 measured in `canon_v1`); a per-post model of the distribution (not needed for an estimate).
+
+### ADR-080 — `llm_call_failed` logs the attempts actually made · accepted
+
+**Short:** `llm_call_failed` reports the number of attempts the call made, not `MAX_ATTEMPTS`. Rejected: leaving the constant (a truncated response is not retried since ADR-070, so a one-attempt failure read as three).
+
+### ADR-081 — The empty-answer share is the corpus, not rule 2 · dropped
+
+**Short:** No work on the 26% of posts that return an empty array: a sample of 40 of the 468 held memes, jokes, ads and channel promotion with at most three arguable news posts, as the canonicalizer epic records, and rule 2 stays. Rejected: a counter for "wrongly empty" (nothing mechanical can tell it apart); changing rule 2.
+
+### ADR-082 — Replay converges on the third run, and the note in `PLAN.md` is enough · dropped
+
+**Short:** The phase 3 criterion is not reworded: `PLAN.md` already records that replay is free and byte-identical from the third run, because a failed call is never cached and a cap failure is not deterministic (15 of 16 recovered in pass 2). Rejected: caching failures (loses the recovery); rewriting the criterion of a closed phase.
+
+### ADR-083 — Byte-identical posts are a recorded measurement, not work · dropped
+
+**Short:** 15 of 1,836 posts (0.8%) share their exact text with another post in the frozen corpus and still become separate items, since `content_sha256` carries the permalink; this is evidence for the hard-dedup stage of ADR-015 and needs no work now. Rejected: a queue entry for it (a measurement, not a defect).
+
+### ADR-084 — The 4% prompt-cache share of `canon_v1` is no longer true · dropped
+
+**Short:** The provider's prompt cache served 4% of input tokens under the Russian prompt of `canon_v1` and 56% under the English prompt of `canon_v2`, so the "cache almost never engages" finding is closed; the unexplained cause stays with the `canon_v2` entry in `## Discovered`. Rejected: an explicit cache marker in the request body (nothing to fix at 56%).
+
+*(ADR-079 to ADR-084 accepted 2026-10-03, from a `## Discovered` triage.)*
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

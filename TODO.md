@@ -2,6 +2,27 @@
 
 ## Now
 
+- [ ] [phase 3] `llm_call_failed` logs the attempts actually made (ADR-080). In
+  `OpenRouterProvider.complete` (`src/meshbowl/llm/openrouter.py`) the `llm_call_failed`
+  line passes `attempts=MAX_ATTEMPTS`; pass the number of attempts the loop really made.
+  Done when:
+  - a call that fails on a non-retryable error (a truncated response, ADR-070) logs
+    `attempts=1`, and a test asserts it;
+  - a call that fails after every retry logs `attempts=3`, and a test asserts it;
+  - the four checks in `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
+
+- [ ] [phase 3] The dry-run output estimate is the measured mean (ADR-079). Measure the
+  mean `output_tokens` of the non-replayed, successful canonicalizer calls in
+  `canon_v3.llm_calls`, and set `ESTIMATED_OUTPUT_TOKENS_PER_POST` in
+  `src/meshbowl/pipeline/canon.py` to it, rounded to the nearest 10. Done when:
+  - the constant holds that value, and its comment names the schema, the number of calls
+    and the date of the measurement in place of the old derivation from the epic;
+  - the `--dry-run` paragraph of `docs/epics/canonicalizer.md` states the same figure
+    and source;
+  - any test that pins the old 350 is updated to the new value;
+  - the four checks in `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
+  If `canon_v3` is not in the database, stop and report; do not use another run.
+
 ## Discovered
 
 - [phase 9] The token bucket is per process; the breaker and the daily budget
@@ -17,9 +38,11 @@
   Under ADR-011 a forwarder can never be credited as origin, so as a source it may
   contribute almost nothing but coverage noise. Worth a look once role
   classification runs on real counters.
+
 - [phase 9] Forward origins observed in the seed probe point at channels outside
   the corpus (e.g. `lapshamedia`). These are a free discovery list for growing
   toward the ~40 channels ADR-013 needs.
+
 - [phase 5] Every sweep parses views and per-emoji reactions and then discards
   them: the snapshot worker of ADR-008/ADR-030 that would write `post_metrics` does
   not exist, and `posts` has nowhere to put them. Ranking needs `z_er` and
@@ -27,7 +50,7 @@
   every post crawled until it is built. 215 posts swept on 2026-09-28 carry views
   and 1049 reaction counts in the fixtures alone.
 
-- [phase 3] A/B the canonicalizer model on the frozen corpus: `qwen/qwen3.7-flash`
+- [phase 3] [design] A/B the canonicalizer model on the frozen corpus: `qwen/qwen3.7-flash`
   (pinned today by ADR-069) against `qwen/qwen3.8-flash` and
   `deepseek/deepseek-v4.1-flash`. Live prices per Mtok on 2026-09-30, in/out: qwen3.7
   0.03/0.13, qwen3.8 0.15/0.47, deepseek-v4.1 0.0198/0.396 on OpenInference — 5x and
@@ -44,21 +67,12 @@
   ADR-069 were superseded by ADR-072, which deliberately decides nothing. Reading the probe
   file is itself the next brainstorming session.
 
-- [phase 3] The arbiter, editor and channel profiler still name
+- [phase 3] [design] The arbiter, editor and channel profiler still name
   `deepseek/deepseek-v4-flash-0731`, whose real output rate is $1.28/Mtok — 10x Qwen3.7
   Flash — and which billed 4,503 output tokens a call as a reasoning model. ADR-069
   changed only the canonicalizer, because the other three stages are unbuilt and their
   prompts and volumes are nothing like it. Each will need the same measurement when it is
   built, and none of them should inherit that model by default.
-
-- [phase 3] `--dry-run` now over-prices rather than under-prices, and the constant behind it
-  is still a guess. `ESTIMATED_OUTPUT_TOKENS_PER_POST` is a flat 350; measured output over
-  the 1,891 cached Qwen3.7 Flash answers is 220 mean, 241 median, 348 at p90, 732 at p99 and
-  2,698 at the maximum. So the dry run prices the corpus about 1.6x high, which is the safe
-  direction but makes the estimate useless for deciding anything. The distribution is also
-  nothing like flat: the top 1% of calls carry 10x the median. The same constant will be
-  wrong again in the other direction once the fragment is mandatory, which adds roughly 14%
-  to output.
 
 - [phase 9] `llm_calls` has no run identifier, so "what did this run cost" can only be
   asked as a timestamp range. Measuring the corpus run needed
@@ -69,42 +83,7 @@
   two runs overlap — which ADR-030's own 30-minute sweep and 10-minute metrics worker
   will do. `ref_table`/`ref_id` identify the object a call was about, not the run.
 
-- [phase 3] `llm_call_failed` reports `attempts=MAX_ATTEMPTS` — the constant, not the
-  number of attempts the call actually made — in `openrouter.py`'s `complete`. Since
-  ADR-070 a truncated response is not retried, so a one-attempt failure and a
-  three-attempt one are indistinguishable in the logs, and the corpus run's lines read
-  `attempts=3 error='response hit the 4000-token cap'` for calls that were made once.
-  It reads as a regression in the non-retry path and is not one: the test asserts the
-  transport was hit exactly once. One line to fix, but it makes every retry statistic
-  in the logs unreadable until it is.
-
-- [phase 3] The corpus yielded 1,482 news items, not the ~3,000 the epic estimated —
-  0.81 per post against ~1.6, and half the expected volume. The cause is not the cap:
-  470 of 1,836 posts with text (26%) produced an empty `items` array, which is the model
-  taking prompt rule 2 ("no news here — ad, stream announcement, poll, meme, opinion
-  without an event — return an empty array"). Among posts that produced anything at all
-  it is 1.08 items per post. Nobody has checked whether those 470 really are not news;
-  if the model is over-applying rule 2, a quarter of the corpus is being discarded
-  before clustering ever sees it, and no counter distinguishes "correctly empty" from
-  "wrongly empty". Per-channel yield ranges from 0.53 (neuraldvig) to 1.63
-  (cyberpolice_rus), so whatever it is, it is not uniform. Measured again from the export:
-  1,325 of the 1,368 producing posts gave **exactly one** item, so the "model splits one
-  event into several" worry the epic raised never happened — the whole gap is the empty
-  posts. Empty posts are shorter (median 209 characters against 371) which fits "ad,
-  announcement, meme", but 51 of them run past 600 characters and the per-channel empty
-  share ranges from 2% (`black_triangle_tg`) to 50% (`neuraldvig`).
-
-- [phase 3] Replay is free and byte-identical only after the corpus converges, which
-  took one extra pass. ADR-037 stores only schema-valid responses, so a failed call is
-  re-attempted on every run — and a cap failure turns out not to be deterministic: of
-  the 16 posts that hit the 4,000-token cap in pass 1, 15 succeeded in pass 2 and added
-  23 items. Pass 1 to pass 2: 0 lines changed, 23 added, $0.0015. Pass 2 to pass 3:
-  byte-identical, $0.0000, 1 post still failing. So the phase 3 criterion "the second
-  run reports zero cost with a byte-identical export" holds from the *third* run, and
-  cannot hold from the second while any post fails. The retry is doing something useful
-  — it recovered 15 posts — so the criterion is what is wrong, not the behaviour.
-
-- [phase 3] A post whose call fails keeps the `news` rows an earlier run wrote, and
+- [phase 3] [design] A post whose call fails keeps the `news` rows an earlier run wrote, and
   nothing marks the corpus as mixed. `replace_news` only deletes inside the successful
   path, deliberately: "a transport failure is not evidence that the old answer was
   wrong". The consequence showed up here — after the first bounded run, one item on post
@@ -115,26 +94,11 @@
   against the run's start. It matters more now: ADR-072's gates are queries over whatever is
   in the schema, so a silently mixed corpus selects the wrong posts to probe.
 
-- [phase 3] 15 of 1,836 posts (0.8%) are byte-identical in text to another post in the
-  corpus, measured for free: they came back as cache hits inside the cold run, because
-  the channel name is deliberately excluded from the prompt, so the same text from two
-  channels produces the same cache key. They still become separate items, since
-  `content_sha256` carries the permalink. This is a direct measurement of the crudest
-  hard-dedup signal ADR-015 lists, taken before any clustering code exists.
-
 - [phase 8] 18 tag candidates already clear ADR-020's promotion bar of five items from
   three channels, out of 124 proposed, and the largest has 127 items from 9 channels.
   The admin queue that would decide them is phase 8 work, so the evidence is piling up
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
-
-- [phase 3] The provider's prompt cache almost never engages. In `canon_v1.llm_calls`, 115
-  of 1,884 non-replayed Qwen3.7 Flash calls report any `cached_tokens`, and 112,512 of
-  2,712,472 input tokens were cached — 4%. The system part is byte-identical across a run
-  and was designed to be cached ("Two parts, split so the provider can cache the first"),
-  so the prefix is paid at the full rate on nearly every call. The cause is not known: the
-  request body sends no explicit cache marker, and how Alibaba's endpoint decides to cache
-  through OpenRouter has not been checked. Measured 2026-10-02.
 
 - [phase 3] The `industry` axis is never used. Across the 1,482 items of the first corpus
   run, `news_facets` holds 0 rows on any of its 10 values, while `domain` has 2,117 rows,
@@ -178,7 +142,7 @@
 
 - [phase 3] The provider's prompt cache engages on the English prompt. In `canon_v2`,
   1,300,480 of 2,313,078 input tokens of the successful calls were cached, 56%, against 4%
-  in `canon_v1` (the entry above). Nothing in the request body changed except the prompt
+  in `canon_v1`. Nothing in the request body changed except the prompt
   text; the cause is not known. Measured 2026-10-03.
 
 - [phase 3] The `deepseek/deepseek-v4-flash-0731` price row matches no endpoint its stages
@@ -204,7 +168,7 @@
 - [phase 3] The top `CHANGELOG.md` entry (`canon probe`) and five `## Discovered` entries
   are dated 2026-10-04, and the system clock read 2026-10-03 18:51 after they were written.
 
-- [phase 2] `corpus load --schema` leaves `channel_aliases` empty. `load_snapshot` creates
+- [phase 2] [design] `corpus load --schema` leaves `channel_aliases` empty. `load_snapshot` creates
   channels through `resolve_channel` only, and `seed-channels` has no `--schema`. The link
   filter of ADR-078 reads aliases from that table, and 4 `kod_ru` posts in the frozen corpus
   link to `http://t.me/d_code`. For `canon_v3` and `canon_fx_adr078`, `seed_channels` was
