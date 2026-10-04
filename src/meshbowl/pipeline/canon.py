@@ -44,7 +44,7 @@ from itertools import islice
 from pathlib import Path
 
 import structlog
-from sqlalchemy import Select, delete, func, select, update
+from sqlalchemy import Select, case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -360,8 +360,10 @@ async def _write_proposals(
 ) -> None:
     """Upsert each candidate, then record which items proposed it.
 
-    ``status``, ``first_seen_at`` and a label already recorded are never overwritten.
-    An admin's decision is the one thing in this table a run must not touch.
+    ``status`` and ``first_seen_at`` are never overwritten. While a candidate is
+    ``pending`` its label and justification are each the text that sorts first in
+    code-point order, so they do not depend on which post is written first (ADR-077).
+    Once an admin has decided, both are frozen: what they read is history.
     """
     if not proposals:
         return
@@ -386,11 +388,25 @@ async def _write_proposals(
             set_={
                 "last_seen_at": statement.excluded.last_seen_at,
                 "updated_at": statement.excluded.updated_at,
-                "proposed_label_ru": func.coalesce(
-                    TagCandidate.proposed_label_ru, statement.excluded.proposed_label_ru
+                "proposed_label_ru": case(
+                    (
+                        TagCandidate.status == "pending",
+                        func.least(
+                            TagCandidate.proposed_label_ru.collate("C"),
+                            statement.excluded.proposed_label_ru.collate("C"),
+                        ),
+                    ),
+                    else_=TagCandidate.proposed_label_ru,
                 ),
-                "justification_ru": func.coalesce(
-                    TagCandidate.justification_ru, statement.excluded.justification_ru
+                "justification_ru": case(
+                    (
+                        TagCandidate.status == "pending",
+                        func.least(
+                            TagCandidate.justification_ru.collate("C"),
+                            statement.excluded.justification_ru.collate("C"),
+                        ),
+                    ),
+                    else_=TagCandidate.justification_ru,
                 ),
             },
         )

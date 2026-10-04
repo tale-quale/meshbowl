@@ -2,24 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** A tag candidate's label and justification ignore write order (ADR-077,
-  amends ADR-076). Design: `docs/epics/canonicalizer.md`, "Tag proposals", and the four
-  ADR-077 rows of "Testing". No real model call is made for this item.
-  - `_write_proposals` in `pipeline/canon.py`: in the upsert, replace the two `coalesce`
-    expressions. While `tag_candidates.status` is `pending`, set `proposed_label_ru` to
-    `LEAST(tag_candidates.proposed_label_ru, excluded.proposed_label_ru)`, both sides
-    `COLLATE "C"`, and `justification_ru` the same way. For any other status keep the
-    stored value. `last_seen_at` and `updated_at` move as they do today
-  - fix the function's docstring: it says a recorded label is never overwritten
-  - `_Proposals.add` in `pipeline/canonicalizer.py` is not touched. `pipeline/probe.py`
-    and `canon export` are not touched. No migration
-  - tests: the four rows the design adds to "Testing"
-  - `CHANGELOG.md`: one entry with the new test count
-  - **Done when:** the four tests pass; the existing "Counts do not drift", "A decided
-    candidate survives" and "Finish order does not reach the export" tests pass unchanged;
-    `uv run pytest`, `uv run mypy src/meshbowl`, `uv run ruff check .` and
-    `uv run ruff format --check .` all pass
-
 ## Discovered
 
 - [phase 9] The token bucket is per process; the breaker and the daily budget

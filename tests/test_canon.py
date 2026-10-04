@@ -27,7 +27,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.cli import prepare_schema
-from meshbowl.db.models import Channel, Entity, LLMCall, News, Post, TagCandidate
+from meshbowl.db.models import Channel, Entity, Facet, LLMCall, News, Post, TagCandidate
 from meshbowl.llm.base import LLMProvider, LLMRequest, LLMResult, LLMUsage
 from meshbowl.llm.cache import CachedProvider
 from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
@@ -767,6 +767,108 @@ async def test_a_decided_candidate_survives_a_re_run(loaded: AsyncSession, tmp_p
     assert survivor.status == "rejected"
     # Its evidence is gone, so its counts are zero — but the row itself stays.
     assert (survivor.item_count, survivor.channel_count) == (0, 0)
+
+
+def proposing_gaming(label: str | None, justification: str | None) -> str:
+    """One post's answer: an unknown `domain` value and the proposal that goes with it."""
+    return answer(
+        news_item(
+            "Студия выпустила новую игру.",
+            domain=[facet("gaming", 0.8)],
+            proposed=[
+                {
+                    "axis": "domain",
+                    "slug": "gaming",
+                    "label_ru": label,
+                    "justification_ru": justification,
+                }
+            ],
+        )
+    )
+
+
+async def gaming_text_after(session: AsyncSession, answers: list[str]) -> tuple[str | None, ...]:
+    """Write one post per answer, in that order, and read the candidate's two texts."""
+    fake = FakeProvider([FakeAnswer(content=content) for content in answers])
+    await canonicalizer(session, fake, concurrency=1).run(limit=len(answers))
+    row = (
+        await session.execute(
+            select(TagCandidate.proposed_label_ru, TagCandidate.justification_ru).where(
+                TagCandidate.proposed_slug == "gaming"
+            )
+        )
+    ).one()
+    return tuple(row)
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["larger first", "smaller first"])
+async def test_a_candidates_text_is_the_one_that_sorts_first(
+    loaded: AsyncSession, reverse: bool
+) -> None:
+    """Posts are written in finish order, so "first seen" was not a rule (ADR-077)."""
+    answers = [
+        proposing_gaming("Игры", "Пост про видеоигры"),
+        proposing_gaming("Гейминг", "Анонс игры"),
+    ]
+
+    text = await gaming_text_after(loaded, answers[::-1] if reverse else answers)
+
+    assert text == ("Гейминг", "Анонс игры")
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["a then b", "b then a"])
+async def test_a_candidates_label_and_justification_are_picked_separately(
+    loaded: AsyncSession, reverse: bool
+) -> None:
+    """The row's two texts can come from two different posts."""
+    answers = [
+        proposing_gaming("Гейминг", "Пост про видеоигры"),
+        proposing_gaming("Игры", "Анонс игры"),
+    ]
+
+    text = await gaming_text_after(loaded, answers[::-1] if reverse else answers)
+
+    assert text == ("Гейминг", "Анонс игры")
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["empty first", "empty last"])
+async def test_a_proposal_with_no_text_never_erases_text(
+    loaded: AsyncSession, reverse: bool
+) -> None:
+    """`LEAST` skips nulls, so a missing label is not the smallest one."""
+    answers = [proposing_gaming(None, None), proposing_gaming("Игры", "Пост про видеоигры")]
+
+    text = await gaming_text_after(loaded, answers[::-1] if reverse else answers)
+
+    assert text == ("Игры", "Пост про видеоигры")
+
+
+async def test_a_decided_candidate_keeps_its_text(loaded: AsyncSession) -> None:
+    """What the admin read when they decided is history, like the row itself."""
+    long_ago = datetime(2026, 1, 1, tzinfo=UTC)
+    domain_id = (await loaded.execute(select(Facet.id).where(Facet.key == "domain"))).scalar_one()
+    stored = TagCandidate(
+        facet_id=domain_id,
+        proposed_slug="gaming",
+        proposed_label_ru="Игры",
+        justification_ru="Пост про видеоигры",
+        status="rejected",
+        first_seen_at=long_ago,
+        last_seen_at=long_ago,
+        created_at=long_ago,
+        updated_at=long_ago,
+    )
+    loaded.add(stored)
+    await loaded.flush()
+
+    fake = FakeProvider(FakeAnswer(content=proposing_gaming("Гейминг", "Анонс игры")))
+    await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+    await loaded.refresh(stored)
+
+    assert stored.status == "rejected"
+    assert (stored.proposed_label_ru, stored.justification_ru) == ("Игры", "Пост про видеоигры")
+    assert stored.first_seen_at == long_ago
+    assert stored.last_seen_at > long_ago
 
 
 # ------------------------------------------------------------------------- per channel

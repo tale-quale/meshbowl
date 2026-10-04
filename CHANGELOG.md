@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-10-03 — A tag candidate's label and justification ignore write order
+
+ADR-077, amending ADR-076. A `pending` candidate keeps the label and the justification that
+sort first in code-point order, not the first ones written. `canon run` writes posts in
+finish order, so "first seen" was not a stable rule.
+
+### What changed
+
+- `_write_proposals` in `pipeline/canon.py`: the two `coalesce` expressions left the upsert.
+  While `status` is `pending`, each field is `LEAST(stored, excluded)` with `COLLATE "C"` on
+  both sides. For any other status the stored value stays. `last_seen_at` and `updated_at`
+  move as before. No migration.
+- The two fields are picked separately, so they can come from two different posts.
+- `LEAST` skips nulls: a proposal with no text never erases text.
+- The function's docstring no longer says a recorded label is never overwritten.
+
+### The proof
+
+Four design rows, seven test cases. No real model call was made. Against the old upsert
+three cases fail: the larger label written first stays, in both "separately" orders too. The
+"empty text" and "decided candidate" cases pass on both versions; they pin behaviour the new
+expression must keep. "Counts do not drift", "A decided candidate survives" and "Finish
+order does not reach the export" pass unchanged.
+
+367 tests pass, up from 360. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-03 — `canon run` keeps a sliding window, and an entity's name ignores write order
 
 ADR-076. `canon run` no longer sends calls in groups and waits for the slowest one. It keeps
