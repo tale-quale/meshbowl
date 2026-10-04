@@ -41,6 +41,10 @@ from meshbowl.llm.base import LLMRequest, canonical_json
 STAGE = "canonicalizer"
 """The key under ``stages:`` in ``configs/models.yaml`` this stage routes through."""
 
+RETRY_STAGE = "canonicalizer_retry"
+"""The stage of the second try: the same prompt, sent once more for a post whose first
+answer holds a quote the post does not contain (ADR-094)."""
+
 LANG = "ru"
 
 DOMAIN = "domain"

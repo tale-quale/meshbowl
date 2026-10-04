@@ -36,7 +36,8 @@ from meshbowl.pipeline.probe import (
     write_probe,
 )
 from tests.conftest import FakeAnswer, FakeProvider
-from tests.test_canon import FIXTURE_POSTS, TWO_ITEMS, add_alias, cached, fixture_snapshot
+from tests.test_canon import FIXTURE_POSTS, add_alias, cached, fixture_snapshot
+from tests.test_canon import TWO_UNVERIFIED as TWO_ITEMS
 
 
 @pytest_asyncio.fixture

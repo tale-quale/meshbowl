@@ -364,6 +364,7 @@ def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | N
         f"({report.fragment_verified_share:.1%} verified); "
         f"dropped entities: {report.counters.dropped_entities}"
     )
+    print(f"second try: {report.second_tries} posts, {report.second_accepted} accepted")
     if totals is not None:
         # The lines above describe this pass. This one describes everything stored.
         print(

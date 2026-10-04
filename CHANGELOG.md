@@ -1,5 +1,98 @@
 # Changelog
 
+## 2026-10-04 — A post with an unverified quote gets a second try on DeepSeek V4.1 Flash
+
+ADR-094, ADR-095. Qwen3.7 Flash still answers every post. When its answer holds a quote the
+post does not contain, the same prompt goes once to `deepseek/deepseek-v4.1-flash`. The
+second answer is stored only when it has an item and every quote verifies. The frozen corpus
+was run into scratch schema **`canon_v4`**: 99.9% of quotes verified, against 93.2% in
+`canon_v3`, for $0.0358 of second calls.
+
+### What changed
+
+- `configs/models.yaml` has the stage `canonicalizer_retry`, with the settings of
+  `probe_deepseek41`. The probe arms stay. The name is `RETRY_STAGE` in
+  `pipeline/canonicalizer.py`, beside `STAGE`.
+- `Canonicalize` in `pipeline/canon.py` starts one second call when the first call is `ok`,
+  its answer parses and `parse_items` counts a fragment mismatch. The second call takes the
+  slot its first call left, so `--concurrency` still bounds the calls in flight.
+- The post is written once, after the second call is absorbed. The second answer wins only
+  when its call is `ok`, it parses, it has at least one item and no mismatch. Otherwise the
+  first answer is written as before. There is never a third call.
+- Both calls get an `llm_calls` row against the post, under their own stage, and both are
+  charged, a rejected or failed second call included. `called` and `cache_hits` count both.
+- A lost second call does not count as a skipped post or as a failure of the run: the post
+  is canonicalized by its first answer. The log has a warning line for it.
+- At the ceiling: a first call that crosses it starts no second call and its answer is
+  written. A post whose second call is open gets its first answer written; that second
+  answer is dropped unlogged and uncharged.
+- `CanonReport` gains `second_tries` and `second_accepted`. `canon run` prints one more pass
+  line, e.g. `second try: 107 posts, 106 accepted`.
+- `--dry-run`, `canon probe`, the prompt and the database schema are unchanged.
+- `docs/epics/canonicalizer.md` and `PLAN.md` no longer say "not built yet".
+
+### The proof
+
+14 new tests in `tests/test_canon.py`, all with `FakeProvider`. No real model call was made
+by a test.
+
+- A mismatch starts exactly one call of stage `canonicalizer_retry` with the same prompt,
+  and its fully verified answer is the one in `news`.
+- A second answer that is empty, has a mismatch, is rejected, or whose call failed leaves
+  the first answer in `news`. The second call is still logged and charged.
+- A verified first answer, an empty one, a rejected one and a failed first call start no
+  second call.
+- With a second call for every post, the open calls never exceed `concurrency`.
+- The two ceiling cases above.
+- A second run from the cache reaches no provider and writes the same export bytes.
+- The command prints the `second try:` line.
+
+The canned answer of the older tests now quotes a letter that every fixture post contains.
+Before, its quote was in no post, so every older test would have started second calls. The
+probe tests keep the unverified answer, as `TWO_UNVERIFIED`.
+
+### The corpus run
+
+`2026-09-14_2026-09-27`, fresh schema `canon_v4`, `--max-usd 0.50`, two passes. Pass 1 took
+119 s. Pass 2 re-read the 421 empty posts from the cache for $0.
+
+| | `canon_v3` | `canon_v4` |
+|---|---|---|
+| News items | 1,575 | **1,593** |
+| Verified fragments | 1,468 of 1,575, 93.2% | **1,592 of 1,593, 99.9%** |
+| `domain=other` | 37.0% | **37.5%** |
+| Posts with text and an empty answer | 421 | **421** |
+| Posts tried again | not built | **107** |
+| Second answers accepted | not built | **106** |
+| Failed calls, either stage | 13 in pass 1 | **0** |
+| Posts still failing after pass 2 | 1 (`exploitex/36933`) | **0** |
+| Cost, as `canon run` reports it | $0.1347 | **$0.0359**, first calls came from the cache |
+
+Calls and cost per stage, from `canon_v4.llm_calls`, pass 1:
+
+| Stage | Calls | From the cache | Real calls | Cost |
+|---|---|---|---|---|
+| `canonicalizer` | 1,836 | 1,835 | 1 | $0.0001 |
+| `canonicalizer_retry` | 107 | 2 | 105 | $0.0358 |
+
+- A real second call cost $0.00034 on average: 1,448 input and 329 output tokens. Its median
+  latency was 2.7 s.
+- The 2 cached second calls were answered inside the same run. Their rows were written 13 s
+  apart, for `remedia/23296` and `technomotel/23397`. Why the cache already held them was
+  not checked.
+- The one real first call is most likely `exploitex/36933`, the post that still failed in
+  `canon_v3`: a failed call is never cached. It was not checked by post id.
+- The 106 accepted posts held 128 items in `canon_v3`, 22 of them verified. They hold 145
+  items in `canon_v4`, all verified. That is 17 of the 18 new items of the schema.
+- One post kept its first answer: `kod_ru/27787`, the only null `fragment` left.
+- With the first calls at the `canon_v3` price, a cold corpus run is about $0.17:
+  $0.1347 plus $0.0358, 27% more.
+
+Neither stop rule fired: the verified share is over 97%, and the `canonicalizer_retry` calls
+cost less than $0.07.
+
+430 tests pass, up from 416. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-04 — `canon run` also prints the totals of the whole schema
 
 ADR-090. A pass over 13 retried posts printed "12 items, 91.7% verified" while the schema

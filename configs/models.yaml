@@ -57,6 +57,19 @@ stages:
     max_output_tokens: 4000
     total_timeout_s: 120
 
+  canonicalizer_retry:
+    # The second try (ADR-094): a post whose first answer holds a quote the post does not
+    # contain gets the same prompt once more, on this model. The settings are those of
+    # `probe_deepseek41`, the arm that fixed 111 of 113 such posts.
+    model: deepseek/deepseek-v4.1-flash
+    provider_order: [DeepInfra]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.0
+    reasoning: false
+    max_output_tokens: 4000
+    total_timeout_s: 120
+
   # The three arms of `canon probe` (ADR-072). They answer the canonicalizer's own
   # prompt for the posts it handled badly, and nothing they say is written to `news`.
   probe_qwen38:

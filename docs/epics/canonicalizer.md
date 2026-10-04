@@ -557,7 +557,7 @@ coherent database rather than an empty one.
 | Model returns an empty array | Accepted. Some posts really are not news |
 | Model names a dead facet value | Axis fallback, plus a `tag_candidates` row |
 | Model returns more than 3 domains | Keep the 3 with the highest confidence, record nothing as an error |
-| Fragment is not in the post text | `fragment` stays null, the run counts it. Once ADR-094 is built: the post gets a second try first, see "The second try" |
+| Fragment is not in the post text | `fragment` stays null, the run counts it. The post gets a second try first, see "The second try" |
 | Entity name is empty after normalizing | Entity dropped, the run counts it |
 | Call fails after its retries | Post skipped with an `llm_calls` error row; the run continues and names the count |
 | Dollar ceiling reached | Run stops cleanly, non-zero exit, the report says how far it got |
@@ -599,6 +599,12 @@ responses.
 | A decided candidate keeps its text | A `rejected` row meets a smaller label; `proposed_label_ru` and `justification_ru` do not change, `last_seen_at` does |
 | The ceiling stops new calls | After the charge that crosses the ceiling no new call starts: calls started are at most calls absorbed plus `concurrency - 1`, where a failed call counts as absorbed. The calls open at that moment run to completion — the fake records each one finishing, none cancelled — and write no `news` and no `llm_calls` row |
 | A failed call does not stop the window | One call fails among 6; the other 5 are written and the report counts one failure |
+| A mismatch starts one second call | The first answer quotes text no post has; exactly one call of stage `canonicalizer_retry` follows, with the same prompt, and its fully verified answer is the one in `news`. Both calls have an `llm_calls` row and both are charged (ADR-094) |
+| A second answer that does not win | Empty, with a mismatch, rejected, or a failed call: the first answer stays in `news` with its null fragment, the second call is still logged and charged, and no third call starts |
+| Only a mismatch starts a second call | A verified first answer, an empty one, a rejected one and a failed first call start none |
+| Second calls stay in the window | Every post gets a second call; the open calls never exceed `concurrency` |
+| The ceiling and the second try | A first call that crosses the ceiling starts no second call and its answer is written. A second call open at the ceiling runs to its end and is dropped unlogged and uncharged; its post gets the first answer |
+| A replay with second calls is free | Run, export, `--refresh`, export; zero provider calls and identical bytes, with both calls of every post served by the cache |
 
 The window tests drive the fake provider with events and counters, never with `sleep`. The
 one clock is the timeout around the first test, and it runs out only when the code is wrong.
@@ -699,7 +705,7 @@ decision.
 
 ---
 
-## The second try (ADR-094) — designed, not built yet
+## The second try (ADR-094)
 
 Qwen3.7 Flash answers every post. When its answer holds an item whose quote the post does
 not contain, the same prompt goes once to `deepseek/deepseek-v4.1-flash`, and the better

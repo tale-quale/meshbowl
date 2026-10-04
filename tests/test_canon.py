@@ -42,6 +42,8 @@ from meshbowl.llm.base import LLMProvider, LLMRequest, LLMResult, LLMUsage
 from meshbowl.llm.cache import CachedProvider
 from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
 from meshbowl.pipeline.canon import (
+    SKIP_BAD_ANSWER,
+    SKIP_CALL_FAILED,
     Canonicalize,
     CanonReport,
     VocabularyNotSeeded,
@@ -51,6 +53,7 @@ from meshbowl.pipeline.canon import (
     schema_totals,
     write_export,
 )
+from meshbowl.pipeline.canonicalizer import RETRY_STAGE, STAGE
 from meshbowl.pipeline.corpus import CORPUS_ROOT, Snapshot, load_snapshot
 from meshbowl.pipeline.facets import Vocabulary, seed_facets
 from tests.conftest import FakeAnswer, FakeProvider
@@ -60,6 +63,13 @@ FIXTURE_POSTS = 19
 
 
 # ------------------------------------------------------------------------------ answers
+
+
+#: One canned answer serves all 19 posts, so its quote has to be in every one of them.
+#: This letter is. A verified quote starts no second call (ADR-094), which keeps every
+#: test that is not about the second try at one call per post.
+QUOTE_IN_EVERY_POST = "о"
+QUOTE_IN_NO_POST = "цитата, которой нет ни в одном посте"
 
 
 def facet(slug: str, confidence: float = 0.9) -> dict[str, Any]:
@@ -75,14 +85,12 @@ def news_item(
     geo: str = "ru",
     entities: Sequence[dict[str, str]] = (),
     proposed: Sequence[dict[str, Any]] = (),
+    fragment: str = QUOTE_IN_EVERY_POST,
 ) -> dict[str, Any]:
     """One item in the shape `NEWS_SCHEMA` demands, with the boring fields filled."""
     return {
         "canonical_sentence": sentence,
-        # The schema requires a quote (ADR-071), but one canned answer serves all 19
-        # posts, so no quote could verify against all of them. This one verifies against
-        # none: every item is kept with a null fragment and counted as a mismatch.
-        "fragment": "цитата, которой нет ни в одном посте",
+        "fragment": fragment,
         "domain": list(domain) if domain is not None else [facet("ai", 0.95)],
         "industry": list(industry),
         "event_type": facet(event_type),
@@ -106,6 +114,23 @@ TWO_ITEMS = answer(
         event_type="regulation",
         geo="eu",
         entities=[{"name": "Еврокомиссия", "kind": "company", "role": "subject"}],
+    ),
+)
+
+#: The same two items with a quote no post contains: each is kept with a null fragment
+#: and counted as a mismatch (ADR-071). The probe tests need exactly that.
+TWO_UNVERIFIED = answer(
+    news_item(
+        "Компания выпустила новую модель.",
+        entities=[{"name": "OpenAI", "kind": "company", "role": "subject"}],
+        fragment=QUOTE_IN_NO_POST,
+    ),
+    news_item(
+        "Регулятор ограничил использование моделей.",
+        event_type="regulation",
+        geo="eu",
+        entities=[{"name": "Еврокомиссия", "kind": "company", "role": "subject"}],
+        fragment=QUOTE_IN_NO_POST,
     ),
 )
 
@@ -229,10 +254,11 @@ async def test_a_run_writes_one_item_per_answer_item_for_every_post(
     assert len(stored) == FIXTURE_POSTS * 2
     assert {row.event_type for row in stored} == {"release", "regulation"}
     assert {row.geo for row in stored} == {"ru", "eu"}
-    # The canned quote is in no post, so every item is kept and flagged (ADR-071).
-    assert {row.fragment for row in stored} == {None}
-    assert report.counters.fragment_mismatches == FIXTURE_POSTS * 2
-    assert report.fragment_verified_share == 0.0
+    # The canned quote is in every post, so every item keeps it (ADR-071).
+    assert {row.fragment for row in stored} == {QUOTE_IN_EVERY_POST}
+    assert report.counters.fragment_mismatches == 0
+    assert report.fragment_verified_share == 1.0
+    assert (report.second_tries, report.second_accepted) == (0, 0)
 
 
 async def test_every_call_is_logged_against_its_post(loaded: AsyncSession, tmp_path: Path) -> None:
@@ -742,6 +768,266 @@ async def test_a_failed_call_does_not_stop_the_window(loaded: AsyncSession) -> N
     assert await posts_with_news(loaded) == 5
 
 
+# ------------------------------------------------------------- the second try (ADR-094)
+
+FIRST_SENTENCE = "Первый ответ про новую модель."
+SECOND_SENTENCE = "Второй ответ про новую модель."
+
+#: A first answer whose quote is in no post, which is the one thing that starts a second call.
+UNVERIFIED_FIRST = answer(news_item(FIRST_SENTENCE, fragment=QUOTE_IN_NO_POST))
+VERIFIED_SECOND = answer(news_item(SECOND_SENTENCE))
+
+
+class StagedProvider(FakeProvider):
+    """A fake that answers the first call and the second call of a post differently."""
+
+    def __init__(self, first: FakeAnswer, second: FakeAnswer) -> None:
+        super().__init__(first)
+        self._second = second
+
+    async def complete(self, request: LLMRequest) -> LLMResult:
+        self.requests.append(request)
+        staged = self._second if request.stage == RETRY_STAGE else self.answers[0]
+        return self.result_for(request, staged)
+
+    def stages(self) -> list[str]:
+        return [request.stage for request in self.requests]
+
+
+def price_of(fake: FakeProvider, stage: str, staged: FakeAnswer) -> Decimal:
+    return fake.routing.price(fake.routing.stage(stage).model, staged.usage)
+
+
+async def stored_items(session: AsyncSession) -> list[tuple[str, str | None]]:
+    rows = await session.execute(
+        select(News.canonical_sentence, News.fragment).order_by(News.post_id, News.idx)
+    )
+    return [tuple(row) for row in rows.all()]
+
+
+async def calls_by_post(session: AsyncSession) -> dict[int | None, list[str]]:
+    rows = await session.execute(
+        select(LLMCall.ref_id, LLMCall.stage).order_by(LLMCall.ref_id, LLMCall.stage)
+    )
+    out: dict[int | None, list[str]] = {}
+    for ref_id, stage in rows.all():
+        out.setdefault(ref_id, []).append(stage)
+    return out
+
+
+async def test_an_unverified_quote_starts_one_second_call_and_its_verified_answer_is_written(
+    loaded: AsyncSession,
+) -> None:
+    first, second = FakeAnswer(content=UNVERIFIED_FIRST), FakeAnswer(content=VERIFIED_SECOND)
+    fake = StagedProvider(first, second)
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=3)
+
+    # Exactly one second call per post, with the same prompt and only the stage replaced.
+    assert fake.stages() == [STAGE, RETRY_STAGE] * 3
+    for original, again in zip(fake.requests[0::2], fake.requests[1::2], strict=True):
+        assert (again.system, again.user, again.schema) == (
+            original.system,
+            original.user,
+            original.schema,
+        )
+
+    assert await stored_items(loaded) == [(SECOND_SENTENCE, QUOTE_IN_EVERY_POST)] * 3
+    assert (report.second_tries, report.second_accepted) == (3, 3)
+    assert report.called == 6
+    # Items and counters come from the answer that was written.
+    assert report.items == 3
+    assert report.counters.fragment_mismatches == 0
+    assert report.skipped == {}
+
+    # Both calls are logged against the post and both are charged (ADR-087).
+    by_post = await calls_by_post(loaded)
+    assert len(by_post) == 3
+    assert all(stages == [STAGE, RETRY_STAGE] for stages in by_post.values())
+    assert {row.ref_table for row in (await loaded.execute(select(LLMCall))).scalars()} == {"posts"}
+    paid = price_of(fake, STAGE, first) + price_of(fake, RETRY_STAGE, second)
+    assert price_of(fake, RETRY_STAGE, second) > Decimal(0)
+    assert report.cost_usd == paid * 3
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        FakeAnswer(content=answer()),
+        FakeAnswer(content=answer(news_item(SECOND_SENTENCE, fragment=QUOTE_IN_NO_POST))),
+        FakeAnswer(content='{"items": [{"canonical_sentence": 7}]}'),
+        FakeAnswer(content="", status="error", error="502 from upstream"),
+    ],
+    ids=["empty", "a mismatch", "rejected", "call failed"],
+)
+async def test_a_second_answer_that_does_not_win_leaves_the_first_answer_in_news(
+    loaded: AsyncSession, second: FakeAnswer
+) -> None:
+    first = FakeAnswer(content=UNVERIFIED_FIRST)
+    fake = StagedProvider(first, second)
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=2)
+
+    # The first answer exactly as before: kept, with a null fragment, counted.
+    assert await stored_items(loaded) == [(FIRST_SENTENCE, None)] * 2
+    assert (report.second_tries, report.second_accepted) == (2, 0)
+    assert report.items == 2
+    assert report.counters.fragment_mismatches == 2
+    # The post was canonicalized, so the lost second call skips nothing.
+    assert report.skipped == {}
+    # Never a third call.
+    assert fake.stages() == [STAGE, RETRY_STAGE] * 2
+
+    # The second call is logged and charged all the same (ADR-087).
+    assert list((await calls_by_post(loaded)).values()) == [[STAGE, RETRY_STAGE]] * 2
+    paid = price_of(fake, STAGE, first) + price_of(fake, RETRY_STAGE, second)
+    assert report.cost_usd == paid * 2
+
+
+@pytest.mark.parametrize(
+    ("first", "skipped"),
+    [
+        (FakeAnswer(content=VERIFIED_SECOND), {}),
+        (FakeAnswer(content=answer()), {}),
+        (FakeAnswer(content='{"items": [{"canonical_sentence": 7}]}'), {SKIP_BAD_ANSWER: 2}),
+        (FakeAnswer(content="", status="error", error="502"), {SKIP_CALL_FAILED: 2}),
+    ],
+    ids=["no mismatch", "empty", "rejected", "call failed"],
+)
+async def test_only_an_unverified_quote_starts_a_second_call(
+    loaded: AsyncSession, first: FakeAnswer, skipped: dict[str, int]
+) -> None:
+    fake = StagedProvider(first, FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=2)
+
+    assert fake.stages() == [STAGE] * 2
+    assert (report.second_tries, report.second_accepted) == (0, 0)
+    assert report.skipped == skipped
+    assert list((await calls_by_post(loaded)).values()) == [[STAGE]] * 2
+
+
+async def test_second_calls_take_slots_of_the_same_window(loaded: AsyncSession) -> None:
+    """Every post gets a second call here, and the open calls still never pass the bound."""
+    posts, concurrency = 6, 3
+    provider = WindowProvider(lambda index: FakeAnswer(content=UNVERIFIED_FIRST))
+
+    async def release_one_at_a_time_with_second_calls() -> None:
+        held = [await provider.started.get() for _ in range(concurrency)]
+        unstarted = posts - concurrency
+        while held:
+            released = held.pop(0)
+            was_first = provider.requests[released].stage == STAGE
+            provider.release(released)
+            if was_first:
+                # Its second call starts when it is absorbed, in the slot it left.
+                held.append(await provider.started.get())
+            elif unstarted:
+                held.append(await provider.started.get())
+                unstarted -= 1
+
+    async with asyncio.timeout(HANG_TIMEOUT_S):
+        report = await driven(
+            canonicalizer(loaded, provider, concurrency=concurrency).run(limit=posts),
+            release_one_at_a_time_with_second_calls(),
+        )
+
+    assert provider.max_open == concurrency
+    assert provider.calls == posts * 2
+    assert (report.second_tries, report.second_accepted) == (posts, 0)
+    assert await posts_with_news(loaded) == posts
+
+
+async def test_a_first_call_that_crosses_the_ceiling_starts_no_second_call(
+    loaded: AsyncSession,
+) -> None:
+    expensive = FakeAnswer(content=UNVERIFIED_FIRST, usage=EXPENSIVE_USAGE)
+    fake = StagedProvider(expensive, FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, max_usd=Decimal("1.00"), concurrency=1).run()
+
+    assert report.budget_exceeded
+    assert fake.stages() == [STAGE]
+    assert (report.second_tries, report.second_accepted) == (0, 0)
+    # Its first answer is written, null fragment included.
+    assert await stored_items(loaded) == [(FIRST_SENTENCE, None)]
+    assert report.counters.fragment_mismatches == 1
+
+
+async def test_a_second_call_open_at_the_ceiling_is_dropped_and_the_first_answer_written(
+    loaded: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Call 0 is post A, call 1 is post B, call 2 is the second call of post A."""
+    cheap_first = FakeAnswer(content=UNVERIFIED_FIRST)
+    expensive = FakeAnswer(content=VERIFIED_SECOND, usage=EXPENSIVE_USAGE)
+    answers = {0: cheap_first, 1: expensive, 2: FakeAnswer(content=VERIFIED_SECOND)}
+    provider = WindowProvider(lambda index: answers[index])
+    crossed = asyncio.Event()
+    charge = CostBudget.charge
+
+    def watched_charge(budget: CostBudget, amount: Decimal) -> None:
+        try:
+            charge(budget, amount)
+        except BudgetExceeded:
+            crossed.set()
+            raise
+
+    monkeypatch.setattr(CostBudget, "charge", watched_charge)
+
+    async def cross_the_ceiling_while_the_second_call_is_open() -> None:
+        assert [await provider.started.get() for _ in range(2)] == [0, 1]
+        provider.release(0)
+        assert await provider.started.get() == 2
+        provider.release(1)
+        await crossed.wait()
+        assert provider.open == 1
+        provider.release(2)
+
+    async with asyncio.timeout(HANG_TIMEOUT_S):
+        report = await driven(
+            canonicalizer(loaded, provider, max_usd=Decimal("1.00"), concurrency=2).run(),
+            cross_the_ceiling_while_the_second_call_is_open(),
+        )
+
+    assert report.budget_exceeded
+    assert [request.stage for request in provider.requests] == [STAGE, STAGE, RETRY_STAGE]
+    # The second call ran to its end, so the cache keeps it. It was not cancelled.
+    assert sorted(provider.finished) == [0, 1, 2]
+    assert provider.cancelled == 0
+    # Post A has its first answer, although the second answer would have won.
+    assert sorted(await stored_items(loaded), key=str) == sorted(
+        [(FIRST_SENTENCE, None), (SECOND_SENTENCE, QUOTE_IN_EVERY_POST)], key=str
+    )
+    assert (report.second_tries, report.second_accepted) == (1, 0)
+    assert report.items == 2
+    assert report.counters.fragment_mismatches == 1
+    # The dropped answer is neither logged nor charged (ADR-076).
+    assert list((await calls_by_post(loaded)).values()) == [[STAGE], [STAGE]]
+    assert report.called == 2
+    assert report.cost_usd == price_of(provider, STAGE, cheap_first) + price_of(
+        provider, STAGE, expensive
+    )
+
+
+async def test_a_replay_with_second_calls_is_free_and_writes_the_same_bytes(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """Both calls are cached, so the second run reaches no provider at all."""
+    fake = StagedProvider(FakeAnswer(content=UNVERIFIED_FIRST), FakeAnswer(content=VERIFIED_SECOND))
+    provider = cached(fake, tmp_path)
+
+    first = await canonicalizer(loaded, provider).run()
+    before = await export_news(loaded)
+    calls_after_first = fake.calls
+
+    second = await canonicalizer(loaded, provider).run(refresh=True)
+    after = await export_news(loaded)
+
+    assert (first.called, first.cache_hits) == (FIXTURE_POSTS * 2, 0)
+    assert (second.called, second.cache_hits) == (0, FIXTURE_POSTS * 2)
+    assert fake.calls == calls_after_first
+    assert second.cost_usd == Decimal(0)
+    assert (second.second_tries, second.second_accepted) == (FIXTURE_POSTS, FIXTURE_POSTS)
+    assert before != b""
+    assert after == before
+
+
 # ---------------------------------------------------------------------- the vocabulary
 
 
@@ -1123,7 +1409,8 @@ async def test_a_replayed_pass_prints_the_same_schema_totals_as_the_first(
 
     assert fake.calls == calls_after_first
     assert f"{FIXTURE_POSTS} cached" in second[0]
-    assert totals_line(first) == "schema total: 38 items, 0.0% verified, domain=other 50.0%"
+    assert totals_line(first) == "schema total: 38 items, 100.0% verified, domain=other 50.0%"
+    assert "second try: 0 posts, 0 accepted" in first
     assert totals_line(second) == totals_line(first)
     # The line is the schema, so it has to agree with a plain count over `news`.
     stored = (await loaded.execute(text("SELECT count(*), count(fragment) FROM news"))).one()
@@ -1135,7 +1422,7 @@ async def test_a_replayed_pass_prints_the_same_schema_totals_as_the_first(
             "WHERE f.key = 'domain' AND fv.slug = 'other'"
         )
     )
-    assert (*stored, other.scalar_one()) == (38, 0, 19)
+    assert (*stored, other.scalar_one()) == (38, 38, 19)
 
 
 async def test_a_channel_run_prints_the_totals_of_every_channel(
@@ -1152,7 +1439,7 @@ async def test_a_channel_run_prints_the_totals_of_every_channel(
 
     # The pass is one channel of 7 posts and 14 items; the schema still holds both.
     assert lines[0].startswith("7 post(s): 0 called, 7 cached, 14 items")
-    assert totals_line(lines) == "schema total: 38 items, 0.0% verified, domain=other 50.0%"
+    assert totals_line(lines) == "schema total: 38 items, 100.0% verified, domain=other 50.0%"
 
 
 async def test_a_dry_run_prints_no_schema_totals(
@@ -1191,11 +1478,27 @@ async def test_schema_totals_count_a_stored_quote_as_verified(
     fake = FakeProvider(FakeAnswer(content=ONE_PLACED_ONE_OTHER))
     await canonicalizer(loaded, cached(fake, tmp_path)).run()
     first = (await loaded.execute(select(News).order_by(News.id).limit(1))).scalar_one()
-    first.fragment = "цитата"
+    first.fragment = None
     await loaded.flush()
 
     totals = await schema_totals(loaded)
 
-    assert (totals.items, totals.verified_items, totals.domain_other_items) == (38, 1, 19)
-    assert totals.verified_share == pytest.approx(1 / 38)
+    assert (totals.items, totals.verified_items, totals.domain_other_items) == (38, 37, 19)
+    assert totals.verified_share == pytest.approx(37 / 38)
     assert totals.domain_other_share == pytest.approx(0.5)
+
+
+async def test_the_pass_lines_print_the_second_tries_and_the_accepted_answers(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = StagedProvider(FakeAnswer(content=UNVERIFIED_FIRST), FakeAnswer(content=VERIFIED_SECOND))
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+
+    lines = await canon_run(capsys)
+
+    assert lines[0].startswith(f"{FIXTURE_POSTS} post(s): {FIXTURE_POSTS * 2} called, 0 cached")
+    assert f"second try: {FIXTURE_POSTS} posts, {FIXTURE_POSTS} accepted" in lines
+    assert totals_line(lines).startswith(f"schema total: {FIXTURE_POSTS} items, 100.0% verified")

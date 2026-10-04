@@ -1,7 +1,8 @@
 """Canonicalization against a database: read posts, call the model, write news.
 
 Design in ``docs/epics/canonicalizer.md``, sections "Commands", "Re-running" and
-"Errors and edge cases"; the decisions are ADR-020, ADR-038, ADR-063 and ADR-066. The
+"Errors and edge cases"; the decisions are ADR-020, ADR-038, ADR-063, ADR-066 and
+ADR-094. The
 stage itself — the prompt, the gate, the fallbacks — is :mod:`meshbowl.pipeline.canonicalizer`,
 which touches no database at all. This module is the half that does.
 
@@ -37,7 +38,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from itertools import islice
@@ -77,6 +78,7 @@ from meshbowl.pipeline.canonicalizer import (
     AXIS_KEYS,
     DOMAIN,
     NEWS_SCHEMA,
+    RETRY_STAGE,
     STAGE,
     CanonCounters,
     CanonPost,
@@ -514,6 +516,10 @@ class CanonReport:
     items: int = 0
     domain_other_items: int = 0
     failures: int = 0
+    #: Posts whose first answer held an unverified quote and got a second call (ADR-094).
+    second_tries: int = 0
+    #: Second answers written in place of the first.
+    second_accepted: int = 0
     candidates_removed: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
     counters: CanonCounters = field(default_factory=CanonCounters)
@@ -608,6 +614,19 @@ async def schema_totals(session: AsyncSession) -> SchemaTotals:
 # --------------------------------------------------------------------------------- run
 
 
+@dataclass(frozen=True, slots=True)
+class _OpenCall:
+    """One call in the window, paired with its post.
+
+    ``first`` is set on a second call only: the first answer, held in memory until the
+    second call is absorbed, and written if the second answer does not win (ADR-094).
+    """
+
+    started: int
+    post: CanonPost
+    first: ParsedPost | None = None
+
+
 class Canonicalize:
     """Runs the canonicalizer over the posts already in a database.
 
@@ -618,6 +637,10 @@ class Canonicalize:
     answers held in memory. Nothing about determinism rests on the finish order: the
     export sorts its own output, the cache is keyed per post, and an entity's display
     name follows a rule that ignores which post is written first.
+
+    A post whose first answer holds a quote the post does not contain gets one second
+    call, on ``RETRY_STAGE``, in the slot its first call just left. The post is written
+    once, after that call is absorbed, with the answer that won (ADR-094).
     """
 
     def __init__(
@@ -682,25 +705,44 @@ class Canonicalize:
     ) -> None:
         """Keep up to ``concurrency`` calls open until every post is absorbed."""
         waiting = iter(enumerate(posts))
-        open_calls: dict[asyncio.Task[LLMResult], tuple[int, CanonPost]] = {}
+        open_calls: dict[asyncio.Task[LLMResult], _OpenCall] = {}
         try:
             while True:
                 # A prompt is built when its call starts, not for the whole corpus.
                 for started, post in islice(waiting, self._concurrency - len(open_calls)):
                     request = build_prompt(vocabulary, post)
                     task = asyncio.create_task(self._provider.complete(request))
-                    open_calls[task] = (started, post)
+                    open_calls[task] = _OpenCall(started, post)
                 if not open_calls:
                     return
 
                 done, _pending = await asyncio.wait(open_calls, return_when=asyncio.FIRST_COMPLETED)
                 # Calls that finish together are absorbed in the order they started.
                 finished = sorted(
-                    ((*open_calls.pop(task), task) for task in done), key=lambda call: call[0]
+                    ((open_calls.pop(task), task) for task in done),
+                    key=lambda pair: pair[0].started,
                 )
-                for _started, post, task in finished:
-                    if not await self._absorb(post, task.result(), vocabulary, report):
-                        await self._discard(open_calls)
+                for position, (call, task) in enumerate(finished):
+                    if call.first is not None:
+                        within_budget = await self._absorb_second(
+                            call.post, call.first, task.result(), vocabulary, report
+                        )
+                    else:
+                        within_budget, held = await self._absorb(
+                            call.post, task.result(), vocabulary, report
+                        )
+                        if held is not None:
+                            # The second call takes the slot its first call just left,
+                            # so the window stays within ``concurrency``.
+                            request = replace(
+                                build_prompt(vocabulary, call.post), stage=RETRY_STAGE
+                            )
+                            second = asyncio.create_task(self._provider.complete(request))
+                            open_calls[second] = _OpenCall(call.started, call.post, held)
+                            report.second_tries += 1
+                    if not within_budget:
+                        unabsorbed = [later for later, _task in finished[position + 1 :]]
+                        await self._discard(open_calls, unabsorbed, report)
                         return
         finally:
             # Only an exception leaves calls open here. They are cancelled and then
@@ -710,32 +752,34 @@ class Canonicalize:
             await asyncio.gather(*open_calls, return_exceptions=True)
 
     async def _discard(
-        self, open_calls: dict[asyncio.Task[LLMResult], tuple[int, CanonPost]]
+        self,
+        open_calls: dict[asyncio.Task[LLMResult], _OpenCall],
+        unabsorbed: Sequence[_OpenCall],
+        report: CanonReport,
     ) -> None:
         """At the ceiling: await the open calls and drop their answers.
 
         Awaited rather than cancelled, so the cache keeps each paid answer and the next
-        run gets it free. Nothing is logged to ``llm_calls``, written or charged.
+        run gets it free. Nothing is logged to ``llm_calls``, written or charged — with
+        one exception: a post waiting on its second call gets its first answer written,
+        because that answer was logged and charged when its call was absorbed (ADR-094).
         """
-        if not open_calls:
-            return
-        log.info("canon_budget_awaiting_open_calls", open_calls=len(open_calls))
-        await asyncio.gather(*open_calls)
-        open_calls.clear()
+        dropped = [*unabsorbed, *open_calls.values()]
+        if open_calls:
+            log.info("canon_budget_awaiting_open_calls", open_calls=len(open_calls))
+            await asyncio.gather(*open_calls)
+            open_calls.clear()
+        for call in sorted(dropped, key=lambda call: call.started):
+            if call.first is not None:
+                await self._write(call.post, call.first, report)
 
-    async def _absorb(
-        self,
-        post: CanonPost,
-        result: LLMResult,
-        vocabulary: VocabularySnapshot,
-        report: CanonReport,
-    ) -> bool:
-        """Log, charge and write one post. False when the budget says stop."""
+    async def _account(self, post: CanonPost, result: LLMResult, report: CanonReport) -> bool:
+        """Log and charge one call. False when the budget says stop."""
         await record_calls(self._session, [result], "posts", post.id)
 
         # Every absorbed call is charged, ahead of the failure checks: a failed or
-        # rejected call was paid for too (ADR-087). This post is still finished below,
-        # so what was paid for is written before the run stops.
+        # rejected call was paid for too (ADR-087). This post is still finished by the
+        # caller, so what was paid for is written before the run stops.
         within_budget = True
         try:
             self._budget.charge(result.cost_usd)
@@ -749,25 +793,10 @@ class Canonicalize:
             report.cache_hits += 1
         else:
             report.called += 1
+        return within_budget
 
-        if not result.ok:
-            # The post keeps whatever it already had: a transport failure is not
-            # evidence that the old answer was wrong.
-            report.failures += 1
-            report.skip(SKIP_CALL_FAILED)
-            log.warning("canon_call_failed", post_id=post.id, error=result.error)
-            await self._session.commit()
-            return within_budget
-
-        answer = parse_answer(result.content, NEWS_SCHEMA)
-        if not answer.ok:
-            report.failures += 1
-            report.skip(SKIP_BAD_ANSWER)
-            log.warning("canon_answer_rejected", post_id=post.id, error=answer.error)
-            await self._session.commit()
-            return within_budget
-
-        parsed = parse_items(answer.payload, vocabulary, post)
+    async def _write(self, post: CanonPost, parsed: ParsedPost, report: CanonReport) -> None:
+        """Write one post's answer, commit, and count what was written."""
         await replace_news(self._session, post, parsed, now=self._moment())
         await self._session.commit()
 
@@ -776,7 +805,84 @@ class Canonicalize:
             1 for item in parsed.items if _DOMAIN_OTHER in item.domains
         )
         report.counters.merge(parsed.counters)
+
+    async def _absorb(
+        self,
+        post: CanonPost,
+        result: LLMResult,
+        vocabulary: VocabularySnapshot,
+        report: CanonReport,
+    ) -> tuple[bool, ParsedPost | None]:
+        """Log, charge and write one post's first call.
+
+        Returns whether the budget allows another call, and the parsed answer when the
+        post is owed a second try: it is then held, not written. At the ceiling no
+        second call starts, so the answer is written and nothing is held.
+        """
+        within_budget = await self._account(post, result, report)
+
+        if not result.ok:
+            # The post keeps whatever it already had: a transport failure is not
+            # evidence that the old answer was wrong.
+            report.failures += 1
+            report.skip(SKIP_CALL_FAILED)
+            log.warning("canon_call_failed", post_id=post.id, error=result.error)
+            await self._session.commit()
+            return within_budget, None
+
+        answer = parse_answer(result.content, NEWS_SCHEMA)
+        if not answer.ok:
+            report.failures += 1
+            report.skip(SKIP_BAD_ANSWER)
+            log.warning("canon_answer_rejected", post_id=post.id, error=answer.error)
+            await self._session.commit()
+            return within_budget, None
+
+        parsed = parse_items(answer.payload, vocabulary, post)
+        if parsed.counters.fragment_mismatches and within_budget:
+            await self._session.commit()
+            return True, parsed
+        await self._write(post, parsed, report)
+        return within_budget, None
+
+    async def _absorb_second(
+        self,
+        post: CanonPost,
+        first: ParsedPost,
+        result: LLMResult,
+        vocabulary: VocabularySnapshot,
+        report: CanonReport,
+    ) -> bool:
+        """Log and charge a second call, then write the answer that won.
+
+        The second answer wins only when its call succeeded, it parsed, it has at least
+        one item and every quote verified. Otherwise the first answer is written exactly
+        as it would have been without a second try. False when the budget says stop.
+        """
+        within_budget = await self._account(post, result, report)
+        second = self._accepted(post, result, vocabulary)
+        if second is None:
+            await self._write(post, first, report)
+        else:
+            report.second_accepted += 1
+            await self._write(post, second, report)
         return within_budget
+
+    def _accepted(
+        self, post: CanonPost, result: LLMResult, vocabulary: VocabularySnapshot
+    ) -> ParsedPost | None:
+        """The second answer if it may replace the first, else ``None``."""
+        if not result.ok:
+            log.warning("canon_second_call_failed", post_id=post.id, error=result.error)
+            return None
+        answer = parse_answer(result.content, NEWS_SCHEMA)
+        if not answer.ok:
+            log.warning("canon_second_answer_rejected", post_id=post.id, error=answer.error)
+            return None
+        parsed = parse_items(answer.payload, vocabulary, post)
+        if not parsed.items or parsed.counters.fragment_mismatches:
+            return None
+        return parsed
 
     def _estimate(self, vocabulary: VocabularySnapshot, posts: Sequence[CanonPost]) -> Decimal:
         """Price the run from character counts, calling nothing.
