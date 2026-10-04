@@ -470,6 +470,23 @@ def test_the_key_moves_with_model_temperature_and_schema(routing: Routing) -> No
     assert cache_key(hotter, request) != base
 
 
+def test_two_requests_differing_only_in_reasoning_get_different_keys(routing: Routing) -> None:
+    """A thinking arm must not be served the non-thinking answer (ADR-072)."""
+    request = make_request()
+    stage = routing.stage(CANONICALIZER)
+    keys = set()
+    for reasoning in (False, True, None):
+        flipped = Routing(
+            version=routing.version,
+            stages={**routing.stages, CANONICALIZER: replace(stage, reasoning=reasoning)},
+            prices=routing.prices,
+        )
+        keys.add(cache_key(flipped, request))
+
+    assert len(keys) == 3
+    assert cache_key(routing, request) in keys
+
+
 def test_the_key_does_not_move_with_what_cannot_change_the_answer(routing: Routing) -> None:
     """The stage name is not in the key; the routing it resolves to is."""
     request = make_request()

@@ -63,9 +63,10 @@ def news_item(
     """One item in the shape `NEWS_SCHEMA` demands, with the boring fields filled."""
     return {
         "canonical_sentence": sentence,
-        # Null rather than a quote: one canned answer serves all 19 posts, so any quote
-        # would fail the substring check on 18 of them and say nothing useful.
-        "fragment": None,
+        # The schema requires a quote (ADR-071), but one canned answer serves all 19
+        # posts, so no quote could verify against all of them. This one verifies against
+        # none: every item is kept with a null fragment and counted as a mismatch.
+        "fragment": "цитата, которой нет ни в одном посте",
         "domain": list(domain) if domain is not None else [facet("ai", 0.95)],
         "industry": list(industry),
         "event_type": facet(event_type),
@@ -182,6 +183,10 @@ async def test_a_run_writes_one_item_per_answer_item_for_every_post(
     assert len(stored) == FIXTURE_POSTS * 2
     assert {row.event_type for row in stored} == {"release", "regulation"}
     assert {row.geo for row in stored} == {"ru", "eu"}
+    # The canned quote is in no post, so every item is kept and flagged (ADR-071).
+    assert {row.fragment for row in stored} == {None}
+    assert report.counters.fragment_mismatches == FIXTURE_POSTS * 2
+    assert report.fragment_verified_share == 0.0
 
 
 async def test_every_call_is_logged_against_its_post(loaded: AsyncSession, tmp_path: Path) -> None:
@@ -315,6 +320,20 @@ async def test_an_answer_that_fails_the_schema_is_rejected_not_written(
     assert (await loaded.execute(select(News))).scalars().all() == []
 
 
+async def test_an_answer_with_no_fragment_is_skipped_and_counted_not_stored_with_a_null(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """The quote is required (ADR-071): omitting it fails the call, it is not a null."""
+    no_fragment = news_item("Компания выпустила новую модель.")
+    del no_fragment["fragment"]
+    fake = FakeProvider(FakeAnswer(content=answer(no_fragment)))
+    report = await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    assert report.skipped == {"bad_answer": FIXTURE_POSTS}
+    assert report.items == 0
+    assert (await loaded.execute(select(News))).scalars().all() == []
+
+
 async def test_an_expensive_answer_trips_the_dollar_ceiling_and_stops_the_run(
     loaded: AsyncSession, tmp_path: Path
 ) -> None:
@@ -379,6 +398,8 @@ async def test_the_vocabulary_snapshot_carries_the_axes_in_prompt_order(
     domain = vocabulary.axis("domain")
     assert domain is not None
     assert domain.values[-1].slug == "other"
+    # What the prompt shows beside the slug comes from the database too (ADR-073).
+    assert (domain.values[0].slug, domain.values[0].label_en) == ("ai", "AI")
     assert domain.resolve("нейросети") is not None
     assert domain.resolve("нейросети") == domain.resolve("ai")
 

@@ -242,7 +242,7 @@ class Facet(Base):
 
 class FacetValue(Base, TimestampMixin):
     """One allowed value on an axis. Slugs are English (stable keys); the model is
-    shown ``label_ru`` (ADR-018)."""
+    shown ``label_en`` and people are shown ``label_ru`` (ADR-018, ADR-073)."""
 
     __tablename__ = "facet_values"
 
@@ -252,6 +252,8 @@ class FacetValue(Base, TimestampMixin):
     )
     slug: Mapped[str] = mapped_column(String(48), nullable=False)
     label_ru: Mapped[str] = mapped_column(Text, nullable=False)
+    # Null for a value an admin added without one; the prompt then shows the slug alone.
+    label_en: Mapped[str | None] = mapped_column(Text)
     description_ru: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # Centroid of member items, for the near-duplicate check run before a tag

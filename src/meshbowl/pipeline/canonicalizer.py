@@ -1,7 +1,7 @@
 """A post becomes news items. The stage, with no database in it.
 
 Design in ``docs/epics/canonicalizer.md``; the decisions are ADR-003, ADR-014,
-ADR-016, ADR-018 to ADR-021, ADR-063 and ADR-064. The provider, cache and cost
+ADR-016, ADR-018 to ADR-021, ADR-063, ADR-064 and ADR-073. The provider, cache and cost
 accounting this runs on live in ``meshbowl.llm``.
 
 This module imports nothing from :mod:`meshbowl.db`. It is pure functions over a
@@ -64,6 +64,7 @@ AXIS_FALLBACK: Mapping[str, str | None] = {
 }
 
 MAX_FRAGMENT_CHARS = 200
+"""What the prompt asks for. Requested, not enforced: a longer verbatim quote is kept."""
 
 #: ``news_facets.confidence`` and ``news_entities.confidence`` both default to this.
 #: Used where there is no confidence to keep, never to overwrite one the model gave.
@@ -115,10 +116,12 @@ NEWS_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["canonical_sentence", DOMAIN, EVENT_TYPE, GEO],
+                "required": ["canonical_sentence", "fragment", DOMAIN, EVENT_TYPE, GEO],
                 "properties": {
                     "canonical_sentence": {"type": "string", "minLength": 1},
-                    "fragment": {"type": ["string", "null"]},
+                    # Required and never null (ADR-071). No ``maxLength``: a verbatim quote
+                    # past 200 characters is a valid answer, not a failed call.
+                    "fragment": {"type": "string", "minLength": 1},
                     DOMAIN: {"type": "array", "items": _facet_value_schema()},
                     INDUSTRY: {"type": "array", "items": _facet_value_schema()},
                     EVENT_TYPE: _facet_value_schema(),
@@ -172,6 +175,8 @@ class VocabularyValue:
     id: int
     slug: str
     label_ru: str
+    #: What the prompt shows beside the slug. ``None`` renders the slug alone (ADR-073).
+    label_en: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,70 +377,77 @@ class ParsedPost:
 # ------------------------------------------------------------------------------ prompt
 
 _INSTRUCTIONS = """\
-Ты — редактор новостной ленты. На вход ты получаешь один пост из Telegram-канала.
-Твоя задача — разложить его на отдельные новости и описать каждую нейтрально.
+You are a news desk editor. The input is one post from a Telegram channel.
+Your task is to split it into separate news items and describe each one neutrally.
 
-Правила:
+Rules:
 
-1. Одна новость — одно событие. Если пост содержит несколько событий (например,
-   дайджест «5 новостей дня»), верни несколько элементов. Обычно элемент один.
-2. Если в посте нет новости — это реклама, анонс стрима, опрос, мем или мнение без
-   события — верни пустой массив items.
-3. canonical_sentence — одно предложение на русском языке. Только факт: кто, что
-   сделал, что изменилось. Без эмодзи, без хештегов, без призывов подписаться, без
-   оценок и без названия канала.
-4. fragment — дословная цитата из текста поста, не длиннее 200 символов, по которой
-   видно, откуда взята новость. Копируй символ в символ. Если подходящей цитаты нет,
-   поставь null. Не придумывай цитату.
-5. Фасеты выбирай только из словаря ниже, по слагам латиницей.
-6. Если нужного значения в словаре нет, всё равно выбери ближайшее допустимое, а
-   пропущенное добавь в proposed_tags: свой слаг латиницей, label_ru и короткое
-   обоснование. Никогда не оставляй обязательный фасет пустым.
-7. entities — компании, продукты и люди из новости. subject — тот, о ком новость;
-   mentioned — упомянутые вскользь. Имена пиши так, как они написаны в тексте.
-8. confidence — от 0 до 1, твоя уверенность именно в этом значении.
+1. One news item is one event. If the post contains several events (for example, a
+   "5 news of the day" digest), return several items. Usually there is one item.
+2. If the post contains no news - it is an ad, a stream announcement, a poll, a meme
+   or an opinion without an event - return an empty items array.
+3. canonical_sentence: one sentence in the language of the post. Facts only: who did
+   what, what changed. No emoji, no hashtags, no calls to subscribe, no judgements
+   and no channel name.
+4. fragment: required. One contiguous span of the post text, at most 200 characters,
+   that shows where the news item came from. Copy it character for character. Never
+   join separate parts with "..." or "…". Never invent a quote.
+5. Choose facets only from the vocabulary below, by slug.
+6. If the vocabulary lacks the value you need, still choose the nearest allowed one
+   and add the missing one to proposed_tags: your own slug in Latin letters, plus
+   label_ru and a short justification_ru, both written in Russian. Never leave a
+   required facet empty.
+7. entities: the companies, products and people in the news item. subject is who the
+   news item is about; mentioned is anyone named in passing. Write names exactly as
+   they appear in the text.
+8. confidence: from 0 to 1, your confidence in that specific value.
 
-Отвечай только JSON по схеме ниже, без пояснений и без markdown.\
+Answer with JSON only, no explanations and no markdown.\
 """
+# Every instruction is English; only the post keeps its language (ADR-073).
 
 
 def _render_axis(axis: VocabularyAxis) -> str:
-    need = "обязательно" if axis.is_required else "необязательно"
+    """One axis: a header built from its key and flags, then ``- slug: label_en``."""
+    need = "required" if axis.is_required else "optional"
     if axis.is_multi:
-        span = f"от {1 if axis.is_required else 0} до {axis.limit} значений"
+        span = f"{1 if axis.is_required else 0} to {axis.limit} values"
     else:
-        span = "ровно одно значение" if axis.is_required else "не более одного значения"
-    lines = [f"{axis.label_ru} ({axis.key}) — {need}, {span}:"]
-    lines.extend(f"- {value.slug} — {value.label_ru}" for value in axis.values)
+        span = "exactly one value" if axis.is_required else "at most one value"
+    lines = [f"{axis.key}: {need}, {span}:"]
+    # A value without an English label is shown as its slug alone rather than failing
+    # the run: an admin may promote one before anybody writes the label.
+    lines.extend(
+        f"- {value.slug}: {value.label_en}" if value.label_en else f"- {value.slug}"
+        for value in axis.values
+    )
     return "\n".join(lines)
 
 
 def build_system_prompt(vocabulary: VocabularySnapshot) -> str:
-    """The static part: instructions, the live vocabulary, the schema.
+    """The static part: the rules, the live vocabulary, then the schema text.
 
     Byte-identical for every post in a run, which is what lets the provider serve it
-    from its own prompt cache — roughly 1,200 tokens that would otherwise be paid for
-    1,836 times.
+    from its own prompt cache. The schema also travels as ``response_format`` with
+    ``strict``, and is repeated here anyway: without the text the model returned an
+    empty ``domain`` on 11 of 15 fixture items, which the schema allows (ADR-074).
     """
     axes = "\n\n".join(_render_axis(axis) for axis in vocabulary.axes)
-    # Compact, not pretty-printed. Indenting the schema costs 2,828 characters -- about
-    # 1,178 tokens, 39% of this prompt -- and is paid for on every one of 1,836 calls to
-    # tell a model something it does not read. `canonical_json` already settled these
-    # separators as the one serialization this project uses.
     schema = canonical_json(NEWS_SCHEMA)
-    return f"{_INSTRUCTIONS}\n\nСловарь фасетов:\n\n{axes}\n\nСхема ответа:\n{schema}"
+    return f"{_INSTRUCTIONS}\n\nFacet vocabulary:\n\n{axes}\n\nResponse schema:\n{schema}"
 
 
 def build_user_prompt(post: CanonPost) -> str:
     """The variable part: the post, its date and its links.
 
     The date is here so «вчера» and «на следующей неделе» resolve to something. The
-    links are here because a product name often appears only in a URL.
+    links are here because a product name often appears only in a URL. Only the three
+    headers are English; the text and the links go out exactly as stored.
     """
-    parts = [f"Дата публикации: {post.published_at.date().isoformat()}"]
+    parts = [f"Published: {post.published_at.date().isoformat()}"]
     if post.links:
-        parts.append("Ссылки из поста:\n" + "\n".join(f"- {link}" for link in post.links))
-    parts.append(f"Текст поста:\n{post.text}")
+        parts.append("Links:\n" + "\n".join(f"- {link}" for link in post.links))
+    parts.append(f"Post text:\n{post.text}")
     return "\n\n".join(parts)
 
 
@@ -455,6 +467,31 @@ def build_prompt(vocabulary: VocabularySnapshot, post: CanonPost) -> LLMRequest:
 def normalize_whitespace(text: str) -> str:
     """Collapse every run of whitespace to one space and trim the ends."""
     return " ".join(text.split())
+
+
+#: Zero-width and emoji-modifier characters: invisible, and re-typed differently by a
+#: model copying a span. Half the producing posts carry one (ADR-071).
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff\ufe0e\ufe0f"))
+#: The dash family to ``-`` and the quote family to ``"``: em, en, figure dash, minus;
+#: guillemets and the curly double quotes.
+_TYPOGRAPHY = str.maketrans(
+    {
+        **dict.fromkeys("\u2014\u2013\u2012\u2212", "-"),
+        **dict.fromkeys("\u00ab\u00bb\u201c\u201d\u201e\u201f", '"'),
+    }
+)
+# Both tables are escaped for the same reason as the punctuation table above: these
+# are easier to trust as code points than as glyphs, and half of them are invisible.
+
+
+def normalize_for_match(text: str) -> str:
+    """NFKC, invisibles stripped, dashes and quotes folded, whitespace collapsed.
+
+    For comparison only, never for storage. Applied to both sides of the fragment check
+    so a model that swapped one dash is not recorded as fabricating (ADR-071).
+    """
+    text = unicodedata.normalize("NFKC", text).translate(_INVISIBLE).translate(_TYPOGRAPHY)
+    return normalize_whitespace(text)
 
 
 def normalize_entity_name(name: str) -> str:
@@ -569,7 +606,7 @@ def parse_items(raw: Any, vocabulary: VocabularySnapshot, post: CanonPost) -> Pa
     counters = CanonCounters()
     proposals = _Proposals(vocabulary=vocabulary, counters=counters)
     items: list[NewsItem] = []
-    post_text = normalize_whitespace(post.text)
+    post_text = normalize_for_match(post.text)
 
     for entry in _as_sequence(_as_mapping(raw).get("items")):
         item = _as_mapping(entry)
@@ -686,18 +723,22 @@ def _single_slug(facets: Sequence[ItemFacet], axis_key: str) -> str | None:
 def _verify_fragment(raw: Any, post_text: str, counters: CanonCounters) -> str | None:
     """Keep the quote only if the post actually contains it.
 
-    Whitespace is normalized on both sides first: a model reflowing a line break into a
-    space is not a hallucination. Anything else is, and it leaves ``fragment`` null and
-    increments a counter rather than raising — one bad quote must not cost the other
-    items in the same answer.
+    ``post_text`` is already through :func:`normalize_for_match`, and the quote goes
+    through it here: reflowed whitespace or a swapped dash is typography, not a
+    hallucination. Anything else is, and it leaves ``fragment`` null and increments a
+    counter rather than raising — one bad quote must not cost the other items in the
+    same answer.
+
+    The quote is required, so a missing or blank one counts as a mismatch too. That
+    keeps ``fragment IS NULL`` meaning one thing, and verified = items minus mismatches.
+    The model's own text is stored, not the normalized form and not the post's span.
     """
-    quote = normalize_whitespace(_as_text(raw))
-    if not quote:
-        return None
-    if quote not in post_text:
+    text = _as_text(raw)
+    quote = normalize_for_match(text)
+    if not quote or quote not in post_text:
         counters.fragment_mismatches += 1
         return None
-    return quote[:MAX_FRAGMENT_CHARS]
+    return text
 
 
 def _parse_entities(raw: Any, counters: CanonCounters) -> tuple[ItemEntity, ...]:

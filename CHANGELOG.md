@@ -1,5 +1,126 @@
 # Changelog
 
+## 2026-10-03 — The instructions are English, and the corpus is canonicalized again
+
+ADR-073 and ADR-074. Every instruction the model reads is English; the post keeps its
+language. The whole frozen corpus was re-run cold with the final prompt, in scratch schema
+**`canon_v2`**: 1,566 items for $0.1308, against 1,482 for $0.1276.
+
+### What changed
+
+- Migration `0003` adds nullable `facet_values.label_en`. `configs/facets.yaml` carries a
+  `label_en` beside every `label_ru`, all 39 values. `facets seed` writes it and owns it
+  like `label_ru`; a second seed writes no row.
+- `build_system_prompt`: the eight rules in English, then the vocabulary as
+  `- slug: label_en` under a header built from the axis key and flags, then
+  `Response schema:` and `canonical_json(NEWS_SCHEMA)` on one line. `NEWS_SCHEMA` is
+  unchanged and still goes out as `response_format`.
+- Rule 3 asks for the sentence in the language of the post. Rule 4 asks for one contiguous
+  span, never parts joined with `...` or `…`. Rule 6 keeps `label_ru` and
+  `justification_ru` in Russian.
+- `build_user_prompt` has the headers `Published:`, `Links:`, `Post text:`. Text and links
+  go out as stored.
+- `reasoning` is in `cache_key`, unconditionally (ADR-072).
+
+### The schema text had to come back
+
+The first English prompt dropped the schema text, as ADR-073 designed. On the 19-post
+fixture (schema `canon_fx_en`) the model then returned `"domain": []` on 11 of 15 items, and
+code wrote the fallback `other` for each. A one-shot diagnostic showed the empty axis follows
+the missing schema text in either language. ADR-074 puts the text back.
+
+### The fixture run
+
+`fixture_2026-09-21_2026-09-24`, schema `canon_fx_en_schema`, real calls.
+
+| | 2026-10-01, Russian | 2026-10-03, English with schema text |
+|---|---|---|
+| Items | 16 | 15 |
+| Verified fragments | 14 of 16, 87.5% | 14 of 15, 93.3% |
+| Empty `domain` arrays | 0 | 0 |
+| `domain=other` | 31.2% | 20.0% |
+| Shortest call, billed input tokens | 1,277 | 1,140 |
+| Cost | $0.0013 | $0.0014 |
+
+It passes the stop rule: verified share over 50%, items inside 12 to 20, no empty `domain`.
+
+### The corpus run
+
+`2026-09-14_2026-09-27`, schema `canon_v2`, `--max-usd 0.50`, two passes.
+
+| | 2026-09-30, `canon_v1` | 2026-10-03, `canon_v2` |
+|---|---|---|
+| Cost, as `canon run` reports it | $0.1276 | **$0.1308** ($0.1298 + $0.0010) |
+| Duration, pass 1 | 30.3 min | **25.2 min** (1,509s); pass 2 took 79s |
+| News items | 1,482 | **1,566** (1,554 + 12) |
+| Posts with text and an empty answer | 470 | **403** |
+| Verified fragments | not checked, the guard was inert | **1,452 of 1,566, 92.7%** |
+| `domain=other` | 41.2% | **35.2%** (551 items) |
+| Empty `domain` arrays in the raw answers | — | **0** of 1,557 |
+| Billed input tokens per call: shortest, median, mean | 1,271 / 1,405 / 1,440 | **1,127 / 1,256 / 1,284** |
+| Failed calls, pass 1 | 16 | **14**, all the 4,000-token cap |
+| Posts still failing after pass 2 | 1 | **1** |
+
+`llm_calls` in `canon_v2` holds $0.1309 for the 1,802 successful calls and a further
+$0.0084 for the 15 failed ones, so the provider-side total is $0.1393. The provider's
+prompt cache served 56% of the input tokens of the successful calls (1,300,480 of
+2,313,078), against 4% in `canon_v1`.
+
+The 33 cache hits in pass 1 are the 19 fixture posts plus the byte-identical duplicates.
+
+340 tests pass, up from 332. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
+## 2026-10-01 — The fragment is mandatory, and 87.5% of quotes verify
+
+ADR-071. The hallucination guard shipped inert: `fragment` was optional, the model omitted
+it on every item, and the check never ran. Now it runs, and on the 19-post fixture it
+accepts 14 quotes of 16 and rejects 2.
+
+### What changed
+
+- `NEWS_SCHEMA` requires `fragment` as a non-empty string. No `maxLength`: a verbatim quote
+  past 200 characters is kept whole. An answer without the key fails the schema, so the
+  post is skipped as `bad_answer` and nothing is stored for it.
+- Prompt rule 4 lost its null escape. The prompt is still in Russian; the English rewrite
+  is a separate item.
+- `normalize_for_match` runs on both sides before the substring test: NFKC, zero-width and
+  emoji-modifier characters stripped, the dash family folded to `-`, the quote family to
+  `"`, whitespace collapsed. The model's own text is stored, not the normalized form.
+- A missing or blank quote now counts as a mismatch too. That keeps `fragment IS NULL`
+  meaning one thing, and verified = items minus mismatches. Only an answer cached under the
+  old schema could reach the parser without a quote.
+- `canon run` prints the verified share next to the mismatch count.
+
+### The fixture run
+
+Real calls on `qwen/qwen3.7-flash` against `fixture_2026-09-21_2026-09-24`, in a scratch
+schema.
+
+| | |
+|---|---|
+| Posts | 19, all called |
+| Items | 16 (0.84 per post); 3 posts returned an empty array |
+| Verified fragments | **14 of 16, 87.5%** |
+| Mismatches | 2 |
+| Longest verified quote | 258 characters, kept whole |
+| Cost | $0.0013 ($0.0012 first pass, $0.0001 retry) |
+
+One post (`exploitex/36862`, 683 characters) hit the 4,000-token cap on the first pass and
+succeeded on the retry, with a verified quote. That is the same non-deterministic cap
+failure the corpus run recorded, not a new one. A third pass with `--refresh` replayed all
+19 from the cache for $0.0000 and printed the numbers above.
+
+Both mismatches are real copy errors, not typography:
+
+- `neuroset_vidit/14043`: the quote stitches two separate sentences together with `...`.
+  Each half is verbatim; the whole is not in the post.
+- `neuroset_vidit/14040`: the quote reads «нюанол» where the post says «нюанс».
+
+The full frozen corpus was deliberately not re-run. The prompt changes again when it moves
+to English, and the cold run is paid once, after that.
+
+332 tests pass, up from 326. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-09-30 — The frozen corpus is canonicalized, for 13 cents
 
 1,839 posts in, 1,482 news items out, `$0.1276` and 30 minutes. The phase 3 exit criterion

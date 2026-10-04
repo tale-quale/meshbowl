@@ -203,7 +203,8 @@ boundary.
   funding, m_and_a, regulation, research, incident, benchmark, personnel, market
 - `geo` — single: ru, us, cn, eu, global
 
-Slugs are English (stable DB keys); the model is shown `label_ru`. Vocabulary fits
+Slugs are English (stable DB keys); the model is shown `label_ru` — *superseded by
+ADR-073: the model is shown `label_en`, and `label_ru` stays for people*. Vocabulary fits
 in ~600 tokens of cacheable prompt prefix. Facets are assigned by the LLM inside
 the canonicalizer call. The embedder assigns nothing — it only knows similar or not.
 
@@ -1051,6 +1052,27 @@ on a single post and nothing on output quality, which is the part that actually 
 Until those run, "Qwen3.7 Flash, thinking off" is the cheapest thing that clears the
 criterion, not the best thing available.
 
+**How that comparison will be judged, agreed 2026-10-01 — superseded the same day by
+ADR-072.** The comparison is no longer global: ADR-072 runs three challenger configurations
+only on the posts where this pin fails a gate, and records the answers instead of judging
+them. So there is no corpus-wide disagreement share to clear and no hand-judged sample to
+draw, which is what both rules below rest on. The paragraph stays because the reasoning in
+it is why ADR-072 records rather than decides. What it said:
+
+> Two rules were settled ahead of
+> the run, because a comparison with no rule gets argued backwards from whatever it produces.
+> *The judge*: both arms run, a mechanical diff locates every post where they disagree, and a
+> bounded sample drawn only from those disagreements is hand-judged — roughly 40 to 60 posts.
+> Mechanical numbers alone can show that thinking changes the answer, never that the change is
+> better, and an LLM judge would add a third model's bias to the question. *The bar*: thinking
+> on wins only if the arms disagree on at least 10% of posts **and** it is judged better on at
+> least two thirds of the sampled disagreements. The binding constraint is time, not money —
+> 2.3 hours against 30 minutes per corpus run is the iteration loop phase 3 exists to build,
+> while the money is $0.35 against $0.13. Two things have to land before either comparison can
+> run: `reasoning` is missing from `cache_key`, so flipping the flag serves the other arm's
+> cached answers, and ADR-071's verified fragment share is the one mechanical quality signal
+> this stage has.
+
 *(Accepted 2026-09-30, from the phase 3 corpus run.)*
 
 ### ADR-070 — A response is bounded in tokens and in time · accepted
@@ -1108,6 +1130,285 @@ a steady stream and not a silence. *Raise `MAX_ATTEMPTS` down to 1 for this stag
 mask both problems by giving up sooner on failures that really are transient.
 
 *(Accepted 2026-09-30, from the phase 3 corpus run.)*
+
+### ADR-071 — The fragment is mandatory, and the match tolerates typography · accepted
+`fragment` joins the schema's `required` list with a non-empty string type, so the model
+can no longer omit it. Prompt rule 4 loses its null escape. The verification normalizes
+typography on both sides before the substring test. Implements the guard
+ADR-063 and the canonicalizer epic already specified; changes no other field.
+
+**The guard had never run.** All 1,482 items the frozen corpus produced carry
+`fragment` null, so `_verify_fragment` has never rejected anything and
+`fragment_mismatches` reads 0. A zero that means "never tested" is worse than a number,
+because it reads as success. The epic is explicit about what the field is for: "the whole
+point of the field is to make a hallucinated sentence visible, and a hallucinated sentence
+with a hallucinated source quote hides better than one without".
+
+**The cause was the schema, not the model.** Measured across the 1,891 cached Qwen3.7
+Flash answers: the model does not send null — it **omits the key entirely, on 1,552 of
+1,552 items**. `fragment` was absent from `required`, and structured outputs let a model
+skip what is optional. The control case is `proposed_tags`, equally optional, which the
+model does emit: 124 candidates came back. So the omission is specific to this field, and
+rule 4 supplied the reason — it ended with «Если подходящей цитаты нет, поставь null. Не
+придумывай цитату.», two sentences in a row that make producing nothing the safe answer.
+
+**Why null is not a legitimate answer here.** The first draft of this decision kept null
+as a positive declaration for items whose news comes only from a link, measured at 12
+items — 0.8%. That measurement was wrong, because it tested whether the *entity name*
+appears in the post text. The fragment does not have to contain the entity name; it has to
+show **where the item came from**. `bugfeature/8942` is the case: the repo author
+`plugin87` exists only in the GitHub URL, while the text carries a perfectly good origin
+line, «нашли репозиторий со скиллами для Claude Code, которые прокачивают его в UX/UI» —
+76 verbatim characters. A post with no text gets no call at all, the shortest post that
+produced an item is **42 characters**, and only 3 producing posts are under 50. There is no
+post in this corpus without a quotable span, so there is no case for null.
+
+**What null now means.** Exactly one thing: the model's quote failed verification.
+`fragment IS NULL` becomes a queryable fabrication flag. That is the property the field was
+supposed to have and could not have while absence and rejection looked the same.
+
+**Why the match tolerates typography.** Telegram text is full of characters a model
+re-types differently. Measured on the 1,368 producing posts: **84% contain an em or en
+dash, 32% contain `«` or `»`, 50% contain a zero-width or emoji-modifier character.** The
+old check collapsed whitespace and then tested for an exact substring. A non-breaking space
+survives that, because Python's `str.split()` treats it as whitespace, but U+200B, U+200D
+and U+FE0F do not. So a model that copied a span faithfully and swapped one dash would have
+been recorded as fabricating. The mismatch rate would have measured our own check.
+
+Normalization is NFKC, strip zero-width and emoji-modifier characters, fold the dash family
+and the quote family each to one character, collapse whitespace — applied to both sides,
+for comparison only. The test stays an exact substring and stays deterministic: there is no
+threshold to calibrate. The **model's original text is stored**, not the normalized form and
+not the post's own span.
+
+**No `maxLength` in the schema.** The prompt still asks for 200 characters or fewer. A
+verbatim quote that runs longer is a valid answer, not a failed call, and enforcing the
+limit in the schema would turn one over-long quote into a lost post. `news.fragment` is
+`Text`, so nothing downstream needs the bound.
+
+**Failure behaviour is unchanged.** A quote that does not verify leaves `fragment` null,
+increments the counter, and the item is kept. One bad quote must not cost the other items
+in the same answer — the rule `canon.py` already follows for a failed post.
+
+**The corpus re-run is deliberately not part of this.** The prompt and the schema both
+change, so every cache key changes and the frozen corpus has to be canonicalized again for
+about $0.14 and 30 minutes. A second prompt change is already queued: the instructions move
+to English, and the prompt itself is up for review. Paying for two cold runs to land two
+prompt changes is waste, so this decision is verified against the 19-post fixture snapshot
+and the full corpus run happens once, after the prompt rewrite. Output grows by one quote
+per item, about 14% more output tokens, which moves a full run from $0.128 to roughly
+$0.14.
+
+**Alternatives considered.** *Keep null legal as a declaration*: gives three clean buckets
+— verified, declared-null, mismatched — but it is answering a case that does not exist in
+this corpus, and it leaves the model an escape it has already proven it will always take.
+*Derive the fragment in code* by picking the post sentence with the highest word overlap:
+free, retroactive over the 1,482 stored items, and needs no re-run — but a derived quote
+cannot contradict the sentence, so the guard stops being evidence about the model and
+becomes a locator for a reader. *Keep the whitespace-only exact match*: no new code, and
+the strictest reading of "copy character for character" — rejected on the 84% and 50%
+measurements above. *A fuzzy fallback at 90% word overlap*: forgiving of real models, but
+it adds an uncalibrated threshold and can accept a quote the model partly rewrote, which is
+the thing being guarded against.
+
+*(Accepted 2026-10-01, from the phase 3 fragment brainstorming session.)*
+
+### ADR-072 — Where Qwen3.7 Flash fails, three other configurations are recorded, not used · accepted
+A new `canon probe` command finds the posts the canonicalizer handled badly, asks three
+other configurations the same question, and writes every answer to
+`eval/probes/<snapshot>_<date>.jsonl`. It writes nothing to `news`. Qwen3.7 Flash stays the
+canonical answer. `reasoning` joins `cache_key`. Extends ADR-069 and ADR-071; decides no
+model.
+
+**Two gates define "failed", and both are plain SQL.** Gate 1 is `news.fragment IS NULL` —
+after ADR-071 that means one thing only, that the model asserted a quote the post does not
+contain. Gate 2 is a post with at least 600 characters of text and no `news` rows at all.
+The threshold is measured, not picked: the median producing post is 371 characters and the
+median empty post is 209, so a post past 600 that yields nothing is unusual. 51 such posts
+exist in the frozen corpus. Neither gate needs a new column, a new counter or a new table —
+the state they read is already stored, which is why this is a query and not a pipeline
+change.
+
+**Three arms, one pass, the same posts.**
+
+| Arm | Reasoning | Estimated at ~150 posts |
+|---|---|---|
+| `qwen/qwen3.8-flash` | off | $0.05 |
+| `deepseek/deepseek-v4.1-flash` | off | $0.02 |
+| `qwen/qwen3.7-flash` | **on** | $0.03 |
+
+The first two answer whether a stronger model without reasoning does better. The third
+answers whether reasoning is worth testing at all, directly rather than by inference. Two
+arms would have left that second question to an argument: if both stronger models failed the
+same posts, those posts are probably genuinely not news or genuinely unquotable, and
+reasoning would likely not help either. That is sound and it is still an inference. The
+third arm costs $0.03 and replaces it with a measurement, and the gate set is derived once,
+so collecting it later would mean re-deriving the set and paying twice.
+
+**Recorded, not applied — this is the whole point.** An earlier draft of this decision made
+thinking a production fallback: a failing post would be re-asked with reasoning on, and the
+new answer accepted if it cleared the gate that fired. It was dropped before it was built,
+because it answers the cheapest question first. Whether reasoning helps is one hypothesis
+among three, and the expensive thing is not the call — it is wiring a second configuration
+into the write path before anyone has seen evidence that any of the three is better. The
+probe gathers that evidence for a dime and leaves the pipeline alone.
+
+**The file is self-sufficient and committed.** Per post and arm it carries the gate that
+fired, the model, the provider, the reasoning flag, the raw response, the parsed items with
+their facets and entities, whether each fragment verified, usage, cost and latency — plus
+Qwen3.7 Flash's own baseline answer for the same post. A later session should need this one
+file and nothing else. It is committed, unlike `eval/exports/`, which ADR-063 git-ignores
+because it scales with the channel count: 150 posts times three arms does not, and it is the
+evidence behind a model decision.
+
+**`reasoning` joins `cache_key`, and it had to.** `cache.py` hashed model, provider order,
+temperature, system, user, schema and the effective output cap — not the reasoning tri-state
+ADR-069 added. Arm 3 is the same model with the same prompt and differs only in that flag,
+so without the fix it would have been served the baseline's cached answer and reported no
+difference. ADR-037's premise is that the key covers everything that can change the answer,
+and reasoning demonstrably changes it: 5,244 output tokens against 1,030 on the one post
+measured. Including the field changes every existing key. That is why this lands bundled
+with the cold corpus run already scheduled after the prompt moves to English — one cold run
+pays for the prompt change, ADR-071 and this together.
+
+**Arm 3 needs looser bounds than ADR-070 set.** That decision chose 4,000 tokens and 120
+seconds from a measured mean of 220 output tokens and a generation rate that fills the cap in
+about 73 seconds. A reasoning answer runs about 5.1x longer, so the same ten-times-the-mean
+logic gives roughly 8,000, and the 49 seconds measured against 10.4 makes 120 too tight.
+Arm 3 therefore carries 8,000 and 240s; arms 1 and 2 keep ADR-070's values. The cap is in the
+cache key, so the three arms cannot collide through it either.
+
+**Two things get verified live before the run, because one of them has already burned us.**
+The price table is re-checked against the live OpenRouter model list: ADR-069 found the
+`deepseek-v4-flash-0731` output rate recorded 7.1x low, which made every cost this project
+had logged fiction. And `deepseek/deepseek-v4.1-flash` needs the ADR-033 provider pass that
+Qwen does not — it is served by 34 endpoints spanning $0.0198 to $0.60 on input, three of
+which drop structured outputs. Qwen3.8 Flash is Alibaba-only, like Qwen3.7.
+
+**Nothing here decides a model.** The output is data and the judging method is deliberately
+left open. Fixing it now would mean choosing a rule before anyone has seen what the arms
+disagree about, which is the mistake ADR-069 made when it pinned a model on one post's
+evidence.
+
+**Alternatives considered.** *Thinking as a production fallback*: described above — cheap to
+run, but it commits the write path to a hypothesis nobody has tested. *A full-corpus A/B
+across three models*: the straightforward comparison, and about 30 times the calls to answer
+a question that only concerns the posts where the current pin fails. *Probe the whole corpus
+with one challenger instead of the failures with three*: more data per arm, less coverage of
+the question — the failures are where the information is. *Store the probe in the database*:
+queryable, but it would put non-canonical answers in the same tables every later stage reads,
+and ADR-063 keeps the news layer as the one authority.
+
+*(Accepted 2026-10-01, from the phase 3 fragment brainstorming session, continued.)*
+
+### ADR-073 — Instructions are English, the post keeps its language · accepted
+Every instruction to the canonicalizer is in English; the post text and links are passed in
+their own language. `canonical_sentence` is written in the language of the post. The JSON
+schema leaves the instruction text and travels only as `response_format`. The vocabulary is
+shown as slug plus English label, from a new `facet_values.label_en` column. Rule 4 asks
+for one contiguous span. Extends ADR-018, ADR-071; amends ADR-018's "the model is shown
+`label_ru`". Design: `canonicalizer.md`, "The prompt".
+
+**Understanding.** The system part is paid on nearly every call, and it is most of the
+input bill: 1,344 tokens of a ~1,440-token median call, measured with the Qwen3 tokenizer
+and matching the ~1,330 billed. Russian instructions cost more tokens than the same text in
+English, and nothing requires them to follow the post's language. The owner's rule: the
+instructions are always English, the post is always in its original language.
+
+**Measured split of the 1,344 tokens:** rules 476, vocabulary 434, JSON schema 417. An
+English draft of the rules is 321. The vocabulary is 276 with English labels, 158 as bare
+slugs, 400 with English headers and Russian labels. The new prefix is about 600 tokens.
+
+**Decisions and their alternatives.**
+
+- *Sentence language: the post's own.* Alternatives were always Russian (identical output
+  today, since every channel is Russian) and always English (cross-lingual retrieval for
+  Russian queries, translated entity names that break ADR-028's validator, a renderer that
+  translates back). The owner chose the post's language; v1 sees no difference, and the rule
+  no longer ties output to the instruction language.
+- *Schema not repeated in the text.* `strict` structured outputs already constrain the
+  answer; the copy was 31% of the prefix. Alternative: keep it, the safest and 417 tokens a
+  call forever. The fixture run is the check. — *superseded by ADR-074: the fixture run
+  failed this check, and the schema text is back.*
+- *English labels, from a new column.* The labels are definitions the model reasons with,
+  not keywords: 157 of the 183 `incident` items contain none of «Инцидент, утечка, сбой».
+  Alternatives: bare slugs (cheapest, no migration, but `media`, `incident`, `market`,
+  `global`, `hardware`, `telecom`, `benchmark` lose their meaning); Russian labels with
+  English headers (no migration, saves 34 tokens). A per-language vocabulary — labels in the
+  channel's language — was raised and dropped: the prompt labels never reach a user, since the
+  admin panel and the digest read `label_ru` from the database, and one prompt per language
+  would split the provider's prefix cache.
+- *One contiguous quote.* The ADR-071 fixture run lost one of two mismatches to a quote
+  stitched from two sentences with `...`. Folded in here because it is the same rule and the
+  same cold run.
+- *Rule 2 unchanged.* 40 of the 468 empty posts, sampled at random, held memes, jokes, ads
+  and channel promotion, with at most three arguable news posts.
+- *Jev is recorded, not adopted.* TypeSafe's Jev answers typed questions with
+  probabilities for $0.042/Mtok input and free output. Tested on three Russian posts it
+  judged news, event type and language correctly. It could take the facets out of this prompt
+  entirely, but that reverses ADR-018's "facets are assigned inside the canonicalizer call",
+  needs a source for tag proposals, and has been measured on three posts. Recorded in
+  `## Discovered` with the other places it fits.
+
+**Assumptions.** Tag proposals keep `label_ru` and `justification_ru` in Russian; an admin
+writes `label_en` at promotion (phase 8). `news.lang` stays the constant `ru`, since
+multi-language is out of v1. A value with a null `label_en` renders as its slug. `reasoning`
+joins `cache_key` in the same change, as ADR-072 requires, so one cold corpus run pays for
+both.
+
+**Risks.** Without the schema text the model learns field names only through the
+constraint. English labels could shift facet choices. Both show up in the fixture run, and
+the full corpus run records `domain=other` against the 41.2% baseline.
+
+**Out of scope, kept separate:** the channel self-link in the post's links (its own
+`## Discovered` entry), the 4% prefix cache hit rate, the unused `industry` axis.
+
+*(Accepted 2026-10-03, from the phase 3 prompt brainstorming session.)*
+
+### ADR-074 — The schema text stays in the prompt · accepted
+The system part ends with the JSON schema again, as compact text under an English header.
+Supersedes ADR-073's "schema not repeated in the text". Everything else in ADR-073 stands:
+English instructions, `label_en`, the post's own language, one contiguous quote.
+
+**Understanding.** ADR-073 removed the schema copy because `strict` structured outputs
+already constrain the answer, and named the fixture run as the check. The check failed.
+With no schema text, Qwen3.7 Flash returned `"domain": []` on 11 of 15 fixture items. That
+answer is schema-valid, because `NEWS_SCHEMA` declares no `minItems`. Code then wrote the
+axis fallback `other` at confidence 1.0, so `domain=other` read 86.7% against a 31.2%
+baseline, and none of it was the model's judgement.
+
+**Measured, 2026-10-03, 19 fixture posts, one run per row, direct calls, nothing stored:**
+
+| Prompt | Items | Empty `domain` | `domain=other` | Shortest input, tokens |
+|---|---|---|---|---|
+| English, no schema text | 15 | 12 | 13 | 718 |
+| English, schema text appended | 15 | 0 | 3 | 1,140 |
+| Russian, with schema text (the old prompt) | 15 | 0 | 5 | 1,277 |
+| Russian, schema text removed | 16 | 5 | 7 | 854 |
+
+The empty axis follows the missing schema text in either language, not the move to English.
+
+**Decision.** The owner chose to put the schema text back. The form is the one measured:
+the system part as ADR-073 built it, then a blank line, `Response schema:`, and
+`canonical_json(NEWS_SCHEMA)` on one line. The rules and the vocabulary do not change.
+
+**Cost.** About 420 tokens a call. The prefix saving against the Russian prompt shrinks
+from about 44% to about 11% (1,277 to 1,140 on the shortest call).
+
+**Alternatives considered.** *`minItems: 1` on `domain` in the schema*: costs no tokens,
+not measured, and the provider may ignore or reject it. *A rule line naming `domain` as
+required*: about 15 tokens, not measured, and it is prompt tuning against one number.
+*Accept the empty axis*: three quarters of the corpus would carry a fallback instead of a
+domain. The owner picked the only option with a measurement behind it.
+
+**Assumptions.** Compact JSON, not pretty-printed, as before ADR-073. The schema stays the
+last part of `system`, after the vocabulary. `NEWS_SCHEMA` itself is unchanged and still
+goes out as `response_format`.
+
+**Risks.** Each row above is one run of 19 posts. The full corpus run records
+`domain=other` against the 41.2% baseline and would show it if the effect does not hold.
+
+*(Accepted 2026-10-03, from the fixture run of the ADR-073 item.)*
 
 ---
 

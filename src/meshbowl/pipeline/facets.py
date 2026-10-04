@@ -47,6 +47,8 @@ class FacetValueSpec:
 
     slug: str
     label_ru: str
+    #: What the model sees in the prompt; ``label_ru`` is what people see (ADR-073).
+    label_en: str | None = None
     description_ru: str | None = None
 
 
@@ -83,6 +85,7 @@ class Vocabulary:
                 FacetValueSpec(
                     slug=str(value["slug"]),
                     label_ru=str(value["label_ru"]),
+                    label_en=_optional_text(value.get("label_en")),
                     description_ru=_optional_text(value.get("description_ru")),
                 )
                 for value in entry.get("values") or ()
@@ -222,6 +225,7 @@ async def _upsert_values(
                 "facet_id": facet_id,
                 "slug": value.slug,
                 "label_ru": value.label_ru,
+                "label_en": value.label_en,
                 "description_ru": value.description_ru,
             }
             for value in values
@@ -232,6 +236,7 @@ async def _upsert_values(
             index_elements=[FacetValue.facet_id, FacetValue.slug],
             set_={
                 "label_ru": statement.excluded.label_ru,
+                "label_en": statement.excluded.label_en,
                 "description_ru": statement.excluded.description_ru,
                 # ON CONFLICT does not exercise ``Column.onupdate``, so the
                 # timestamp has to be set here or a relabelled value would keep
@@ -240,6 +245,7 @@ async def _upsert_values(
             },
             where=or_(
                 FacetValue.label_ru.is_distinct_from(statement.excluded.label_ru),
+                FacetValue.label_en.is_distinct_from(statement.excluded.label_en),
                 FacetValue.description_ru.is_distinct_from(statement.excluded.description_ru),
             ),
         )

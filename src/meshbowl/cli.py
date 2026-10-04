@@ -345,7 +345,8 @@ def _print_canon(report: CanonReport, *, dry_run: bool) -> None:
     )
     print(
         f"domain=other: {report.domain_other_share:.1%} of items; "
-        f"fragment mismatches: {report.counters.fragment_mismatches}; "
+        f"fragment mismatches: {report.counters.fragment_mismatches} "
+        f"({report.fragment_verified_share:.1%} verified); "
         f"dropped entities: {report.counters.dropped_entities}"
     )
     _print_skipped(report)

@@ -130,6 +130,7 @@ async def _snapshot(session: AsyncSession) -> list[tuple[object, ...]]:
             FacetValue.facet_id,
             FacetValue.slug,
             FacetValue.label_ru,
+            FacetValue.label_en,
             FacetValue.is_active,
             FacetValue.updated_at,
         ),
@@ -191,6 +192,57 @@ async def test_seeding_twice_leaves_the_three_tables_identical(session: AsyncSes
 
     assert await _counts(session) == counts
     assert await _snapshot(session) == rows
+    # Identical is not enough on its own: identical and null would pass it too.
+    labels = (await session.execute(select(FacetValue.label_en))).scalars().all()
+    assert len(labels) == 39
+    assert all(labels)
+
+
+def test_every_value_in_the_config_has_an_english_label() -> None:
+    """`label_en` is what the model sees; a missing one degrades to a bare slug."""
+    vocabulary = Vocabulary.load()
+
+    values = [value for spec in vocabulary.facets for value in spec.values]
+    assert len(values) == 39
+    assert all(value.label_en for value in values)
+    by_slug = {value.slug: value.label_en for value in vocabulary.axis("event_type").values}
+    assert by_slug["incident"] == "Incident, leak, outage"
+    assert by_slug["m_and_a"] == "Deal or acquisition"
+
+
+async def test_a_reseed_overwrites_label_en_and_leaves_an_admin_value_null(
+    session: AsyncSession,
+) -> None:
+    """The file owns `label_en` like `label_ru`; a value it does not know stays null."""
+    await seed_facets(session)
+    domain_id = (await session.execute(select(Facet.id).where(Facet.key == "domain"))).scalar_one()
+    row = (
+        await session.execute(
+            select(FacetValue).where(FacetValue.facet_id == domain_id, FacetValue.slug == "ai")
+        )
+    ).scalar_one()
+    row.label_en = "something else"
+    session.add(
+        FacetValue(
+            facet_id=domain_id,
+            slug="entertainment",
+            label_ru="Развлечения",
+            created_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+        )
+    )
+    await session.flush()
+
+    await seed_facets(session)
+    await session.refresh(row)
+
+    assert row.label_en == "AI"
+    added = await session.execute(
+        select(FacetValue.label_en).where(
+            FacetValue.facet_id == domain_id, FacetValue.slug == "entertainment"
+        )
+    )
+    assert added.scalar_one() is None
 
 
 async def test_a_value_added_by_hand_survives_a_reseed(session: AsyncSession) -> None:

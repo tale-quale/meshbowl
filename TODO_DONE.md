@@ -554,3 +554,119 @@ Search it by keyword and read only the matching item. Never read it whole.
   reports zero cost with a byte-identical export, and `CHANGELOG.md` holds the measured
   numbers beside the estimates.
 
+- [x] **[phase 3]** The fragment becomes mandatory and the match tolerates typography
+  (ADR-071). Design: `docs/epics/canonicalizer.md`, section "The fragment is mandatory, and
+  it is checked, not trusted".
+  - `NEWS_SCHEMA` in `canonicalizer.py`: add `"fragment"` to the item's `required` list and
+    narrow its type to `{"type": "string", "minLength": 1}`. No `maxLength` — a verbatim
+    quote past 200 characters is a valid answer, not a failed call
+  - prompt rule 4: drop «Если подходящей цитаты нет, поставь null.» and instead require a
+    verbatim span of the post text showing where the news came from. Keep «Не придумывай
+    цитату» and the 200-character request. **Leave the prompt in Russian** — moving the
+    instructions to English is a separate queued item and must not land in the same change
+  - new `normalize_for_match(text)` beside `normalize_whitespace`: NFKC, strip zero-width
+    and emoji-modifier characters (U+200B, U+200C, U+200D, U+FEFF, U+FE0E, U+FE0F), fold
+    the dash family (`—`, `–`, `‒`, `−`) to `-` and the quote family (`«`, `»`, `“`, `”`,
+    `„`, `‟`) to `"`, then collapse whitespace
+  - `_verify_fragment` runs both the quote and the post text through it before the substring
+    test. Store the **model's original text**, not the normalized form and not the post's
+    span. Failure behaviour unchanged: null, `fragment_mismatches` += 1, item kept
+  - `_print_canon` in `cli.py`: the line that prints `fragment mismatches` also prints the
+    verified share, the way `domain=other` is printed as a percentage
+  - no migration and no new counter. `news.fragment` already exists and is nullable;
+    verified = items − mismatches
+  - tests in `tests/test_canonicalizer.py`, both directions:
+    - a fabricated quote that is not in the post is rejected, `fragment` is null, the
+      counter is 1, and the item itself survives with its sentence and facets intact
+    - a real quote with an em dash swapped for a hyphen, `«»` swapped for `"` and a dropped
+      U+FE0F **is accepted**, and the stored value is the model's text, not the post's
+    - a quote longer than 200 characters that is genuinely present is accepted
+    - an answer with no `fragment` key fails schema validation, so the post is skipped and
+      counted rather than stored with a null
+  - a real 19-post run against `eval/corpus/fixture_2026-09-21_2026-09-24`, recording posts,
+    items, verified fragments, mismatches and cost in `CHANGELOG.md`
+  - **do not re-run the full frozen corpus.** The prompt changes again when it moves to
+    English; the cold run is paid once, after that lands
+  - do not tune the prompt to raise the verified share. Record what it is. A verified share
+    under 50% on the fixture is a stop-and-report, not a prompt to adjust
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, both ruff
+  checks pass, and the 19-post fixture run reports a verified fragment share with the
+  numbers written to `CHANGELOG.md`.
+
+- [x] **[phase 3]** The instructions move to English and the post keeps its language
+  (ADR-073, ADR-074). Design: `docs/epics/canonicalizer.md`, section "The prompt".
+  - migration `0003`: nullable `facet_values.label_en` (`Text`), mirrored in `db/models.py`;
+    ADR-056's index test must still pass
+  - `configs/facets.yaml`: a `label_en` beside every `label_ru`, all 39 values, exactly
+    these: ai "AI", software "Software and
+    development", hardware "Hardware and devices", chips "Chips and semiconductors", telecom
+    "Telecom and internet", crypto "Crypto and blockchain", robotics "Robotics", biotech
+    "Biotech", space "Space", energy "Energy", transport "Transport", science "Science",
+    other "Other"; medicine "Medicine", finance "Finance", education "Education", defense
+    "Defense", manufacturing "Manufacturing", retail "Retail and e-commerce", media "Media
+    and entertainment", gaming "Gaming", government "Public sector", agriculture
+    "Agriculture"; release "Release or launch", update "Update", funding "Funding round",
+    m_and_a "Deal or acquisition", regulation "Regulation and law", research "Research",
+    incident "Incident, leak, outage", benchmark "Benchmark or comparison", personnel
+    "Personnel changes", market "Market and financial results", other "Other"; ru "Russia",
+    us "USA", cn "China", eu "Europe", global "No specific country". Update the file's header
+    comment: `label_en` is what the model sees, `label_ru` is what people see
+  - `facets seed` writes `label_en` and owns it like `label_ru`: re-seed overwrites it, the
+    idempotence guard includes it, a second seed still writes no row
+  - `VocabularyValue` gains `label_en: str | None`; `load_vocabulary` reads it
+  - `build_system_prompt`: English rules, then the vocabulary, **then the schema text**
+    (ADR-074): a blank line, `Response schema:`, and `canonical_json(NEWS_SCHEMA)` on one
+    line. Axis header from key and flags, e.g. `event_type: required, exactly one value:`;
+    value lines `- slug: label_en`, or `- slug` when `label_en` is null. `NEWS_SCHEMA` is
+    unchanged and still goes out as `response_format`
+  - the rules, in English, keep today's eight-rule content with three changes: rule 3 —
+    `canonical_sentence` in the language of the post; rule 4 — one contiguous span copied
+    character for character, never parts joined with `...` or `…`, keep the 200-character
+    request and "never invent a quote"; rule 6 — `label_ru` and `justification_ru` written
+    in Russian. Rule 2 is translated, not changed
+  - `build_user_prompt`: headers `Published:`, `Links:`, `Post text:`; text and links
+    unchanged. The links are **not** filtered — the channel self-link is a separate entry
+  - `reasoning` joins `cache_key` in `cache.py`, unconditionally (ADR-072). It lands here
+    so one cold corpus run pays for both invalidations
+  - tests: the system prompt contains no Cyrillic; it ends with `Response schema:` and
+    the compact schema JSON, and the request still carries `NEWS_SCHEMA`; a value renders `slug: label_en` and a null one
+    renders as the slug; the user part has the English headers and the post text byte for
+    byte; two requests differing only in `reasoning` get different cache keys; seeding twice
+    writes no row and leaves `label_en` set
+  - record the system prompt's size: billed input tokens of the shortest call before
+    (~1,330 prefix) and after, from `llm_calls`
+  - **fixture run** against `fixture_2026-09-21_2026-09-24` in a fresh scratch schema.
+    Baseline from 2026-10-01: 16 items, 14 verified (87.5%), `domain=other` 31.2%, $0.0013.
+    **Stop and report, do not tune,** if the verified share is under 50%, items fall
+    outside 12 to 20, or any item comes back with an empty `domain` array. Use a new
+    schema name; `canon_fx_en` holds the run without the schema text
+  - only when the fixture run passes: **one cold run of the whole frozen corpus** into a
+    fresh scratch schema, `--max-usd 0.50`. Then a second pass to retry failed calls, as
+    the 2026-09-30 run needed. Record in `CHANGELOG.md` against the 2026-09-30 numbers
+    (1,482 items, 41.2% `domain=other`, $0.1276, 30 min): cost, duration, items, empty
+    posts, verified fragment share, `domain=other`, billed input tokens per call, failures
+  - do not tune the prompt to move any of these numbers. Record what they are
+  **Done when:** `uv run pytest` is green, `uv run mypy src/meshbowl` exits 0, both ruff
+  checks pass, the fixture run passes its stop rule, and the full corpus run's numbers are
+  in `CHANGELOG.md` with the schema name it ran in.
+  **Status 2026-10-03 — decided (ADR-074): the schema text goes back. Ready for `/goal`.**
+  Left to do: the `build_system_prompt` bullet and its test as rewritten above, a new
+  fixture run, then the full corpus run. Everything else in the list is in the working
+  tree: 340 tests pass, mypy and both ruff checks exit 0.
+  The first fixture run (schema `canon_fx_en`, no schema text) passed the old stop rule: 19 posts, 15 items, 13 of 15
+  verified (86.7%), $0.0010, 10s. Shortest call: 718 billed input tokens, against 1,277
+  before. But **`domain=other` is 86.7%, against 31.2%**, and it is not a judgement: the
+  model returned `"domain": []` on 11 of 15 items and code wrote the fallback `other` at
+  confidence 1.0. `NEWS_SCHEMA` has no `minItems`, so an empty array is a valid answer. A
+  one-shot diagnostic on the same 19 posts, direct calls, nothing written:
+
+  | Prompt | Items | Empty `domain` | `domain=other` | Shortest input |
+  |---|---|---|---|---|
+  | English, no schema text (as built) | 15 | 12 | 13 | 718 |
+  | English, schema text appended | 15 | 0 | 3 | 1,140 |
+  | Russian, with schema text (the old prompt) | 15 | 0 | 5 | 1,277 |
+  | Russian, schema text removed | 16 | 5 | 7 | 854 |
+
+  So the empty axis follows the missing schema text, in either language, and not the move
+  to English.
+

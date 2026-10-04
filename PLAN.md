@@ -62,6 +62,15 @@ off (ADR-069) and a bounded response (ADR-070). Replay is free and byte-identica
 the third run, not the second: a failed call is never cached, so it is re-attempted, and
 a cap failure is not deterministic. `## Discovered` holds that and the item-count gap.
 
+The hallucination guard shipped inert: `fragment` was optional in the schema, so the model
+omitted it on every item and the check never ran. ADR-071 makes the quote mandatory —
+shipped 2026-10-01, 87.5% verified on the 19-post fixture. The
+corpus is re-canonicalized once after the prompt also moves to English, not twice.
+ADR-073 designs that move: English instructions and labels. ADR-074 keeps the schema copy,
+because without it the model left `domain` empty; the prefix is ~1,020 tokens, not ~600.
+Shipped 2026-10-03, corpus re-run in `canon_v2`: 1,566 items for $0.1308, 92.7% of quotes
+verified, `domain=other` 35.2%.
+
 ## Phase 4 — Vertical slice · next
 
 crawl → canonicalize → embed → store, on one channel, end to end.

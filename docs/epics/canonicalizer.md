@@ -29,7 +29,7 @@ One thing that happened, stated once, neutrally.
 | Field | What it holds |
 |---|---|
 | `canonical_sentence` | One Russian sentence. No emoji, no hashtags, no "подпишись", no ad copy. This is the only thing phase 4 embeds (ADR-016) |
-| `fragment` | A verbatim quote from the post, up to 200 characters, showing where the item came from |
+| `fragment` | A verbatim quote from the post, up to 200 characters, showing where the item came from. Required of the model; null only when its quote failed verification (ADR-071) |
 | `lang` | `ru` for this corpus; the column exists because the source will not stay Russian forever |
 | `event_type`, `geo` | The two single-valued facets, denormalized onto `news` for cheap filtering |
 | `content_sha256` | sha256 of the canonical sentence plus the post permalink |
@@ -38,30 +38,109 @@ One thing that happened, stated once, neutrally.
 precisely because row ids change on re-import, and this layer gets re-imported every time
 a prompt changes.
 
-### The fragment is checked, not trusted
+### The fragment is mandatory, and it is checked, not trusted
 
-The model returns the quote; code verifies it appears in the post text after whitespace
-normalization. A quote that does not match leaves `fragment` null and increments a
-counter in the run report.
+The quote is **required** (ADR-071). It is in the schema's `required` list with a non-empty
+string type, and prompt rule 4 offers no way out. There is no case for null: a post with no
+text gets no call at all, the shortest post that produced an item is 42 characters, and the
+fragment only has to show **where the item came from** — it does not have to contain the
+entity name. A post whose news sits in a URL still has a line of text introducing it.
+
+Before the substring test, both sides go through the same normalization: NFKC, zero-width
+and emoji-modifier characters stripped, the dash family and the quote family each folded to
+one character, whitespace collapsed. Measured on the frozen corpus, 84% of producing posts
+carry an em or en dash, 32% carry `«` or `»`, and 50% carry a zero-width or emoji-modifier
+character. Without that fold, a model that copied a span faithfully and swapped one dash
+would be recorded as fabricating, and the mismatch rate would measure the check instead of
+the model. The test itself stays an exact substring, so there is no threshold to calibrate.
+
+The **model's own text is stored**, not the normalized form and not the post's span.
+
+A quote that does not verify leaves `fragment` null, increments the counter, and the item is
+kept — one bad quote must not cost the other items in the same answer. So `fragment IS NULL`
+means exactly one thing: the model claimed a quote the post does not contain. It is a
+queryable fabrication flag, which it could not be while an omitted field and a rejected
+quote looked identical.
 
 Asking for character offsets instead would be cheaper, but models are unreliable at exact
 indices. Accepting the quote unchecked would be worse than having no fragment at all: the
 whole point of the field is to make a hallucinated sentence visible, and a hallucinated
 sentence with a hallucinated source quote hides better than one without.
 
+What the guard does **not** catch: a wrong sentence paired with a real quote. The quote
+passes, the claim is still false. It catches fabricated evidence, not a false claim.
+
 ---
 
 ## The prompt
 
-Two parts, split so the provider can cache the first.
+Two parts, split so the provider can cache the first. **Every instruction is in English;
+only the post is in its own language** (ADR-073).
 
-**`system`** — the instructions, the live facet vocabulary with Russian labels, and the
-output schema. Roughly 1,200 tokens, and byte-identical for every post in a run. The
-vocabulary is read **from the database**, not from `configs/facets.yaml`. That is what
-lets a value an admin promotes take effect without a code change, which is the whole
-point of ADR-020.
+**`system`** — the rules, the live facet vocabulary and the response schema, in English.
+Byte-identical for every post in a run. The vocabulary is read **from the database**, not from `configs/facets.yaml`.
+That is what lets a value an admin promotes take effect without a code change, which is the
+whole point of ADR-020.
 
-**`user`** — the post: its text, its publish date, and its outbound links.
+**`user`** — the post: its text, its publish date, and its outbound links. The three
+section headers are English (`Published:`, `Links:`, `Post text:`); the text and the links
+are passed exactly as stored.
+
+### What the system part carries
+
+Measured with the Qwen3 tokenizer on 2026-10-02, against the 1,344 tokens the Russian
+prompt sent (billed: ~1,330):
+
+| Part | Russian prompt | English prompt |
+|---|---|---|
+| Rules | 476 | ~321 |
+| Vocabulary | 434, slug plus `label_ru` | ~276, slug plus `label_en` |
+| JSON schema | 417 | 417, kept (ADR-074) |
+| Total | 1,344 | ~1,020 |
+
+**The schema is repeated in the text, and it has to be** (ADR-074). It also travels as
+`response_format` with `strict: true`, and ADR-073 dropped the text copy on that ground.
+The fixture run showed what the constraint does not enforce: without the text, the model
+returned `"domain": []` on 11 of 15 items — a valid answer, since the schema has no
+`minItems` — and every one became the fallback `other`. With the text back, none did. The
+system part therefore ends with:
+
+```
+Response schema:
+{"additionalProperties":false,"properties":{"items":…
+```
+
+Compact, one line, `canonical_json(NEWS_SCHEMA)`. `NEWS_SCHEMA` itself is unchanged.
+
+**The vocabulary is slug plus English label**, one line per value:
+
+```
+event_type: required, exactly one value:
+- incident: Incident, leak, outage
+- market: Market and financial results
+```
+
+Axis headers are built from the axis key and its flags, so they need no label of their own.
+The labels are definitions the model reasons with, not keywords it matches: of the 183
+`incident` items in the first corpus run, 157 contain none of the label's words. That is why
+a slug alone is not enough — `media`, `incident`, `market`, `global`, `hardware`, `telecom`
+and `benchmark` each carry more than their slug says. `facet_values.label_en` is nullable;
+a value without one is shown as its slug alone rather than failing the run. `label_ru` stays
+for everything a person sees — the admin panel and the digest never read the prompt.
+
+**The rules**, in English, keep their eight-rule shape and content, with three changes:
+
+- rule 3: `canonical_sentence` is written **in the language of the post**. Today every
+  channel is Russian, so the output does not change; the rule stops tying the sentence to
+  the instruction language
+- rule 4: the fragment is **one contiguous span** of the post, never parts joined with
+  `...` or `…`. The ADR-071 fixture run lost one of its two mismatches to exactly that
+- rule 6: `label_ru` and `justification_ru` in a proposal stay **in Russian**, because an
+  admin reads them. The English label of a promoted value is written at promotion (phase 8)
+
+Rule 2, the empty-array licence, is unchanged on purpose. A sample of 40 of the 468 empty
+posts held memes, jokes, ads and channel promotion, with at most three arguable news posts;
+the low yield is the corpus, not the rule.
 
 The publish date is there so "вчера" and "на следующей неделе" resolve to something. The
 links are there because a product name often appears only in a URL. The channel name is
@@ -100,6 +179,10 @@ Confidence sits on each value, not on each axis, because `news_facets.confidence
 exactly the case a narrow topic needs to be able to reject.
 
 `items` may be empty. A post with no text gets no call at all.
+
+`fragment` is in `required` and may not be null (ADR-071). No `maxLength` is declared: a
+verbatim quote that runs past 200 characters is a valid answer, not a failed call, and
+enforcing the limit in the schema would turn one long quote into a lost post.
 
 ---
 
@@ -196,6 +279,10 @@ Loads `configs/facets.yaml` into `facets`, `facet_values` and `tag_aliases`. Ide
 and safe to re-run. It inserts and updates; it never deletes a value, because an admin may
 have added one that the file does not know about.
 
+Each value carries `label_en` beside `label_ru` (ADR-073). The file owns both, so a re-seed
+overwrites both; a value an admin added without an English label keeps `label_en` null and
+is shown to the model as its slug alone.
+
 Built. Every upsert is guarded on the row actually differing, so a second run over an
 unchanged file writes no row at all — the three tables come out byte-identical,
 timestamps included. What the file owns, a re-seed overwrites: labels, the axis flags,
@@ -257,6 +344,23 @@ covers the rest.
 
 ---
 
+### `canon probe`
+
+Finds the posts that failed a gate, asks three other configurations about them, writes
+`eval/probes/<snapshot>_<date>.jsonl`, and touches no table. See "The probe" below for the
+gates, the arms and the file (ADR-072).
+
+```
+meshbowl canon probe [--schema NAME] [--limit N] [--max-usd N] [--out PATH]
+```
+
+The database does not store which snapshot a schema was loaded from, so the default file
+name takes `<snapshot>` from the first and last day of the stored posts. For a frozen
+corpus that is the snapshot id. The date is the UTC day of the run. The probe charges
+every call to the dollar ceiling, failed ones included, and logs nothing to `llm_calls`.
+
+---
+
 ## Re-running
 
 A re-run replaces news **per post**, inside one transaction per post: delete that post's
@@ -309,6 +413,9 @@ responses.
 | Export determinism | Export twice, compare bytes; and assert sort order across channel, msg id and idx |
 | Seeding is idempotent | `facets seed` twice; assert row counts are unchanged and an admin-added value survives |
 | Refuses without a vocabulary | Empty `facet_values`; assert a non-zero exit naming the seed command |
+| Instructions are English | The system part contains no Cyrillic at all; the user part's headers are English and the post text is passed unchanged |
+| The schema is in the text | The system part ends with `Response schema:` and the compact schema JSON; the request still carries `NEWS_SCHEMA` (ADR-074) |
+| English labels | A value renders as `slug: label_en`; one with a null `label_en` renders as its slug alone |
 
 Tests run against the tiny committed fixture snapshot, not the 1,839-post one.
 
@@ -340,6 +447,69 @@ cannot. **Items per post** above roughly 2.5 means the model is splitting one ev
 several. **`domain=other` share** is the honest measure of how much of this corpus is not
 tech news at all, and it is the input to whether the vocabulary needs an entertainment
 axis value or the channel list needs pruning.
+
+### What the first corpus run actually measured
+
+Qwen3.7 Flash with thinking off (ADR-069), bounded per ADR-070:
+
+| | measured |
+|---|---|
+| Posts calling the model | 1,836 of 1,839 |
+| Static prefix | ~1,330 tokens; billed input is 1,440 per call including the post |
+| News items out | 1,482, so 0.81 per post — half the estimate |
+| Posts producing exactly one item | 1,325 of 1,368, so splitting never happened |
+| Posts with text and an empty array | 468, 25.5% |
+| `domain=other` | 41.2% of items |
+| Output tokens | 220 mean, 732 at p99, 2,698 max |
+| Cost | $0.1276 |
+| Duration at 8 in flight | 30 minutes |
+
+So the estimate was wrong in the opposite direction from the worry. Items per post never
+approached 2.5; the open question is the 468 empty posts, and nothing yet distinguishes
+"correctly empty" from "wrongly empty". `## Discovered` holds that.
+
+A third number joins the two above once ADR-071 lands: the **verified fragment share**. It
+is the only mechanical signal in this stage that says whether the model is fabricating,
+which is what makes a model or thinking comparison decidable without hand labels.
+
+---
+
+## The probe
+
+`canon probe` asks three other configurations about the posts this stage handled badly, and
+records what they said. It writes nothing to `news`: Qwen3.7 Flash stays the canonical
+answer, and the probe exists to produce evidence, not to pick a model (ADR-072).
+
+**Two gates define "badly", and both are queries against a canonicalized schema.**
+
+| Gate | Query | Meaning |
+|---|---|---|
+| 1 | `news.fragment IS NULL` | The model asserted a quote the post does not contain |
+| 2 | post text ≥ 600 characters, no `news` rows | The model saw no news in a long post |
+
+Gate 1 only means that once ADR-071 has landed, because before it a null fragment meant the
+field was never filled. Gate 2's threshold is measured, not chosen: the median producing post
+is 371 characters, the median empty post is 209, and 51 posts in the frozen corpus run past
+600 and still yield nothing.
+
+**Three arms, one pass, the same posts.** `qwen/qwen3.8-flash` and
+`deepseek/deepseek-v4.1-flash` with reasoning off answer whether a stronger model does
+better. `qwen/qwen3.7-flash` with reasoning **on** answers whether reasoning is worth testing
+— directly, rather than by inferring it from whether the stronger models failed the same
+posts. About $0.10 for all three at ~150 gate posts.
+
+DeepSeek needs the ADR-033 provider pass that Qwen does not: 34 endpoints from $0.0198 to
+$0.60 on input, three of them without structured outputs. The reasoning arm carries looser
+bounds than ADR-070 set for this stage — 8,000 tokens and 240s against 4,000 and 120s —
+because a reasoning answer runs about 5.1x longer.
+
+**The output file is the deliverable.** `eval/probes/<snapshot>_<date>.jsonl` carries, per
+post and arm: the gate that fired, the model, the provider, the reasoning flag, the raw
+response, the parsed items with facets and entities, whether each fragment verified, usage,
+cost and latency — plus this stage's own baseline answer for the same post. A later session
+should need that one file and nothing else. It is committed, unlike `eval/exports/`: 150 posts
+times three arms does not grow with the channel count, and it is the evidence behind a model
+decision.
 
 ---
 

@@ -14,10 +14,10 @@ provider for a fake, or keeps the cache and asserts the inner provider was never
 reached.
 
 **The key is every input that can change the answer, and nothing that cannot.** Model
-id, provider order, ``system``, ``user``, the schema, the temperature and
-``max_output_tokens``. Not the stage name, not the time, not which machine ran it. A
-vocabulary change moves every key in the run, which is correct: ADR-037 wants a prompt
-change to show its price before it runs.
+id, provider order, ``system``, ``user``, the schema, the temperature,
+``max_output_tokens`` and the reasoning flag. Not the stage name, not the time, not
+which machine ran it. A vocabulary change moves every key in the run, which is correct:
+ADR-037 wants a prompt change to show its price before it runs.
 
 **Only a schema-valid answer is stored.** Never an error, a 429 or an unparseable
 body. Otherwise the first bad afternoon would freeze into every later replay.
@@ -151,6 +151,10 @@ def cache_key(routing: Routing, request: LLMRequest) -> str:
                 "user": request.user,
                 "schema": request.schema,
                 "max_output_tokens": output_cap(stage, request),
+                # Unconditional, ``None`` included: the same model with the same prompt
+                # answers differently with thinking on, so two stages that differ only
+                # here must not share an answer (ADR-072).
+                "reasoning": stage.reasoning,
             }
         ).encode("utf-8")
     ).hexdigest()

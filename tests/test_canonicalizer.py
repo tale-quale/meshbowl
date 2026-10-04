@@ -13,10 +13,13 @@ to trim.
 from __future__ import annotations
 
 import ast
+import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from meshbowl.llm.base import canonical_json, parse_answer
 from meshbowl.pipeline import canonicalizer as canon
 from meshbowl.pipeline.canonicalizer import (
     CanonPost,
@@ -39,8 +42,11 @@ POST = CanonPost(
 )
 
 
-def values(*pairs: tuple[int, str, str]) -> tuple[VocabularyValue, ...]:
-    return tuple(VocabularyValue(id=id_, slug=slug, label_ru=label) for id_, slug, label in pairs)
+def values(*rows: tuple[int, str, str, str]) -> tuple[VocabularyValue, ...]:
+    return tuple(
+        VocabularyValue(id=id_, slug=slug, label_ru=label_ru, label_en=label_en)
+        for id_, slug, label_ru, label_en in rows
+    )
 
 
 VOCABULARY = VocabularySnapshot(
@@ -53,11 +59,11 @@ VOCABULARY = VocabularySnapshot(
             is_required=True,
             max_values=3,
             values=values(
-                (11, "ai", "ИИ"),
-                (12, "software", "ПО и разработка"),
-                (13, "robotics", "Робототехника"),
-                (14, "crypto", "Крипто и блокчейн"),
-                (15, "other", "Другое"),
+                (11, "ai", "ИИ", "AI"),
+                (12, "software", "ПО и разработка", "Software and development"),
+                (13, "robotics", "Робототехника", "Robotics"),
+                (14, "crypto", "Крипто и блокчейн", "Crypto and blockchain"),
+                (15, "other", "Другое", "Other"),
             ),
             aliases={"нейросети": "ai"},
         ),
@@ -68,7 +74,10 @@ VOCABULARY = VocabularySnapshot(
             is_multi=True,
             is_required=False,
             max_values=2,
-            values=values((21, "media", "Медиа и развлечения"), (22, "finance", "Финансы")),
+            values=values(
+                (21, "media", "Медиа и развлечения", "Media and entertainment"),
+                (22, "finance", "Финансы", "Finance"),
+            ),
         ),
         VocabularyAxis(
             id=3,
@@ -76,9 +85,9 @@ VOCABULARY = VocabularySnapshot(
             label_ru="Тип события",
             is_required=True,
             values=values(
-                (31, "release", "Релиз или запуск"),
-                (32, "update", "Обновление"),
-                (33, "other", "Другое"),
+                (31, "release", "Релиз или запуск", "Release or launch"),
+                (32, "update", "Обновление", "Update"),
+                (33, "other", "Другое", "Other"),
             ),
         ),
         VocabularyAxis(
@@ -86,7 +95,10 @@ VOCABULARY = VocabularySnapshot(
             key="geo",
             label_ru="География",
             is_required=True,
-            values=values((41, "ru", "Россия"), (42, "global", "Без привязки к стране")),
+            values=values(
+                (41, "ru", "Россия", "Russia"),
+                (42, "global", "Без привязки к стране", "No specific country"),
+            ),
         ),
     )
 )
@@ -96,7 +108,7 @@ def item(**overrides: Any) -> dict[str, Any]:
     """One answer item with every required field filled, so a test names only its point."""
     base: dict[str, Any] = {
         "canonical_sentence": "Сбер представил ИИ-агента ГигаАгента.",
-        "fragment": None,
+        "fragment": "Яндекс обновил Алису",
         "domain": [{"slug": "ai", "confidence": 0.95}],
         "industry": [],
         "event_type": {"slug": "release", "confidence": 0.9},
@@ -140,7 +152,7 @@ def test_the_stage_imports_nothing_from_the_database_layer() -> None:
 
 
 def test_the_system_prompt_is_byte_identical_for_two_different_posts() -> None:
-    """Prompt caching pays for the ~1,200-token prefix once instead of 1,836 times.
+    """Prompt caching pays for the ~600-token prefix once instead of 1,836 times.
 
     It only engages on an exact prefix match, so anything post-specific leaking into
     `system` silently triples the bill without failing anything else.
@@ -164,12 +176,85 @@ def test_the_prompt_carries_the_vocabulary_the_date_and_the_links_but_no_channel
     """The channel name would invite channel branding into a neutral sentence."""
     request = build_prompt(VOCABULARY, POST)
 
-    assert "ai — ИИ" in request.system
-    assert "robotics — Робототехника" in request.system
+    assert "- ai: AI" in request.system
+    assert "- robotics: Robotics" in request.system
     assert "2026-09-21" in request.user
     assert "https://sber.ru/gigaagent" in request.user
     assert "exploitex" not in request.system
     assert "exploitex" not in request.user
+
+
+def test_the_system_prompt_contains_no_cyrillic() -> None:
+    """Every instruction is English; only the post keeps its language (ADR-073)."""
+    system = build_prompt(VOCABULARY, POST).system
+
+    assert re.search("[\u0400-\u04ff]", system) is None
+
+
+def test_the_system_prompt_ends_with_the_schema_text_and_the_request_keeps_the_schema() -> None:
+    """`strict` allows an empty `domain`; only the text copy stopped it (ADR-074)."""
+    request = build_prompt(VOCABULARY, POST)
+    schema_text = canonical_json(canon.NEWS_SCHEMA)
+
+    assert request.system.endswith(f"\n\nResponse schema:\n{schema_text}")
+    assert "\n" not in schema_text
+    assert request.system.count("Response schema:") == 1
+    assert request.schema is canon.NEWS_SCHEMA
+
+
+def test_an_axis_header_is_built_from_the_key_and_the_flags() -> None:
+    system = build_prompt(VOCABULARY, POST).system
+
+    assert "domain: required, 1 to 3 values:" in system
+    assert "industry: optional, 0 to 2 values:" in system
+    assert "event_type: required, exactly one value:" in system
+
+
+def test_a_value_renders_with_its_english_label_and_a_null_one_as_its_slug() -> None:
+    """An admin may promote a value before anybody writes its English label."""
+    vocabulary = VocabularySnapshot(
+        axes=(
+            VocabularyAxis(
+                id=3,
+                key="event_type",
+                label_ru="Тип события",
+                is_required=True,
+                values=(
+                    VocabularyValue(
+                        id=31,
+                        slug="incident",
+                        label_ru="Инцидент, утечка, сбой",
+                        label_en="Incident, leak, outage",
+                    ),
+                    VocabularyValue(id=32, slug="lawsuit", label_ru="Судебный иск"),
+                ),
+            ),
+        )
+    )
+
+    lines = build_prompt(vocabulary, POST).system.splitlines()
+
+    assert "- incident: Incident, leak, outage" in lines
+    assert "- lawsuit" in lines
+
+
+def test_the_user_part_has_english_headers_and_the_post_text_byte_for_byte() -> None:
+    post = CanonPost(
+        id=3,
+        permalink="https://t.me/exploitex/101",
+        published_at=datetime(2026, 9, 23, 8, 0, tzinfo=UTC),
+        text="  Первая строка — «цитата»\u200b\n\n\tвторая строка…  ",
+        links=("https://example.com/a?b=1", "https://t.me/exploitex"),
+    )
+
+    user = build_prompt(VOCABULARY, post).user
+
+    assert user == (
+        "Published: 2026-09-23\n\n"
+        "Links:\n- https://example.com/a?b=1\n- https://t.me/exploitex\n\n"
+        f"Post text:\n{post.text}"
+    )
+    assert user.encode("utf-8").endswith(post.text.encode("utf-8"))
 
 
 # ------------------------------------------------------------------------------- items
@@ -429,12 +514,27 @@ def test_two_unknown_domains_collapse_onto_one_other_and_keep_both_proposals() -
 
 
 def test_a_quote_the_post_does_not_contain_leaves_the_fragment_null_and_counts_it() -> None:
-    """A hallucinated sentence with a hallucinated quote hides better than one without."""
-    parsed = parse_items(answer(item(fragment="Сбер закрыл ГигаАгента навсегда")), VOCABULARY, POST)
+    """A hallucinated sentence with a hallucinated quote hides better than one without.
+
+    The item itself survives: one bad quote must not cost the sentence or its facets.
+    """
+    parsed = parse_items(
+        answer(
+            item(
+                canonical_sentence="Сбер представил ИИ-агента ГигаАгента.",
+                fragment="Сбер закрыл ГигаАгента навсегда",
+            )
+        ),
+        VOCABULARY,
+        POST,
+    )
 
     (entry,) = parsed.items
     assert entry.fragment is None
     assert parsed.counters.fragment_mismatches == 1
+    assert entry.canonical_sentence == "Сбер представил ИИ-агента ГигаАгента."
+    assert slugs(entry, "domain") == ["ai"]
+    assert (entry.event_type, entry.geo) == ("release", "ru")
 
 
 def test_a_quote_spanning_a_line_break_still_matches() -> None:
@@ -446,12 +546,86 @@ def test_a_quote_spanning_a_line_break_still_matches() -> None:
     assert parsed.counters.fragment_mismatches == 0
 
 
-def test_a_missing_quote_is_not_a_mismatch() -> None:
+TYPOGRAPHY_POST = CanonPost(
+    id=2,
+    permalink="https://t.me/exploitex/101",
+    published_at=datetime(2026, 9, 21, 12, 0, tzinfo=UTC),
+    # An em dash, guillemets and an emoji-modifier selector after the rocket: the three
+    # things a model copying faithfully re-types differently (ADR-071).
+    text=(
+        "Сбер показал ГигаАгента \u2014 агента \u00abнового поколения\u00bb "
+        "\U0001f680\ufe0f уже сегодня"
+    ),
+)
+
+
+def test_a_quote_with_typography_swapped_is_accepted_and_stored_as_written() -> None:
+    """A swapped dash, swapped quotes and a dropped U+FE0F are typography, not fabrication."""
+    quote = 'ГигаАгента - агента "нового поколения" \U0001f680 уже'
+    parsed = parse_items(answer(item(fragment=quote)), VOCABULARY, TYPOGRAPHY_POST)
+
+    (entry,) = parsed.items
+    assert parsed.counters.fragment_mismatches == 0
+    # The model's own text, not the normalized form and not the post's span.
+    assert entry.fragment == quote
+
+
+def test_normalize_for_match_folds_dashes_quotes_and_invisibles() -> None:
+    text = (
+        "a\u2014b\u2013c\u2012d\u2212e \u00abf\u00bb \u201cg\u201d \u201eh\u201f "
+        "i\u200bj\u200ck\u200dl\ufeffm\ufe0en\ufe0f"
+    )
+    assert canon.normalize_for_match(text) == 'a-b-c-d-e "f" "g" "h" ijklmn'
+
+
+def test_a_genuine_quote_longer_than_two_hundred_characters_is_kept_whole() -> None:
+    """The prompt asks for 200 characters; a longer verbatim quote is still evidence."""
+    sentence = "Сбер показал ГигаАгента, автономного ИИ-агента для бизнеса и частных клиентов. "
+    long_post = CanonPost(
+        id=3,
+        permalink="https://t.me/exploitex/102",
+        published_at=datetime(2026, 9, 21, 12, 0, tzinfo=UTC),
+        text=sentence * 4,
+    )
+    quote = (sentence * 3).strip()
+    assert len(quote) > canon.MAX_FRAGMENT_CHARS
+
+    parsed = parse_items(answer(item(fragment=quote)), VOCABULARY, long_post)
+
+    (entry,) = parsed.items
+    assert entry.fragment == quote
+    assert parsed.counters.fragment_mismatches == 0
+
+
+def test_an_answer_with_no_fragment_fails_the_schema() -> None:
+    """The quote is required, so a model can no longer omit it (ADR-071)."""
+    no_fragment = item()
+    del no_fragment["fragment"]
+
+    checked = parse_answer(json.dumps(answer(no_fragment), ensure_ascii=False), canon.NEWS_SCHEMA)
+
+    assert checked.error is not None
+    assert "fragment" in checked.error
+
+
+def test_a_null_or_empty_fragment_fails_the_schema() -> None:
+    for fragment in (None, ""):
+        checked = parse_answer(
+            json.dumps(answer(item(fragment=fragment)), ensure_ascii=False), canon.NEWS_SCHEMA
+        )
+        assert checked.error is not None
+
+
+def test_a_missing_quote_that_reaches_the_parser_counts_as_a_mismatch() -> None:
+    """Only an answer cached under an older schema can get here without a quote.
+
+    Counting it keeps `fragment IS NULL` meaning one thing, and verified = items minus mismatches.
+    """
     parsed = parse_items(answer(item(fragment=None)), VOCABULARY, POST)
 
     (entry,) = parsed.items
     assert entry.fragment is None
-    assert parsed.counters.fragment_mismatches == 0
+    assert parsed.counters.fragment_mismatches == 1
 
 
 # -------------------------------------------------------------------------- the entities

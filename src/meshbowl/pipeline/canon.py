@@ -151,7 +151,13 @@ async def load_vocabulary(session: AsyncSession) -> VocabularySnapshot:
     ).all()
     values = (
         await session.execute(
-            select(FacetValue.facet_id, FacetValue.id, FacetValue.slug, FacetValue.label_ru)
+            select(
+                FacetValue.facet_id,
+                FacetValue.id,
+                FacetValue.slug,
+                FacetValue.label_ru,
+                FacetValue.label_en,
+            )
             .where(FacetValue.is_active.is_(True))
             .order_by(FacetValue.id)
         )
@@ -165,9 +171,9 @@ async def load_vocabulary(session: AsyncSession) -> VocabularySnapshot:
     ).all()
 
     by_facet: dict[int, list[VocabularyValue]] = {}
-    for facet_id, value_id, slug, label_ru in values:
+    for facet_id, value_id, slug, label_ru, label_en in values:
         by_facet.setdefault(facet_id, []).append(
-            VocabularyValue(id=value_id, slug=slug, label_ru=label_ru)
+            VocabularyValue(id=value_id, slug=slug, label_ru=label_ru, label_en=label_en)
         )
     alias_map: dict[int, dict[str, str]] = {}
     for facet_id, alias, slug in aliases:
@@ -488,6 +494,17 @@ class CanonReport:
     def domain_other_share(self) -> float:
         """How much of this corpus is not tech news at all (ADR-064)."""
         return self.domain_other_items / self.items if self.items else 0.0
+
+    @property
+    def fragment_verified_share(self) -> float:
+        """Items whose quote the post really contains (ADR-071).
+
+        No counter of its own: the quote is required, so every item either verified or
+        counted a mismatch, and verified is simply items minus mismatches.
+        """
+        if not self.items:
+            return 0.0
+        return (self.items - self.counters.fragment_mismatches) / self.items
 
     @property
     def duration_s(self) -> float:

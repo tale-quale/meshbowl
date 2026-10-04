@@ -1,7 +1,8 @@
 # Seed facet vocabulary (ADR-018).
 #
-# Slugs are English and are the stable database key. `label_ru` is what the model
-# sees in the prompt. The whole vocabulary is sized to fit the cacheable prompt
+# Slugs are English and are the stable database key. `label_en` is what the model
+# sees in the prompt; `label_ru` is what people see, in the admin panel and the
+# digest (ADR-073). The whole vocabulary is sized to fit the cacheable prompt
 # prefix (~600 tokens).
 #
 # The model must choose from these values. Anything it wants that is not here goes
@@ -21,22 +22,22 @@ facets:
     is_required: true
     max_values: 3
     values:
-      - {slug: ai,        label_ru: "ИИ"}
-      - {slug: software,  label_ru: "ПО и разработка"}
-      - {slug: hardware,  label_ru: "Железо и устройства"}
-      - {slug: chips,     label_ru: "Чипы и полупроводники"}
-      - {slug: telecom,   label_ru: "Связь и интернет"}
-      - {slug: crypto,    label_ru: "Крипто и блокчейн"}
-      - {slug: robotics,  label_ru: "Робототехника"}
-      - {slug: biotech,   label_ru: "Биотех"}
-      - {slug: space,     label_ru: "Космос"}
-      - {slug: energy,    label_ru: "Энергетика"}
-      - {slug: transport, label_ru: "Транспорт"}
-      - {slug: science,   label_ru: "Наука"}
+      - {slug: ai,        label_ru: "ИИ", label_en: "AI"}
+      - {slug: software,  label_ru: "ПО и разработка", label_en: "Software and development"}
+      - {slug: hardware,  label_ru: "Железо и устройства", label_en: "Hardware and devices"}
+      - {slug: chips,     label_ru: "Чипы и полупроводники", label_en: "Chips and semiconductors"}
+      - {slug: telecom,   label_ru: "Связь и интернет", label_en: "Telecom and internet"}
+      - {slug: crypto,    label_ru: "Крипто и блокчейн", label_en: "Crypto and blockchain"}
+      - {slug: robotics,  label_ru: "Робототехника", label_en: "Robotics"}
+      - {slug: biotech,   label_ru: "Биотех", label_en: "Biotech"}
+      - {slug: space,     label_ru: "Космос", label_en: "Space"}
+      - {slug: energy,    label_ru: "Энергетика", label_en: "Energy"}
+      - {slug: transport, label_ru: "Транспорт", label_en: "Transport"}
+      - {slug: science,   label_ru: "Наука", label_en: "Science"}
       # `domain` is required, so an item whose subject fits none of the tech
       # domains above has nowhere to go. It gets the same escape hatch
       # `event_type` has had from the start: kept, marked, countable (ADR-064).
-      - {slug: other,     label_ru: "Другое"}
+      - {slug: other,     label_ru: "Другое", label_en: "Other"}
 
   - key: industry
     label_ru: "Отрасль применения"
@@ -44,44 +45,44 @@ facets:
     is_required: false        # most AI news has no industry; empty is the norm
     max_values: 2
     values:
-      - {slug: medicine,      label_ru: "Медицина"}
-      - {slug: finance,       label_ru: "Финансы"}
-      - {slug: education,     label_ru: "Образование"}
-      - {slug: defense,       label_ru: "Оборона"}
-      - {slug: manufacturing, label_ru: "Промышленность"}
-      - {slug: retail,        label_ru: "Ритейл и e-commerce"}
-      - {slug: media,         label_ru: "Медиа и развлечения"}
-      - {slug: gaming,        label_ru: "Игры"}
-      - {slug: government,    label_ru: "Госсектор"}
-      - {slug: agriculture,   label_ru: "Сельское хозяйство"}
+      - {slug: medicine,      label_ru: "Медицина", label_en: "Medicine"}
+      - {slug: finance,       label_ru: "Финансы", label_en: "Finance"}
+      - {slug: education,     label_ru: "Образование", label_en: "Education"}
+      - {slug: defense,       label_ru: "Оборона", label_en: "Defense"}
+      - {slug: manufacturing, label_ru: "Промышленность", label_en: "Manufacturing"}
+      - {slug: retail,        label_ru: "Ритейл и e-commerce", label_en: "Retail and e-commerce"}
+      - {slug: media,         label_ru: "Медиа и развлечения", label_en: "Media and entertainment"}
+      - {slug: gaming,        label_ru: "Игры", label_en: "Gaming"}
+      - {slug: government,    label_ru: "Госсектор", label_en: "Public sector"}
+      - {slug: agriculture,   label_ru: "Сельское хозяйство", label_en: "Agriculture"}
 
   - key: event_type
     label_ru: "Тип события"
     is_multi: false
     is_required: true
     values:
-      - {slug: release,    label_ru: "Релиз или запуск"}
-      - {slug: update,     label_ru: "Обновление"}
-      - {slug: funding,    label_ru: "Раунд инвестиций"}
-      - {slug: m_and_a,    label_ru: "Сделка или поглощение"}
-      - {slug: regulation, label_ru: "Регулирование и право"}
-      - {slug: research,   label_ru: "Исследование"}
-      - {slug: incident,   label_ru: "Инцидент, утечка, сбой"}
-      - {slug: benchmark,  label_ru: "Бенчмарк или сравнение"}
-      - {slug: personnel,  label_ru: "Кадровые изменения"}
-      - {slug: market,     label_ru: "Рынок и финансовые показатели"}
-      - {slug: other,      label_ru: "Другое"}
+      - {slug: release,    label_ru: "Релиз или запуск", label_en: "Release or launch"}
+      - {slug: update,     label_ru: "Обновление", label_en: "Update"}
+      - {slug: funding,    label_ru: "Раунд инвестиций", label_en: "Funding round"}
+      - {slug: m_and_a,    label_ru: "Сделка или поглощение", label_en: "Deal or acquisition"}
+      - {slug: regulation, label_ru: "Регулирование и право", label_en: "Regulation and law"}
+      - {slug: research,   label_ru: "Исследование", label_en: "Research"}
+      - {slug: incident,   label_ru: "Инцидент, утечка, сбой", label_en: "Incident, leak, outage"}
+      - {slug: benchmark,  label_ru: "Бенчмарк или сравнение", label_en: "Benchmark or comparison"}
+      - {slug: personnel,  label_ru: "Кадровые изменения", label_en: "Personnel changes"}
+      - {slug: market,     label_ru: "Рынок и финансовые показатели", label_en: "Market and financial results"}
+      - {slug: other,      label_ru: "Другое", label_en: "Other"}
 
   - key: geo
     label_ru: "География"
     is_multi: false
     is_required: true
     values:
-      - {slug: ru,     label_ru: "Россия"}
-      - {slug: us,     label_ru: "США"}
-      - {slug: cn,     label_ru: "Китай"}
-      - {slug: eu,     label_ru: "Европа"}
-      - {slug: global, label_ru: "Без привязки к стране"}
+      - {slug: ru,     label_ru: "Россия", label_en: "Russia"}
+      - {slug: us,     label_ru: "США", label_en: "USA"}
+      - {slug: cn,     label_ru: "Китай", label_en: "China"}
+      - {slug: eu,     label_ru: "Европа", label_en: "Europe"}
+      - {slug: global, label_ru: "Без привязки к стране", label_en: "No specific country"}
 
 # Aliases the model output is normalized through before writing (ADR-020).
 # Seeded with the collisions we already expect; the list grows from real output.

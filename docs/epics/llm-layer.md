@@ -125,8 +125,8 @@ otherwise turn the cost history into silent zeros.
 
 ADR-037 sets the key: `sha256(model_id + prompt + schema + params)`. In practice the
 key is a sha256 over canonical JSON of the model id, the provider order, `system`,
-`user`, the schema, the temperature and `max_output_tokens` — every input that can
-change the answer, and nothing that cannot.
+`user`, the schema, the temperature, `max_output_tokens` and the stage's `reasoning`
+flag (ADR-072) — every input that can change the answer, and nothing that cannot.
 
 Files land at `eval/llm_cache/<key[:2]>/<key>.json`. The two-character shard keeps any
 one directory under a few hundred entries at corpus scale. `eval/llm_cache/` is already
