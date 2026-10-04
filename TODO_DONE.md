@@ -851,3 +851,16 @@ Search it by keyword and read only the matching item. Never read it whole.
   - the four checks in `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
   If `canon_v3` is not in the database, stop and report; do not use another run.
 
+- [x] [phase 3] `canon run` charges every paid call (ADR-087, amends ADR-066). In
+  `Canonicalize._absorb` (`src/meshbowl/pipeline/canon.py`) move the
+  `self._budget.charge(result.cost_usd)` block, with its `BudgetExceeded` handling, to
+  right after `record_calls`, ahead of the `result.ok` and `answer.ok` checks. The calls
+  dropped by `_discard` stay uncharged (ADR-076). Done when:
+  - a failed call with a non-zero `cost_usd` adds to `report.cost_usd`, and a test
+    asserts it;
+  - a call whose answer is rejected adds to `report.cost_usd`, and a test asserts it;
+  - failed calls alone can cross `--max-usd` and stop the run with `budget_exceeded`,
+    and a test asserts it;
+  - a cache hit still costs zero;
+  - the four checks in `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
+

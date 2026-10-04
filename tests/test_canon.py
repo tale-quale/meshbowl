@@ -399,6 +399,55 @@ async def test_an_expensive_answer_trips_the_dollar_ceiling_and_stops_the_run(
     assert (await loaded.execute(select(News))).scalars().all() != []
 
 
+#: Priced by the real routing at more than a dollar a call, so one call crosses $1.00.
+EXPENSIVE_USAGE = LLMUsage(input_tokens=50_000_000, output_tokens=1_000_000)
+
+
+async def test_a_failed_call_that_cost_money_is_charged(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """A response cut at the cap is billed and fails. The report has to say so (ADR-087)."""
+    failed = FakeAnswer(content="", status="error", error="response hit the 4000-token cap")
+    fake = FakeProvider(failed)
+    report = await canonicalizer(loaded, cached(fake, tmp_path), concurrency=1).run(limit=2)
+
+    price = fake.routing.price(fake.routing.stage("canonicalizer").model, failed.usage)
+    assert price > Decimal(0)
+    assert report.skipped == {"call_failed": 2}
+    assert report.cost_usd == price * 2
+    assert not report.budget_exceeded
+
+
+async def test_a_rejected_answer_is_charged(loaded: AsyncSession, tmp_path: Path) -> None:
+    rejected = FakeAnswer(content='{"items": [{"canonical_sentence": 7}]}')
+    fake = FakeProvider(rejected)
+    report = await canonicalizer(loaded, cached(fake, tmp_path), concurrency=1).run(limit=2)
+
+    price = fake.routing.price(fake.routing.stage("canonicalizer").model, rejected.usage)
+    assert price > Decimal(0)
+    assert report.skipped == {"bad_answer": 2}
+    assert report.cost_usd == price * 2
+
+
+async def test_failed_calls_alone_can_cross_the_ceiling_and_stop_the_run(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """A run where every call fails must not spend without limit under `--max-usd`."""
+    failed = FakeAnswer(content="", usage=EXPENSIVE_USAGE, status="error", error="502")
+    fake = FakeProvider(failed)
+    report = await canonicalizer(
+        loaded, cached(fake, tmp_path), max_usd=Decimal("1.00"), concurrency=1
+    ).run()
+
+    assert report.budget_exceeded
+    assert not report.ok
+    assert report.cost_usd > Decimal("1.00")
+    assert report.called == 1
+    assert fake.calls == 1
+    assert report.failures == 1
+    assert (await loaded.execute(select(News))).scalars().all() == []
+
+
 async def test_a_cached_replay_cannot_trip_the_ceiling(
     loaded: AsyncSession, tmp_path: Path
 ) -> None:

@@ -440,9 +440,10 @@ task paired with its post.
 1. Fill the set: take the next post, build its prompt, start `provider.complete`. A prompt
    is built when its call starts, not for the whole corpus up front.
 2. Wait until at least one call finishes (`asyncio.wait`, `FIRST_COMPLETED`).
-3. Absorb every finished call, one post at a time: log to `llm_calls`, write `news`, commit,
-   charge. This is today's per-post code, unchanged. When several calls finish in the same
-   instant, they are absorbed in the order they were started.
+3. Absorb every finished call, one post at a time: log to `llm_calls`, charge, write `news`,
+   commit. The charge comes before the failure checks, so a failed call and a rejected answer
+   are charged too (ADR-087). When several calls finish in the same instant, they are
+   absorbed in the order they were started.
 4. Go to 1 until no post is left and the set is empty.
 
 There is one database session, and only step 3 touches it, so writes never overlap. Step 1
@@ -465,7 +466,9 @@ on finish order. This design leaves it alone.
 handling of a failed call and the report are the same. `canon probe` keeps its groups: it
 needs "a post is complete in the file or absent", and it is out of scope.
 
-**The dollar ceiling.** When a charge crosses the ceiling, the loop starts no new call.
+**The dollar ceiling.** Every absorbed call is charged: a successful one, a failed one and
+one whose answer is rejected (ADR-087). A cache hit costs zero. When a charge crosses the
+ceiling, the post of that call is still finished, and the loop starts no new call.
 Every other answer is discarded — not logged, not written, not charged — whether its call
 is still open or finished in the same instant and has not been absorbed yet. That is what
 happens today to the rest of a group, which has already finished when the ceiling is hit.

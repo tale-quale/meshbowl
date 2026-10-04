@@ -687,8 +687,21 @@ class Canonicalize:
         vocabulary: VocabularySnapshot,
         report: CanonReport,
     ) -> bool:
-        """Log, write and charge one post. False when the budget says stop."""
+        """Log, charge and write one post. False when the budget says stop."""
         await record_calls(self._session, [result], "posts", post.id)
+
+        # Every absorbed call is charged, ahead of the failure checks: a failed or
+        # rejected call was paid for too (ADR-087). This post is still finished below,
+        # so what was paid for is written before the run stops.
+        within_budget = True
+        try:
+            self._budget.charge(result.cost_usd)
+        except BudgetExceeded as exc:
+            report.budget_exceeded = True
+            log.warning("canon_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
+            within_budget = False
+        report.cost_usd = self._budget.spent
+
         if result.from_cache:
             report.cache_hits += 1
         else:
@@ -701,7 +714,7 @@ class Canonicalize:
             report.skip(SKIP_CALL_FAILED)
             log.warning("canon_call_failed", post_id=post.id, error=result.error)
             await self._session.commit()
-            return True
+            return within_budget
 
         answer = parse_answer(result.content, NEWS_SCHEMA)
         if not answer.ok:
@@ -709,7 +722,7 @@ class Canonicalize:
             report.skip(SKIP_BAD_ANSWER)
             log.warning("canon_answer_rejected", post_id=post.id, error=answer.error)
             await self._session.commit()
-            return True
+            return within_budget
 
         parsed = parse_items(answer.payload, vocabulary, post)
         await replace_news(self._session, post, parsed, now=self._moment())
@@ -720,16 +733,7 @@ class Canonicalize:
             1 for item in parsed.items if _DOMAIN_OTHER in item.domains
         )
         report.counters.merge(parsed.counters)
-
-        try:
-            self._budget.charge(result.cost_usd)
-        except BudgetExceeded as exc:
-            report.cost_usd = self._budget.spent
-            report.budget_exceeded = True
-            log.warning("canon_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
-            return False
-        report.cost_usd = self._budget.spent
-        return True
+        return within_budget
 
     def _estimate(self, vocabulary: VocabularySnapshot, posts: Sequence[CanonPost]) -> Decimal:
         """Price the run from character counts, calling nothing.

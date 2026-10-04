@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-10-03 — `canon run` charges every paid call
+
+ADR-087, amending ADR-066. `canon run` charged only the calls whose answer was accepted. A
+failed call and a rejected answer were paid for and not counted, so the reported cost read
+low: $0.1308 against $0.1393 in `llm_calls` for `canon_v2`. Now every absorbed call is charged.
+
+### What changed
+
+- `Canonicalize._absorb` in `pipeline/canon.py` charges the budget right after
+  `record_calls`, ahead of the `result.ok` and `answer.ok` checks.
+- `report.cost_usd` and `--max-usd` now include failed calls and rejected answers. Failed
+  calls alone can cross the ceiling and stop the run with `budget_exceeded`.
+- The post of the call that crosses the ceiling is still finished and written, as before.
+  The charge moved; the stop still happens after that post.
+- A cache hit still costs zero. The calls dropped by `_discard` stay uncharged (ADR-076).
+- `docs/epics/canonicalizer.md`: step 3 of the window and the "dollar ceiling" paragraph
+  state the new order.
+
+### The proof
+
+Three new tests in `tests/test_canon.py`. No real model call was made. Against the old code
+all three fail.
+
+- A failed call with a non-zero price adds its price to `report.cost_usd`.
+- A rejected answer adds its price to `report.cost_usd`.
+- With every call failing at more than $1.00, `--max-usd 1.00` stops the run after one call.
+
+The two existing ceiling tests and the cached-replay test pass unchanged.
+
+398 tests pass, up from 395. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-03 — The dry-run output estimate is the measured mean
 
 ADR-079. `canon run --dry-run` assumed 350 output tokens per post, a figure derived from the
