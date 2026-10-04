@@ -1451,6 +1451,15 @@ ADR-056 provides.
 0.211s; comparison alone, no drift, 0.161s. The comparison did report the missing
 `label_en` column. Against a suite of about 13s the chosen option adds 0.1s.
 
+**Correction, 2026-10-03.** The suite takes about 50s, not 13s: five runs gave 50.2s, 49.8s,
+52.4s, 51.7s and 63.1s over 351 tests. "About 13s" was the 12.6s baseline, measured before
+the canonicalizer and probe tests existed. `tests/test_canon.py` and `tests/test_probe.py`
+take about 35 of the 50 seconds. The 0.1s cost of this decision was measured and is
+unchanged. The correction is a paragraph here rather than a rewrite of the sentence above
+or a new ADR: a rewrite would hide that the number was ever wrong, and a fact is not a
+decision. Speeding the suite up was considered and not pursued. From the phase 0 entry in
+`## Discovered`.
+
 **Risks.** `WITH (FORCE)` closes every other connection to `<db>_test`, so an open `psql`
 window on it is disconnected, and a second pytest session started while one is running
 breaks the first. Neither happens today.

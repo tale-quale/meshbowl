@@ -219,11 +219,6 @@
   `qwen/qwen3.8-flash` endpoint lists both. Read from the OpenRouter endpoints API on
   2026-10-04; what the 3.7 endpoint does with `strict` was not tested.
 
-- [phase 0] The suite takes about 50s on this machine, and ADR-075 quotes "a suite of about
-  13s". Five runs on 2026-10-03, before and after the ADR-075 change: 50.2s, 49.8s, 52.4s,
-  51.7s, 63.1s, all 351 tests. `--durations` shows about 0.9s of setup on each
-  `tests/test_probe.py` test.
-
 - [phase 3] The top `CHANGELOG.md` entry (`canon probe`) and five `## Discovered` entries
   are dated 2026-10-04, and the system clock read 2026-10-03 18:51 after they were written.
 
