@@ -8,6 +8,8 @@ unique constraints, neither of which an in-memory stand-in would actually test.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -16,11 +18,16 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.testing import capture_logs
 
-from meshbowl.db.models import Channel, ChannelAlias, FetchLog, Post
+from meshbowl.cli import _print_sweep, build_parser, cmd_sweep
+from meshbowl.db.models import Channel, ChannelAlias, ChannelGap, FetchLog, Post
 from meshbowl.pipeline.collector import (
+    GAP_ABANDONED,
+    ChannelResult,
     Collector,
     SeedChannel,
+    SweepReport,
     content_sha256,
     find_erid,
     load_seed_channels,
@@ -29,6 +36,7 @@ from meshbowl.pipeline.collector import (
     upsert_posts,
 )
 from meshbowl.sources.throttle import (
+    BreakerStore,
     CircuitBreaker,
     MemoryBreakerStore,
     ScrapeLimits,
@@ -67,15 +75,23 @@ class FakeClock:
         self.now += seconds
 
 
-def adapter_over(handler) -> TmeWebAdapter:
-    clock = FakeClock()
-    limits = ScrapeLimits()
+def adapter_over(
+    handler,
+    *,
+    limits: ScrapeLimits | None = None,
+    clock: FakeClock | None = None,
+    store: BreakerStore | None = None,
+) -> TmeWebAdapter:
+    """The fake adapter. ``clock`` and ``store`` are given when a test has to move
+    the time or open the breaker from outside, as a second process would."""
+    clock = clock or FakeClock()
+    limits = limits or ScrapeLimits()
     return TmeWebAdapter(
         make_client(limits, transport=httpx.MockTransport(handler)),
         limits=limits,
         bucket=TokenBucket(limits.sweep_per_s, clock=clock, sleep=clock.sleep),
         breaker=CircuitBreaker(
-            MemoryBreakerStore(clock=clock), limits, clock=clock, now=lambda: NOW
+            store or MemoryBreakerStore(clock=clock), limits, clock=clock, now=lambda: NOW
         ),
         now=lambda: NOW,
         monotonic=clock,
@@ -615,3 +631,770 @@ async def test_a_first_contact_pages_back_until_the_cursor_stops_moving(
     assert result.throttle_signals == [ThrottleSignal.REPEATED_PAGE]
     assert served == ["https://t.me/s/exploitex", "https://t.me/s/exploitex?before=36858"]
     assert result.inserted == 7
+
+
+# ------------------------------------------------------------------------ the sweep gap
+#
+# The numbered tests of docs/epics/sweep-gap.md, in its order. The fake channel holds
+# plain message ids and serves five to a page, so every cursor below can be worked out
+# by hand: with ids 1 to 20 the pages are 16-20, 11-15, 6-10 and 1-5.
+
+HOST = "t.me"
+
+#: One healthy fetch makes the baseline and one slow fetch opens the breaker. Slowness
+#: is the only throttle signal a page can carry while it still holds posts and was
+#: asked for without a cursor.
+QUICK_TO_CALL_SLOW = ScrapeLimits(median_min_samples=1, slow_consecutive=1)
+
+
+def render_page(username: str, msg_ids: list[int]) -> str:
+    widgets = "".join(
+        f'<div class="tgme_widget_message" data-post="{username}/{msg_id}">'
+        f'<div class="tgme_widget_message_text js-message_text">post {msg_id}</div>'
+        f'<a class="tgme_widget_message_date" href="https://t.me/{username}/{msg_id}">'
+        f'<time datetime="{NOW.isoformat()}"></time></a>'
+        f"</div>"
+        for msg_id in msg_ids
+    )
+    return f'<html><body><main class="tgme_channel_history">{widgets}</main></body></html>'
+
+
+class FakeChannel:
+    """A synthetic channel that pages backwards like ``t.me/s`` and misbehaves on request.
+
+    It owns the clock and the breaker store its adapters are built over. Each sweep
+    gets an adapter of its own, as each ``sweep`` command does, while an open breaker
+    and the request budget outlive it, as they do in Redis.
+    """
+
+    def __init__(self, username: str = "gapped", *, page_size: int = 5) -> None:
+        self.username = username
+        self.page_size = page_size
+        self.ids: set[int] = set()
+        self.clock = FakeClock()
+        self.store = MemoryBreakerStore(clock=self.clock)
+        #: The cursor of every request, in order. Tests clear it after their setup.
+        self.asked: list[int | None] = []
+        self.served = 0
+        self._script: dict[int, Answer] = {}
+
+    def post(self, first: int, last: int) -> None:
+        self.ids.update(range(first, last + 1))
+
+    def delete(self, first: int, last: int) -> None:
+        self.ids.difference_update(range(first, last + 1))
+
+    def on_request(self, nth: int, answer: Answer) -> None:
+        """Answer the ``nth`` request from now with ``answer`` instead of a page."""
+        self._script[self.served + nth] = answer
+
+    def page(self, before: int | None) -> httpx.Response:
+        ids = sorted(msg_id for msg_id in self.ids if before is None or msg_id < before)
+        return httpx.Response(200, text=render_page(self.username, ids[-self.page_size :]))
+
+    def __call__(self, request: httpx.Request) -> httpx.Response | Awaitable[httpx.Response]:
+        raw = request.url.params.get("before")
+        before = None if raw is None else int(raw)
+        self.asked.append(before)
+        self.served += 1
+        answer = self._script.pop(self.served, None)
+        return self.page(before) if answer is None else answer(self, request, before)
+
+    def breaker(self) -> CircuitBreaker:
+        """The shared breaker, as another process holds it."""
+        return CircuitBreaker(self.store, clock=self.clock, now=lambda: NOW)
+
+    def an_hour_later(self) -> None:
+        """Longer than any backoff, so a breaker a test opened is closed again."""
+        self.clock.now += 3600.0
+
+
+Answer = Callable[
+    [FakeChannel, httpx.Request, int | None], httpx.Response | Awaitable[httpx.Response]
+]
+
+
+def rate_limited(channel: FakeChannel, request: httpx.Request, before: int | None):
+    return httpx.Response(429, text="slow down")
+
+
+def no_route(channel: FakeChannel, request: httpx.Request, before: int | None):
+    raise httpx.ConnectError("no route", request=request)
+
+
+def empty_page(channel: FakeChannel, request: httpx.Request, before: int | None):
+    return httpx.Response(200, text=render_page(channel.username, []))
+
+
+def newest_page_again(channel: FakeChannel, request: httpx.Request, before: int | None):
+    """The soft-block shape of ADR-029: the cursor is ignored."""
+    return channel.page(None)
+
+
+def slow_page(channel: FakeChannel, request: httpx.Request, before: int | None):
+    channel.clock.now += 1.0
+    return channel.page(before)
+
+
+async def page_while_the_breaker_opens(
+    channel: FakeChannel, request: httpx.Request, before: int | None
+):
+    """A healthy page, and another process trips the breaker while it is on its way."""
+    await channel.breaker().trip(HOST, ThrottleSignal.RATE_LIMITED)
+    return channel.page(before)
+
+
+def adapter_for(channel: FakeChannel, limits: ScrapeLimits | None = None) -> TmeWebAdapter:
+    return adapter_over(channel, limits=limits, clock=channel.clock, store=channel.store)
+
+
+async def sweep(
+    session: AsyncSession,
+    channel: FakeChannel,
+    *,
+    pages: int = 1,
+    limits: ScrapeLimits | None = None,
+    adapter: TmeWebAdapter | None = None,
+) -> ChannelResult:
+    """One sweep of the fake channel. ``adapter`` is given by a test that needs two
+    sweeps to share one, and that test closes it."""
+    if adapter is not None:
+        return await Collector(adapter, session, max_pages=pages).collect_channel(channel.username)
+    async with adapter_for(channel, limits) as own:
+        return await Collector(own, session, max_pages=pages).collect_channel(channel.username)
+
+
+async def gaps(session: AsyncSession) -> list[tuple[int, int, int]]:
+    """Every gap as (cursor, floor, stalled), newest first."""
+    rows = await session.execute(
+        select(ChannelGap.before_msg_id, ChannelGap.floor_msg_id, ChannelGap.stalled).order_by(
+            ChannelGap.before_msg_id.desc()
+        )
+    )
+    return [tuple(row) for row in rows]
+
+
+async def stored_ids(session: AsyncSession) -> list[int]:
+    return list((await session.execute(select(Post.msg_id).order_by(Post.msg_id))).scalars())
+
+
+def gap_events(logs: list[dict]) -> list[tuple]:
+    """Every gap event as (event, level, channel, cursor, floor)."""
+    return [
+        (entry["event"], entry["log_level"], entry["channel"], entry["cursor"], entry["floor"])
+        for entry in logs
+        if entry["event"].startswith("sweep_gap_")
+    ]
+
+
+async def channel_with_stored_posts(session: AsyncSession) -> FakeChannel:
+    """Ids 1 to 5 on the channel and in the database, so 5 is the highest stored id."""
+    channel = FakeChannel()
+    channel.post(1, 5)
+    await sweep(session, channel)
+    channel.asked.clear()
+    return channel
+
+
+async def channel_with_a_gap(session: AsyncSession, newest: int = 20) -> FakeChannel:
+    """Ids 1 to ``newest`` on the channel and one cut sweep behind it.
+
+    That sweep stored the newest page and opened the gap, and its pass 2 took one page
+    of it. With 20 ids the gap is left at cursor 11 over floor 5.
+    """
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, newest)
+    await sweep(session, channel)
+    channel.asked.clear()
+    return channel
+
+
+#: The three stops that are not an answer of the source, and what each leaves in the result.
+STOPS = {
+    "open_breaker": "circuit_open",
+    "spent_budget": "budget_exhausted",
+    "failed_fetch": "ConnectError",
+}
+
+
+async def stop_request(channel: FakeChannel, how: str, nth: int) -> ScrapeLimits | None:
+    """Arrange that the ``nth`` request from now gets no answer, in one of the three ways.
+
+    Returns the limits the sweep has to run under, when the way needs any.
+    """
+    if how == "failed_fetch":
+        channel.on_request(nth, no_route)
+    elif how == "spent_budget":
+        # Every request so far was charged to the same store.
+        return ScrapeLimits(daily_requests=channel.served + nth - 1)
+    elif nth == 1:
+        await channel.breaker().trip(HOST, ThrottleSignal.RATE_LIMITED)
+    else:
+        channel.on_request(nth - 1, page_while_the_breaker_opens)
+    return None
+
+
+def how_it_stopped(result: ChannelResult) -> str:
+    return result.skipped or result.error or ""
+
+
+# -- opening a gap (tests 1 to 8)
+
+
+async def test_a_sweep_cut_by_the_page_limit_opens_a_gap(session: AsyncSession) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 20)
+
+    with capture_logs() as logs:
+        result = await sweep(session, channel)
+
+    # The one allowed page was 16-20, so the cursor is 16 and the floor is the 5 stored
+    # before the sweep. Pass 2 then took one page of it.
+    assert result.ok
+    assert result.gaps_opened == 1
+    assert gap_events(logs) == [("sweep_gap_opened", "info", "gapped", 16, 5)]
+    assert await gaps(session) == [(11, 5, 0)]
+
+
+async def test_a_throttle_signal_on_the_second_page_opens_a_gap(session: AsyncSession) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 20)
+    channel.on_request(2, rate_limited)
+
+    result = await sweep(session, channel, pages=3)
+
+    assert result.throttle_signals == [ThrottleSignal.RATE_LIMITED]
+    assert channel.asked == [None, 16]
+    assert await gaps(session) == [(16, 5, 0)]
+
+
+async def test_a_throttled_first_page_above_the_stored_posts_opens_a_gap(
+    session: AsyncSession,
+) -> None:
+    channel = FakeChannel()
+    channel.post(1, 5)
+    async with adapter_for(channel, QUICK_TO_CALL_SLOW) as adapter:
+        await sweep(session, channel, adapter=adapter)
+        channel.post(6, 20)
+        channel.on_request(1, slow_page)
+
+        result = await sweep(session, channel, pages=3, adapter=adapter)
+
+    # The signal ends the pass by itself: no second request was tried and refused.
+    assert result.throttle_signals == [ThrottleSignal.SLOW_RESPONSE]
+    assert result.ok
+    assert result.pages == 1
+    assert await gaps(session) == [(16, 5, 0)]
+
+
+@pytest.mark.parametrize("how", STOPS)
+async def test_a_stop_before_the_second_page_opens_a_gap_at_the_cursor_asked_for(
+    session: AsyncSession, how: str
+) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 20)
+    limits = await stop_request(channel, how, 2)
+
+    result = await sweep(session, channel, pages=3, limits=limits)
+
+    assert STOPS[how] in how_it_stopped(result)
+    assert result.pages == 1
+    assert await gaps(session) == [(16, 5, 0)]
+
+
+@pytest.mark.parametrize("how", STOPS)
+async def test_a_stop_before_the_first_page_opens_nothing_and_changes_no_gap(
+    session: AsyncSession, how: str
+) -> None:
+    channel = await channel_with_a_gap(session)
+    channel.post(21, 30)
+    limits = await stop_request(channel, how, 1)
+
+    result = await sweep(session, channel, pages=3, limits=limits)
+
+    assert STOPS[how] in how_it_stopped(result)
+    assert result.pages == 0
+    assert result.gaps_opened == 0
+    assert await gaps(session) == [(11, 5, 0)]
+    # No page named the channel in this sweep, and its gap is reported all the same.
+    assert result.gaps_open == 1
+
+
+async def test_a_throttled_first_page_that_reaches_the_stored_posts_opens_nothing(
+    session: AsyncSession,
+) -> None:
+    channel = FakeChannel()
+    channel.post(1, 5)
+    async with adapter_for(channel, QUICK_TO_CALL_SLOW) as adapter:
+        await sweep(session, channel, adapter=adapter)
+        channel.post(6, 8)
+        channel.on_request(1, slow_page)
+
+        result = await sweep(session, channel, pages=3, adapter=adapter)
+
+    # The page was 4-8: it already goes below the 5 that was stored.
+    assert result.throttle_signals == [ThrottleSignal.SLOW_RESPONSE]
+    assert result.ok
+    assert result.inserted == 3
+    assert await gaps(session) == []
+
+
+async def test_a_first_contact_cut_by_the_page_limit_opens_nothing(session: AsyncSession) -> None:
+    channel = FakeChannel()
+    channel.post(1, 20)
+
+    result = await sweep(session, channel)
+
+    assert (result.pages, result.inserted) == (1, 5)
+    assert result.gaps_opened == 0
+    assert await gaps(session) == []
+
+
+async def test_reaching_the_stored_posts_on_the_last_allowed_page_is_finished(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 12)
+
+    result = await sweep(session, channel, pages=2)
+
+    # Pages 8-12 and 3-7: the second is the last one allowed, and it goes below 5.
+    assert channel.asked == [None, 8]
+    assert result.gaps_opened == 0
+    assert await gaps(session) == []
+
+
+async def test_a_page_whose_lowest_id_is_the_highest_stored_id_finishes_pass_one(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 9)
+
+    result = await sweep(session, channel, pages=3)
+
+    # The page was 5-9. Two more pages were allowed and none was asked for.
+    assert channel.asked == [None]
+    assert result.gaps_opened == 0
+    assert await gaps(session) == []
+
+
+async def test_pass_one_finishes_below_the_highest_stored_id_when_that_post_is_gone(
+    session: AsyncSession,
+) -> None:
+    """ "At or below", not "contains": a deleted post is never served again."""
+    channel = await channel_with_stored_posts(session)
+    channel.delete(5, 5)
+    channel.post(6, 12)
+
+    result = await sweep(session, channel, pages=3)
+
+    # Pages 8-12 and 2, 3, 4, 6, 7. No page holds id 5, and the walk still stops.
+    assert channel.asked == [None, 8]
+    assert result.gaps_opened == 0
+    assert await gaps(session) == []
+
+
+# -- closing a gap (tests 9 to 16)
+
+
+async def test_after_a_finished_pass_one_the_gap_cursor_moves_by_one_page(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_a_gap(session, newest=30)
+    assert await gaps(session) == [(21, 5, 0)]
+
+    result = await sweep(session, channel)
+
+    assert channel.asked == [None, 21]
+    assert (result.gaps_opened, result.gaps_closed) == (0, 0)
+    assert await gaps(session) == [(16, 5, 0)]
+
+
+async def test_a_gap_closes_on_the_page_that_goes_at_or_below_its_floor(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_a_gap(session)
+
+    above = await sweep(session, channel)
+    after_above = await gaps(session)
+    below = await sweep(session, channel)
+
+    # Page 6-10 lands exactly above the floor of 5, so the row stays for one more page.
+    assert above.gaps_closed == 0
+    assert after_above == [(6, 5, 0)]
+    assert below.gaps_closed == 1
+    assert await gaps(session) == []
+    assert await stored_ids(session) == list(range(1, 21))
+
+
+async def test_a_page_whose_lowest_id_is_the_floor_closes_the_gap(session: AsyncSession) -> None:
+    channel = await channel_with_a_gap(session)
+    channel.delete(6, 6)
+
+    result = await sweep(session, channel)
+
+    # The page under cursor 11 is now 5, 7, 8, 9, 10: it reaches the floor exactly.
+    assert channel.asked == [None, 11]
+    assert result.gaps_closed == 1
+    assert await gaps(session) == []
+
+
+async def test_pass_two_runs_after_a_cut_and_starts_on_the_gap_just_opened(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 20)
+
+    result = await sweep(session, channel)
+
+    assert channel.asked == [None, 16]
+    assert result.pages == 2
+    assert await gaps(session) == [(11, 5, 0)]
+
+
+async def test_pass_two_does_not_run_after_a_stop_by_the_source(session: AsyncSession) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 20)
+    channel.on_request(2, no_route)
+
+    result = await sweep(session, channel, pages=2)
+
+    # One failed fetch leaves the breaker closed, so a third request would have been
+    # answered. It was not made, and the gap stands where pass 1 left it.
+    assert "ConnectError" in how_it_stopped(result)
+    assert channel.asked == [None, 16]
+    assert await gaps(session) == [(16, 5, 0)]
+
+
+async def test_two_pages_are_allowed_in_each_pass(session: AsyncSession) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 40)
+
+    result = await sweep(session, channel, pages=2)
+
+    assert channel.asked == [None, 36, 31, 26]
+    assert result.pages == 4
+    assert await gaps(session) == [(21, 5, 0)]
+
+
+async def test_the_newest_gap_is_taken_first_and_the_next_one_when_it_closes(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_a_gap(session)
+    channel.post(21, 35)
+    await sweep(session, channel)
+    assert await gaps(session) == [(26, 20, 0), (11, 5, 0)]
+    channel.asked.clear()
+
+    result = await sweep(session, channel, pages=3)
+
+    # Two pages close the gap over 20, and the third goes to the gap over 5.
+    assert channel.asked == [None, 26, 21, 11]
+    assert (result.gaps_closed, result.gaps_open) == (1, 1)
+    assert await gaps(session) == [(6, 5, 0)]
+
+
+async def test_a_second_cut_makes_a_second_row_and_the_first_keeps_its_cursor(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_a_gap(session)
+    channel.post(21, 35)
+
+    result = await sweep(session, channel)
+
+    assert channel.asked == [None, 31]
+    assert (result.gaps_opened, result.gaps_open) == (1, 2)
+    assert await gaps(session) == [(26, 20, 0), (11, 5, 0)]
+
+
+@pytest.mark.parametrize("how", STOPS)
+async def test_a_stop_in_pass_two_leaves_the_cursor_and_the_stalled_count(
+    session: AsyncSession, how: str
+) -> None:
+    """None of the three says anything about the gap (ADR-109)."""
+    channel = await channel_with_a_gap(session)
+    (await session.execute(select(ChannelGap))).scalar_one().stalled = 1
+    await session.flush()
+    limits = await stop_request(channel, how, 2)
+
+    result = await sweep(session, channel, limits=limits)
+
+    assert STOPS[how] in how_it_stopped(result)
+    assert result.pages == 1
+    assert await gaps(session) == [(11, 5, 1)]
+
+
+async def test_a_throttled_page_with_posts_in_pass_two_keeps_its_progress_and_ends_the_pass(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_a_gap(session, newest=40)
+    assert await gaps(session) == [(31, 5, 0)]
+    channel.on_request(2, slow_page)
+
+    result = await sweep(session, channel, pages=3, limits=QUICK_TO_CALL_SLOW)
+
+    # Two more pages were allowed, and neither was asked for or refused.
+    assert result.throttle_signals == [ThrottleSignal.SLOW_RESPONSE]
+    assert result.ok
+    assert channel.asked == [None, 31]
+    assert await gaps(session) == [(26, 5, 0)]
+
+
+# -- a gap that cannot close (tests 17 to 19)
+
+
+async def test_an_empty_page_in_pass_two_raises_stalled_and_progress_sets_it_back(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_a_gap(session)
+    channel.on_request(2, empty_page)
+
+    stalled = await sweep(session, channel)
+    after_the_stall = await gaps(session)
+    channel.an_hour_later()  # the empty page opened the breaker
+    await sweep(session, channel)
+
+    assert stalled.throttle_signals == [ThrottleSignal.EMPTY_PAGE]
+    assert stalled.ok
+    assert after_the_stall == [(11, 5, 1)]
+    assert await gaps(session) == [(6, 5, 0)]
+
+
+async def test_a_page_whose_posts_are_not_below_the_cursor_is_no_progress(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_a_gap(session)
+    channel.on_request(2, newest_page_again)
+
+    await sweep(session, channel)
+
+    # The answer was 16-20 again. The cursor never moves up.
+    assert channel.asked == [None, 11]
+    assert await gaps(session) == [(11, 5, 1)]
+
+
+async def test_the_third_stalled_sweep_in_a_row_abandons_the_gap(session: AsyncSession) -> None:
+    channel = await channel_with_a_gap(session)
+    channel.delete(1, 10)  # the channel deleted everything under the gap
+
+    results, rows = [], []
+    with capture_logs() as logs:
+        for _ in range(3):
+            results.append(await sweep(session, channel))
+            rows.append(await gaps(session))
+            channel.an_hour_later()
+
+    assert rows == [[(11, 5, 1)], [(11, 5, 2)], []]
+    assert [result.error for result in results] == [None, None, GAP_ABANDONED]
+    assert [result.gaps_abandoned for result in results] == [0, 0, 1]
+    assert gap_events(logs) == [("sweep_gap_abandoned", "warning", "gapped", 11, 5)]
+
+
+# -- end to end (tests 20 and 21)
+
+
+async def test_repeated_one_page_sweeps_store_every_post_and_leave_no_gap(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 40)
+
+    open_after = [(await sweep(session, channel)).gaps_open for _ in range(7)]
+
+    # Seven pages lie under the newest one, and each sweep takes one of them.
+    assert open_after == [1, 1, 1, 1, 1, 1, 0]
+    assert await stored_ids(session) == list(range(1, 41))
+    assert await gaps(session) == []
+
+
+async def test_a_channel_that_outruns_the_page_limit_for_a_while_is_stored_whole(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_stored_posts(session)
+
+    busy = []
+    for newest in (18, 31, 44):  # thirteen new posts before each sweep: more than two pages
+        channel.post(max(channel.ids) + 1, newest)
+        busy.append((await sweep(session, channel)).gaps_open)
+    quiet = [(await sweep(session, channel)).gaps_open for _ in range(3)]
+
+    assert busy == [1, 2, 3]
+    assert quiet == [2, 1, 0]
+    assert await stored_ids(session) == list(range(1, 45))
+    assert await gaps(session) == []
+
+
+# -- what the operator sees (tests 22 and 23)
+
+
+def scope_over(session: AsyncSession) -> Callable[[], object]:
+    """`session_scope` over the test session: a savepoint that rolls back on an error."""
+
+    @asynccontextmanager
+    async def scope() -> AsyncIterator[AsyncSession]:
+        async with session.begin_nested():
+            yield session
+
+    return scope
+
+
+def sweep_command_over(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, channel: FakeChannel
+) -> None:
+    """Point `cmd_sweep` at the test session and at a fresh fake adapter per run."""
+    monkeypatch.setattr("meshbowl.cli.session_scope", scope_over(session))
+    monkeypatch.setattr(
+        "meshbowl.cli.build_adapter", lambda limits, backfill=False: adapter_for(channel)
+    )
+
+
+def channel_line(out: str) -> str:
+    """The sweep line of the fake channel. Log lines share stdout with it in a test."""
+    return next(line for line in out.splitlines() if line.startswith("gapped: "))
+
+
+def test_the_sweep_lines_show_an_open_a_closed_and_an_abandoned_gap(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The three lines of the design, character for character."""
+    opened = datetime(2026, 10, 5, 9, 30, tzinfo=UTC)
+    report = SweepReport(
+        started_at=NOW,
+        finished_at=NOW,
+        channels=[
+            ChannelResult(
+                requested="whackdoor",
+                canonical="whackdoor",
+                pages=2,
+                posts_seen=31,
+                inserted=31,
+                gaps_opened=1,
+                gaps_open=1,
+                oldest_gap_opened_at=opened,
+            ),
+            ChannelResult(
+                requested="yandex",
+                canonical="yandex",
+                pages=2,
+                posts_seen=16,
+                inserted=8,
+                updated=8,
+                gaps_closed=1,
+            ),
+            ChannelResult(
+                requested="provod",
+                canonical="provod",
+                pages=2,
+                posts_seen=12,
+                inserted=12,
+                gaps_abandoned=1,
+                error=GAP_ABANDONED,
+            ),
+        ],
+    )
+
+    _print_sweep(report)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:3] == [
+        "whackdoor: 2 page(s), 31 posts, +31 new, ~0 updated  [ok, 1 gap open since 2026-10-05]",
+        "yandex: 2 page(s), 16 posts, +8 new, ~8 updated  [ok, gap closed]",
+        "provod: 2 page(s), 12 posts, +12 new, ~0 updated  [gap_abandoned]",
+    ]
+    assert lines[-1] == (
+        "3 channels, 6 pages, +51 new posts, ~8 updated, 1 failed, 1 with an open gap, 0s"
+    )
+
+
+async def test_the_sweep_command_exits_0_with_an_open_gap_and_says_when_it_closed(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 15)
+    sweep_command_over(monkeypatch, session, channel)
+
+    first = await cmd_sweep([channel.username], 1, False)
+    first_out = capsys.readouterr().out
+    opened = (await session.execute(select(ChannelGap.opened_at))).scalar_one()
+    second = await cmd_sweep([channel.username], 1, False)
+    second_out = capsys.readouterr().out
+
+    since = opened.astimezone(UTC).date().isoformat()
+    assert (first, second) == (0, 0)
+    assert channel_line(first_out) == (
+        f"gapped: 2 page(s), 10 posts, +10 new, ~0 updated  [ok, 1 gap open since {since}]"
+    )
+    assert "0 failed, 1 with an open gap" in first_out
+    assert channel_line(second_out) == (
+        "gapped: 2 page(s), 10 posts, +0 new, ~10 updated  [ok, gap closed]"
+    )
+    assert "0 failed, 0 with an open gap" in second_out
+
+
+async def test_the_sweep_command_exits_1_when_a_gap_is_abandoned(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    channel = await channel_with_a_gap(session)
+    channel.delete(1, 10)
+    sweep_command_over(monkeypatch, session, channel)
+
+    codes, outputs = [], []
+    for _ in range(3):
+        codes.append(await cmd_sweep([channel.username], 1, False))
+        outputs.append(capsys.readouterr().out)
+        channel.an_hour_later()
+
+    assert codes == [0, 0, 1]
+    assert "[empty_page, 1 gap open since " in outputs[0]
+    assert channel_line(outputs[2]) == (
+        "gapped: 2 page(s), 5 posts, +0 new, ~5 updated  [gap_abandoned]"
+    )
+    assert "1 failed, 0 with an open gap" in outputs[2]
+
+
+async def test_opening_and_closing_a_gap_are_logged_with_channel_cursor_and_floor(
+    session: AsyncSession,
+) -> None:
+    """The third event, the abandon, is asserted where the gap is abandoned."""
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 15)
+
+    with capture_logs() as logs:
+        await sweep(session, channel)
+        await sweep(session, channel)
+
+    # Opened at the cursor pass 1 stopped on; closed from the cursor pass 2 had reached.
+    assert gap_events(logs) == [
+        ("sweep_gap_opened", "info", "gapped", 11, 5),
+        ("sweep_gap_closed", "info", "gapped", 6, 5),
+    ]
+
+
+def test_the_pages_help_says_the_limit_is_for_each_pass(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["sweep", "--help"])
+
+    assert "each pass" in " ".join(capsys.readouterr().out.split())
+
+
+async def test_a_gap_cursor_must_be_above_its_floor(session: AsyncSession) -> None:
+    """The check of ADR-107. That the migration declares it too is the job of
+    ``test_migrations_match_models``, which is test 23 of the design."""
+    channel = await resolve_channel(session, page("provod"))
+
+    with pytest.raises(IntegrityError):
+        async with session.begin_nested():
+            session.add(
+                ChannelGap(
+                    channel_id=channel.id,
+                    before_msg_id=5,
+                    floor_msg_id=5,
+                    stalled=0,
+                    opened_at=NOW,
+                )
+            )
+            await session.flush()
+
+    assert await count(session, ChannelGap) == 0

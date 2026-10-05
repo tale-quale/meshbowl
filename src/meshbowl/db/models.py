@@ -111,6 +111,35 @@ class ChannelAlias(Base):
     channel: Mapped[Channel] = relationship(back_populates="aliases")
 
 
+class ChannelGap(Base):
+    """Posts a sweep left unrequested between two stored ranges (ADR-106).
+
+    One row is one gap, and a channel can hold several: a second cut while a gap is
+    open makes a second row and leaves the first alone (ADR-107). Message ids cannot
+    show a gap afterwards — an album takes several and a deleted post leaves a hole
+    (ADR-031) — so the gap is written down when it is made.
+    """
+
+    __tablename__ = "channel_gaps"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    channel_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("channels.id", ondelete="CASCADE"), nullable=False
+    )
+    # The cursor: the next request for this gap is ``?before=<this>``.
+    before_msg_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # The highest message id that was stored under the gap when it opened.
+    floor_msg_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Sweeps in a row that asked for this gap and got no progress (ADR-109).
+    stalled: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("before_msg_id > floor_msg_id", name="ck_channel_gaps_cursor_above_floor"),
+        Index("ix_channel_gaps_channel", "channel_id"),
+    )
+
+
 class ChannelStat(Base):
     """One row per channel per day.
 

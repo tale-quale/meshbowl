@@ -1055,3 +1055,22 @@ Search it by keyword and read only the matching item. Never read it whole.
   least seven days, the channel has items, none of its items is without a vector, and the
   numbers are in `CHANGELOG.md`.
 
+- [x] **[phase 1]** A sweep records the gap it leaves, and later sweeps close it (ADR-106,
+  ADR-107, ADR-108, ADR-109). Design: `docs/epics/sweep-gap.md`. No live request in this
+  item.
+  - migration `0004` and the model for `channel_gaps`, as in the design, section "What is
+    stored": the six columns, the check `before_msg_id > floor_msg_id`, the index on
+    `channel_id`, both declared in `db/models.py` (ADR-056)
+  - `collect_channel`, pass 1: the three endings and the three conditions that open a gap,
+    section "Pass 1". Existing rows are never changed by a new cut (ADR-107)
+  - `collect_channel`, pass 2: runs unless the source stopped pass 1; newest gap first; the
+    table of section "Pass 2" decides each page; `--pages` bounds each pass (ADR-108)
+  - the stalled count and the abandon at 3, section "A gap that cannot close" (ADR-109)
+  - `ChannelResult`, the sweep line, the last line, the three log events and the exit
+    code, section "What the operator sees"; the `--pages` help text says "each pass"
+  - the docstring of `collect_channel` describes the two passes
+  - tests 1 to 23 of the design, section "Testing", with the fake adapter of
+    `tests/test_collector.py`
+  - `CHANGELOG.md`: the entry with the new test count
+  **Done when:** tests 1 to 23 exist and pass, and the four checks of `CLAUDE.md` pass.
+

@@ -37,7 +37,13 @@ from meshbowl.pipeline.canon import (
     schema_totals,
     write_export,
 )
-from meshbowl.pipeline.collector import AliasClash, Collector, SweepReport, seed_channels
+from meshbowl.pipeline.collector import (
+    AliasClash,
+    ChannelResult,
+    Collector,
+    SweepReport,
+    seed_channels,
+)
 from meshbowl.pipeline.corpus import (
     CORPUS_ROOT,
     Capture,
@@ -126,9 +132,31 @@ async def cmd_sweep(channels: list[str] | None, pages: int, backfill: bool) -> i
     return 1 if report.failed else 0
 
 
+def _gap_notes(result: ChannelResult) -> list[str]:
+    """What the sweep did to the channel's gaps and what is left (ADR-106).
+
+    Message ids go to the log events, not to the line. A date that stays while the
+    line changes to ``gap closed`` is a gap being worked on; a date that grows old
+    is a channel that posts faster than ``--pages`` allows.
+    """
+    notes = []
+    if result.gaps_closed:
+        notes.append(
+            "gap closed" if result.gaps_closed == 1 else f"{result.gaps_closed} gaps closed"
+        )
+    if result.gaps_open:
+        noun = "gap" if result.gaps_open == 1 else "gaps"
+        note = f"{result.gaps_open} {noun} open"
+        if result.oldest_gap_opened_at is not None:
+            note += f" since {result.oldest_gap_opened_at.astimezone(UTC).date().isoformat()}"
+        notes.append(note)
+    return notes
+
+
 def _print_sweep(report: SweepReport) -> None:
     for result in report.channels:
         status = result.skipped or result.error or ",".join(result.throttle_signals) or "ok"
+        status = ", ".join([status, *_gap_notes(result)])
         name = result.canonical or result.requested
         alias = f" (as {result.requested})" if result.canonical != result.requested else ""
         print(
@@ -139,7 +167,8 @@ def _print_sweep(report: SweepReport) -> None:
     print(
         f"\n{len(report.channels)} channels, {report.pages} pages, "
         f"+{report.inserted} new posts, ~{report.updated} updated, "
-        f"{len(report.failed)} failed, {elapsed.total_seconds():.0f}s"
+        f"{len(report.failed)} failed, {len(report.with_open_gap)} with an open gap, "
+        f"{elapsed.total_seconds():.0f}s"
     )
 
 
@@ -514,7 +543,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sweep = commands.add_parser("sweep", help="fetch the newest page of every active channel")
     sweep.add_argument("--channel", action="append", dest="channels", metavar="USERNAME")
-    sweep.add_argument("--pages", type=int, default=1, help="max pages per channel (default 1)")
+    sweep.add_argument(
+        "--pages",
+        type=int,
+        default=1,
+        help="max pages per channel in each pass: new posts, then saved gaps (default 1)",
+    )
     sweep.add_argument(
         "--backfill", action="store_true", help="use the slower overnight rate (ADR-029)"
     )

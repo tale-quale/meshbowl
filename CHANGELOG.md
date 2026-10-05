@@ -1,5 +1,52 @@
 # Changelog
 
+## 2026-10-05 — A sweep records the gap it leaves, and later sweeps close it
+
+ADR-106 to ADR-109. Design in `docs/epics/sweep-gap.md`. A sweep that stops before it
+meets its stored posts now writes the gap down, and the next sweeps page back through it.
+No live request was made; the live check on `yandex` is the next item.
+
+### What was built
+
+- Migration `0004` and the model `ChannelGap` add the table `channel_gaps`: the channel, the
+  cursor, the floor, the stalled count and the time it opened. The check
+  `before_msg_id > floor_msg_id` and the index on `channel_id` are in both.
+- `collect_channel` runs two passes. Pass 1 reads new posts as before and opens a gap when
+  it stops early above the stored posts. Pass 2 pages back from the newest gap. It does not
+  run when the source stopped pass 1.
+- `--pages` bounds each pass. The default of 1 is now up to two requests for a channel that
+  has a gap. The help text says "in each pass".
+- A pass 2 page with no posts, or with posts not below the cursor, is no progress. The
+  third such sweep in a row deletes the gap and gives the channel the error `gap_abandoned`.
+- The sweep line ends with `1 gap open since 2026-10-05` or `gap closed`. The last line
+  counts the channels with an open gap. An open gap keeps exit code 0; an abandoned one
+  gives 1.
+- Three log events carry the channel, the cursor and the floor: `sweep_gap_opened`,
+  `sweep_gap_closed`, and `sweep_gap_abandoned` at warning.
+
+### One answer the design does not name
+
+An HTTP error status other than 429 and 403 gives a page with no posts and no throttle
+signal. In pass 1 the code treats it as a stop by the source. In pass 2 it counts as no
+progress, because the page has no posts. `TODO.md` records it.
+
+### The proof
+
+37 new tests in `tests/test_collector.py`, all on the fake adapter. They follow tests 1 to
+22 of the design, in its order. Test 23 is the existing `test_migrations_match_models`,
+which now builds `0004`.
+
+- A fake channel holds plain message ids and serves five to a page, so each cursor in a
+  test can be worked out by hand.
+- The breaker, the daily budget and the slow-response signal are the real ones. A test
+  opens the breaker or spends the budget through the shared store, as a second process
+  would.
+- Each of 12 deliberate faults in the collector failed at least one test. Four did not at
+  first; two tests were added and three were tightened.
+
+507 tests pass, up from 470, and 1 is deselected. `mypy src/meshbowl` exits 0 and both
+ruff commands exit 0.
+
 ## 2026-10-05 — One live channel went sweep, canonicalize, embed in `public`
 
 ADR-099. `kod_ru` now has 8 days of posts in the working database, and every item of them

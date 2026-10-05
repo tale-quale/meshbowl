@@ -37,7 +37,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meshbowl.db.models import Channel, ChannelAlias, FetchLog, Post
+from meshbowl.db.models import Channel, ChannelAlias, ChannelGap, FetchLog, Post
 from meshbowl.sources.base import ChannelPage, FetchOutcome, RawPost
 from meshbowl.sources.throttle import BudgetExhausted, CircuitOpen
 from meshbowl.sources.tme_web import (
@@ -428,6 +428,12 @@ async def highest_stored_msg_id(session: AsyncSession, channel_id: int) -> int |
 # --------------------------------------------------------------------------- collector
 
 
+GAP_STALLED_LIMIT = 3
+"""Sweeps in a row without progress before a gap is abandoned (ADR-109)."""
+
+GAP_ABANDONED = "gap_abandoned"
+
+
 @dataclass(slots=True)
 class ChannelResult:
     """What one channel's collection did, whether or not it got that far."""
@@ -441,6 +447,12 @@ class ChannelResult:
     throttle_signals: list[str] = field(default_factory=list)
     skipped: str | None = None
     error: str | None = None
+    # What this sweep did to the channel's gaps, and what is left (ADR-106).
+    gaps_opened: int = 0
+    gaps_closed: int = 0
+    gaps_abandoned: int = 0
+    gaps_open: int = 0
+    oldest_gap_opened_at: datetime | None = None
 
     @property
     def ok(self) -> bool:
@@ -469,6 +481,23 @@ class SweepReport:
     def failed(self) -> list[ChannelResult]:
         return [result for result in self.channels if not result.ok]
 
+    @property
+    def with_open_gap(self) -> list[ChannelResult]:
+        """An open gap is a normal state, not a failure, so it is counted apart."""
+        return [result for result in self.channels if result.gaps_open]
+
+
+async def newest_gap(session: AsyncSession, channel_id: int) -> ChannelGap | None:
+    """The gap with the highest cursor: the one that joins the newest posts (ADR-108)."""
+    return (
+        await session.execute(
+            select(ChannelGap)
+            .where(ChannelGap.channel_id == channel_id)
+            .order_by(ChannelGap.before_msg_id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
 
 class Collector:
     """Drives the adapter over a list of usernames and stores what comes back."""
@@ -487,55 +516,185 @@ class Collector:
     async def collect_channel(
         self, username: str, *, max_pages: int | None = None
     ) -> ChannelResult:
-        """Fetch a channel from its newest page backwards, storing as it goes.
+        """Collect a channel in two passes, storing as it goes (ADR-106).
 
-        Paging back stops as soon as the page reaches message ids we already have:
-        at a 30-minute cadence one page covers every channel in the corpus
-        (ADR-030), so extra pages are for a first contact or a backfill.
+        **Pass 1, new posts.** From the newest page backwards, until a page goes at
+        or below the highest message id stored before this sweep. At a 30-minute
+        cadence one page covers every channel in the corpus (ADR-030). A pass that
+        stops before that point — the page limit, a throttle signal, an open breaker,
+        a spent budget, a failed fetch — leaves posts unrequested under the ones it
+        stored, and the next sweep would stop on its first page and never ask for
+        them. So the stop is written down as a ``channel_gaps`` row.
+
+        **Pass 2, the saved gaps.** Pages back from the cursor of the newest gap
+        until a page goes at or below that gap's floor, then takes the next gap. It
+        does not run when the source stopped pass 1: after that no further request
+        is made for the channel in this sweep (ADR-108).
+
+        ``max_pages`` bounds each pass separately, so the default of 1 is at most one
+        page of new posts and one page of gaps.
         """
         budget = self.max_pages if max_pages is None else max_pages
         result = ChannelResult(requested=normalize_username(username))
+
+        channel, stopped_by_source = await self._collect_new_posts(result, budget)
+        if channel is not None and not stopped_by_source:
+            await self._close_gaps(result, channel, budget)
+        await self._count_open_gaps(result, channel)
+        return result
+
+    async def _fetch(
+        self, result: ChannelResult, before: int | None, channel: Channel | None
+    ) -> ChannelPage | None:
+        """One page, or ``None`` when no request may go out or none was answered.
+
+        ``result`` then says which of the three it was. A failed fetch still leaves
+        its ``fetch_log`` row.
+        """
+        try:
+            return await self._adapter.fetch_page(result.requested, before)
+        except CircuitOpen as exc:
+            result.skipped = f"circuit_open:{exc.retry_after_s:.0f}s"
+        except BudgetExhausted as exc:
+            result.skipped = f"budget_exhausted:{exc.spent}"
+        except FetchFailed as exc:
+            await log_fetch(
+                self._session,
+                exc.outcome,
+                channel_id=channel.id if channel is not None else None,
+            )
+            result.error = exc.outcome.error
+        return None
+
+    async def _store(self, result: ChannelResult, channel: Channel, page: ChannelPage) -> None:
+        """Store and log one page, the same way in both passes."""
+        stored = await upsert_posts(self._session, channel, page.posts)
+        result.pages += 1
+        result.posts_seen += stored.seen
+        result.inserted += stored.inserted
+        result.updated += stored.updated
+        await log_fetch(self._session, page.outcome, channel_id=channel.id)
+        if page.outcome.throttle_signal:
+            result.throttle_signals.append(page.outcome.throttle_signal)
+
+    async def _collect_new_posts(
+        self, result: ChannelResult, budget: int
+    ) -> tuple[Channel | None, bool]:
+        """Pass 1. Returns the channel, once a page named it, and whether the source
+        stopped the pass.
+
+        The pass ends in one of three ways: finished, cut by the page limit, or
+        stopped by the source. Only the first leaves nothing unrequested.
+        """
+        # Also the last good cursor: the ``next_before`` of the last page that held
+        # posts, and nothing at all while no page has.
         before: int | None = None
         channel: Channel | None = None
         highest_known: int | None = None
+        finished = stopped_by_source = False
 
-        while result.pages < budget:
-            try:
-                page = await self._adapter.fetch_page(result.requested, before)
-            except CircuitOpen as exc:
-                result.skipped = f"circuit_open:{exc.retry_after_s:.0f}s"
-                return result
-            except BudgetExhausted as exc:
-                result.skipped = f"budget_exhausted:{exc.spent}"
-                return result
-            except FetchFailed as exc:
-                await log_fetch(
-                    self._session,
-                    exc.outcome,
-                    channel_id=channel.id if channel is not None else None,
-                )
-                result.error = exc.outcome.error
-                return result
-
-            result.pages += 1
+        for _ in range(budget):
+            page = await self._fetch(result, before, channel)
+            if page is None:
+                stopped_by_source = True
+                break
             if channel is None:
                 channel = await resolve_channel(self._session, page)
                 result.canonical = channel.username
                 highest_known = await highest_stored_msg_id(self._session, channel.id)
 
-            stored = await upsert_posts(self._session, channel, page.posts)
-            result.posts_seen += stored.seen
-            result.inserted += stored.inserted
-            result.updated += stored.updated
-            await log_fetch(self._session, page.outcome, channel_id=channel.id)
-            if page.outcome.throttle_signal:
-                result.throttle_signals.append(page.outcome.throttle_signal)
-                return result
+            await self._store(result, channel, page)
+            cursor = page.next_before
+            if cursor is not None:
+                before = cursor
+            # A page without posts gives no cursor to go on from. A 200 without
+            # posts always carries a throttle signal; an HTTP error status is the
+            # one answer that does not, and it stops the pass the same way.
+            if page.outcome.throttle_signal or cursor is None:
+                stopped_by_source = True
+                break
+            # "At or below", not "contains": the post with that id may be deleted.
+            if highest_known is not None and cursor <= highest_known:
+                finished = True
+                break
 
-            before = page.next_before
-            if before is None or (highest_known is not None and before <= highest_known):
-                return result
-        return result
+        # A first contact opens nothing: there is nothing stored under it to join.
+        # Rows that already exist are never changed by a new cut (ADR-107).
+        if (
+            channel is not None
+            and highest_known is not None
+            and not finished
+            and before is not None
+            and before > highest_known
+        ):
+            self._session.add(
+                ChannelGap(
+                    channel_id=channel.id,
+                    before_msg_id=before,
+                    floor_msg_id=highest_known,
+                    stalled=0,
+                    opened_at=datetime.now(UTC),
+                )
+            )
+            await self._session.flush()
+            result.gaps_opened += 1
+            log.info(
+                "sweep_gap_opened", channel=channel.username, cursor=before, floor=highest_known
+            )
+        return channel, stopped_by_source
+
+    async def _close_gaps(self, result: ChannelResult, channel: Channel, budget: int) -> None:
+        """Pass 2. Page back through the saved gaps, newest first (ADR-108)."""
+        for _ in range(budget):
+            gap = await newest_gap(self._session, channel.id)
+            if gap is None:
+                return
+            cursor, floor = gap.before_msg_id, gap.floor_msg_id
+            page = await self._fetch(result, cursor, channel)
+            if page is None:
+                # An open breaker, a spent budget or a failed fetch says nothing
+                # about the gap, so ``stalled`` stays as it was (ADR-109).
+                return
+            await self._store(result, channel, page)
+
+            reached = page.next_before
+            if reached is None or reached >= cursor:
+                # No progress. The cursor never moves up.
+                gap.stalled += 1
+                if gap.stalled >= GAP_STALLED_LIMIT:
+                    await self._session.delete(gap)
+                    result.gaps_abandoned += 1
+                    result.error = GAP_ABANDONED
+                    log.warning(
+                        "sweep_gap_abandoned", channel=channel.username, cursor=cursor, floor=floor
+                    )
+                await self._session.flush()
+                return
+            if reached <= floor:
+                await self._session.delete(gap)
+                result.gaps_closed += 1
+                log.info("sweep_gap_closed", channel=channel.username, cursor=cursor, floor=floor)
+            else:
+                gap.before_msg_id = reached
+                gap.stalled = 0
+            await self._session.flush()
+            if page.outcome.throttle_signal:
+                return
+
+    async def _count_open_gaps(self, result: ChannelResult, channel: Channel | None) -> None:
+        """What is left for the operator's line: how many gaps, and since when."""
+        if channel is None:
+            # Stopped before the first page. Its gaps are still there to report.
+            channel = await _channel_by_any_name(self._session, result.requested)
+            if channel is None:
+                return
+        result.gaps_open, result.oldest_gap_opened_at = (
+            await self._session.execute(
+                select(func.count(), func.min(ChannelGap.opened_at)).where(
+                    ChannelGap.channel_id == channel.id
+                )
+            )
+        ).one()
 
     async def sweep(
         self, usernames: Sequence[str] | None = None, *, max_pages: int | None = None

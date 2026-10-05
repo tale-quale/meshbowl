@@ -2,25 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 1]** A sweep records the gap it leaves, and later sweeps close it (ADR-106,
-  ADR-107, ADR-108, ADR-109). Design: `docs/epics/sweep-gap.md`. No live request in this
-  item.
-  - migration `0004` and the model for `channel_gaps`, as in the design, section "What is
-    stored": the six columns, the check `before_msg_id > floor_msg_id`, the index on
-    `channel_id`, both declared in `db/models.py` (ADR-056)
-  - `collect_channel`, pass 1: the three endings and the three conditions that open a gap,
-    section "Pass 1". Existing rows are never changed by a new cut (ADR-107)
-  - `collect_channel`, pass 2: runs unless the source stopped pass 1; newest gap first; the
-    table of section "Pass 2" decides each page; `--pages` bounds each pass (ADR-108)
-  - the stalled count and the abandon at 3, section "A gap that cannot close" (ADR-109)
-  - `ChannelResult`, the sweep line, the last line, the three log events and the exit
-    code, section "What the operator sees"; the `--pages` help text says "each pass"
-  - the docstring of `collect_channel` describes the two passes
-  - tests 1 to 23 of the design, section "Testing", with the fake adapter of
-    `tests/test_collector.py`
-  - `CHANGELOG.md`: the entry with the new test count
-  **Done when:** tests 1 to 23 exist and pass, and the four checks of `CLAUDE.md` pass.
-
 - [ ] **[phase 1]** Live check of the gap repair on `yandex` in `public` (ADR-106). Only
   after the item above is closed. Steps: the design, section "Live check".
   - `alembic upgrade head`
@@ -46,6 +27,14 @@
   `session_scope` around the whole sweep. An exception in one channel rolls back the posts
   and the `fetch_log` rows of every channel of that sweep, while the requests stay counted
   in the Redis daily budget. Read from the code on 2026-10-05; not observed in a run.
+
+- [phase 1] An HTTP status other than 200, 429 and 403 gives a page with no posts and no
+  throttle signal (`_error_page` in `tme_web.py`; `ThrottleDetector._signal` names only 429
+  and 403). `docs/epics/sweep-gap.md` names no ending for it: it says a page without posts
+  is always `empty_page`. As built on 2026-10-05, pass 1 ends on it like a stop by the
+  source, and pass 2 counts it as no progress, so three in a row on one gap abandon that
+  gap. The channel's result stays `ok` and the sweep exits 0, as before the change. Read
+  from the code; not observed in a run.
 
 - [phase 3] [design] 25 of the 1,593 canonical sentences in `canon_v4` hold no Cyrillic letter, and
   the text of each of their posts does. All 1,593 items have `lang = 'ru'`. By channel:

@@ -772,27 +772,13 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 **Short:** `channel_gaps` holds one row per gap — channel, cursor, floor, a stalled count, the time it opened — added by migration `0004`; a second cut while a gap is open makes a second row and leaves the first alone. Rejected: two columns on `channels` with a merge of the new cut into the old gap (the cursor jumps back to the top, so every cut throws away the repair done so far and a gap that keeps being cut never closes; review objection S1); reusing `channels.backfilled_to_msg_id` (one number cannot hold a cursor and a floor).
 
-The first version of the design had the two columns. The review walked it through a busy
-channel swept once a day with `--pages 1`: day 1 leaves a gap, day 2 is cut again and the
-merge moves the cursor up, and the posts of day 1 are never requested. With a scheduler
-the same merge re-reads every repaired page after one burst of posts.
-
 ### ADR-108 — The page limit bounds each pass, and only the source stops the repair pass · accepted
 
 **Short:** `--pages` allows that many pages of new posts and that many again of saved gaps; pass 2 runs after pass 1 finished or was cut by the page limit, not after a throttle signal, an open breaker, a spent budget or a failed fetch; it takes the newest gap first and the next one when pages are left. Rejected: one limit shared by both passes (pass 1 always spends a page, so the default of 1 could never close a gap); no repair after any cut (a channel that is always behind is never repaired; review objection S1); the oldest gap first (the newest gap joins the posts a weekly digest needs).
 
-A channel that posts more than `--pages` pages between sweeps therefore gets up to twice
-the pages. It keeps up to two pages between sweeps; past that its gaps pile up, dated,
-until the limit is raised.
-
 ### ADR-109 — A gap with no progress three sweeps in a row is abandoned · accepted
 
 **Short:** A pass 2 page with no posts, or with posts not below the cursor asked for, is no progress: the cursor stays and the gap's stalled count goes up; progress sets it to 0; at 3 the row is deleted, `sweep_gap_abandoned` is logged at warning, and the sweep exits with 1; a failed fetch, an open breaker and a spent budget do not count. Rejected: keeping the gap forever (each sweep would send one request that reads as `empty_page`, open the breaker and skip the channels after it; review objection S2); closing on the first empty page (one answer cannot tell a deleted history from a soft block).
-
-Pass 2 runs only after pass 1 got a healthy answer in the same sweep, so an empty answer
-to the gap request alone points at the gap and not at the source. Three in a row is the
-count ADR-050 and ADR-057 already use. The price is three disturbed sweeps and the posts
-of that gap, lost in the open.
 
 ## Evaluation
 
