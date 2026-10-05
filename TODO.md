@@ -2,6 +2,86 @@
 
 ## Now
 
+- [ ] **[phase 3]** A translated sentence starts the second try (ADR-110). Design:
+  `docs/epics/canonicalizer.md`, section "The language check", parts "The check" and
+  "The report".
+  - `pipeline/canonicalizer.py`: where `parse_items` verifies the fragment, a sentence
+    **fails** when it has no letter of `[А-Яа-яЁё]` and the post text has at least one.
+    `CanonCounters` gains a counter for it beside `fragment_mismatches`. The item is not
+    changed: the sentence is stored as the model wrote it
+  - `Canonicalize` in `pipeline/canon.py`: the second call of ADR-094 starts when the first
+    answer has at least one fragment mismatch **or** at least one failed sentence. The
+    second answer is written only when its call is `ok`, it parses, it has at least one
+    item, no fragment mismatch **and no failed sentence**; otherwise the first answer is
+    written as today. Still one second call per post and never a third. The window, the
+    logging, the charging and the two ceiling cases are not changed
+  - `CanonReport`: the posts tried again stay the total. Two numbers join it: the posts
+    tried again whose first answer had a failed sentence, and the failed sentences in what
+    was written. A post with a bad quote and a failed sentence is one in the total and one
+    among the language ones. The pass line of `canon run` reads
+    `second try: 107 posts (3 for language), 104 accepted; 1 sentence still not Russian`
+  - `--dry-run`, the file of `canon probe`, the prompt, the database schema and `news.lang`
+    are not changed
+  - tests with `FakeProvider`, the rows of the epic's "Testing" table from "A translated
+    sentence starts one second call" to "The pass line": a failed sentence with a verified
+    quote starts exactly one call of stage `canonicalizer_retry`, and its clean Russian
+    answer is the one in `news`; a second answer in English leaves the first in `news` and
+    the report counts one sentence still not Russian; a post with no Cyrillic letter starts
+    none and counts nothing; a post with more Latin than Cyrillic letters is checked; one
+    failed sentence among three items counts its post once; a clean second answer with two
+    items replaces a first answer with one; a bad quote plus a failed sentence start one
+    call and count one post in the total and one for language; a first answer with a bad
+    quote stays when the second verifies and is in English; the pass line
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry with
+  the test count.
+
+- [ ] **[phase 3]** Rule 3 names Russian, and the corpus is canonicalized again into
+  `canon_v5` (ADR-111, ADR-112). Only after the item above. Design:
+  `docs/epics/canonicalizer.md`, section "The language check", parts "Rule 3 names Russian"
+  and "The cold run".
+  - `_INSTRUCTIONS` in `pipeline/canonicalizer.py`, rule 3 begins: `canonical_sentence: one
+    sentence in the language of the post. Never translate: a Russian post gets a Russian
+    sentence. Facts only: who did what, what changed.` The rest of the rule and every other
+    rule stay as they are
+  - test: the system part holds "Never translate: a Russian post gets a Russian sentence."
+    and still contains no Cyrillic at all
+  - **one cold run of the whole frozen corpus:**
+    `corpus load 2026-09-14_2026-09-27 --schema canon_v5`, `facets seed --schema canon_v5`,
+    `canon run --schema canon_v5 --max-usd 0.50`, then a second pass for failed calls. If
+    `canon_v5.llm_calls` holds an `error` row of stage `canonicalizer_retry`, one more pass
+    with `--refresh`
+  - `embed run --schema canon_v5`, then the soundness measurement of ADR-104 with the query
+    text kept in `CHANGELOG.md`
+  - record in `CHANGELOG.md`, and as a "Measured" paragraph under "The cold run" in the
+    epic, against `canon_v4` (1,593 items, 99.9% verified, 37.5% `domain=other`, 25
+    sentences with no Cyrillic letter, 8 with Cyrillic and at least as many Latin letters,
+    medians 0.83 and 0.22): items, verified share, `domain=other`, posts with an empty
+    answer, posts tried again in total and for language, second answers accepted, cost and
+    calls per stage from `canon_v5.llm_calls`, failures, sentences still not Russian, the
+    sentences with Cyrillic and at least as many Latin letters (read each one), the two
+    medians
+  - **stop and report, do not tune,** if in `canon_v5` more than 12 posts were tried again
+    for language, or more than 5 sentences are still not Russian, or the verified share is
+    under 97%. Items, empty answers and `domain=other` have no bound; they are recorded
+  - no line in `PLAN.md`
+  **Done when:** the four checks of `CLAUDE.md` pass, the `canon_v5` numbers are in
+  `CHANGELOG.md` and in the epic, and no stop rule fired.
+
+- [ ] **[phase 3]** The live `kod_ru` items of `public` move to the new prompt (ADR-112).
+  Only after the item above is closed with no stop rule fired. Design:
+  `docs/epics/canonicalizer.md`, section "The language check", part "The live channel".
+  - count the sentences with no Cyrillic letter in `public.news` before (3 on 2026-10-05)
+  - `canon run --channel kod_ru --refresh`, then `embed run`, both in `public`. Never
+    without `--channel kod_ru`: the other 13 channels of `public` are not canonicalized and
+    stay so (ADR-099)
+  - if the run reports a failed call, or `public.llm_calls` gets an `error` row of stage
+    `canonicalizer_retry`, run the same `canon run` again; the cache makes every other post
+    free
+  - record in `CHANGELOG.md`: items before and after, posts tried again in total and for
+    language, cost, and the count of sentences with no Cyrillic letter after
+  **Done when:** the last `canon run` reports no failed call, every item of `public` has a
+  vector, and the numbers are in `CHANGELOG.md`.
+
 ## Discovered
 
 - [phase 0] `channels.backfilled_to_msg_id` is in the model and in migration `0001`, and
@@ -20,13 +100,6 @@
   source, and pass 2 counts it as no progress, so three in a row on one gap abandon that
   gap. The channel's result stays `ok` and the sweep exits 0, as before the change. Read
   from the code; not observed in a run.
-
-- [phase 3] [design] 25 of the 1,593 canonical sentences in `canon_v4` hold no Cyrillic letter, and
-  the text of each of their posts does. All 1,593 items have `lang = 'ru'`. By channel:
-  `concertzaal` 6, `exploitex` 4, `remedia`, `technomotel`, `kod_ru` and `provod` 3 each,
-  `whackdoor`, `neuraldvig` and `black_triangle_tg` 1 each. Two of the ten closest
-  cross-channel pairs of the soundness measurement are pairs of English sentences.
-  Counted 2026-10-05 with `canonical_sentence !~ '[А-Яа-яЁё]'`.
 
 - [phase 9] [design] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open

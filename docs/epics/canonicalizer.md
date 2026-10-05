@@ -133,7 +133,8 @@ for everything a person sees — the admin panel and the digest never read the p
 
 - rule 3: `canonical_sentence` is written **in the language of the post**. Today every
   channel is Russian, so the output does not change; the rule stops tying the sentence to
-  the instruction language
+  the instruction language. That expectation was wrong for about 1.6% of items, and the
+  rule now names Russian — see "The language check" (ADR-111)
 - rule 4: the fragment is **one contiguous span** of the post, never parts joined with
   `...` or `…`. The ADR-071 fixture run lost one of its two mismatches to exactly that
 - rule 6: `label_ru` and `justification_ru` in a proposal stay **in Russian**, because an
@@ -558,6 +559,7 @@ coherent database rather than an empty one.
 | Model names a dead facet value | Axis fallback, plus a `tag_candidates` row |
 | Model returns more than 3 domains | Keep the 3 with the highest confidence, record nothing as an error |
 | Fragment is not in the post text | `fragment` stays null, the run counts it. The post gets a second try first, see "The second try" |
+| Sentence has no Cyrillic letter and the post is Russian | The post gets a second try. If that answer does not win, the sentence stays as written and the run counts it, see "The language check" |
 | Entity name is empty after normalizing | Entity dropped, the run counts it |
 | Call fails after its retries | Post skipped with an `llm_calls` error row; the run continues and names the count |
 | Dollar ceiling reached | Run stops cleanly, non-zero exit, the report says how far it got |
@@ -605,6 +607,16 @@ responses.
 | Second calls stay in the window | Every post gets a second call; the open calls never exceed `concurrency` |
 | The ceiling and the second try | A first call that crosses the ceiling starts no second call and its answer is written. A second call open at the ceiling runs to its end and is dropped unlogged and uncharged; its post gets the first answer |
 | A replay with second calls is free | Run, export, `--refresh`, export; zero provider calls and identical bytes, with both calls of every post served by the cache |
+| Rule 3 names Russian | The system part holds "Never translate: a Russian post gets a Russian sentence." and still contains no Cyrillic at all (ADR-111) |
+| A translated sentence starts one second call | A Russian post, a first answer whose sentence has no Cyrillic letter and whose quote verifies; exactly one call of stage `canonicalizer_retry` follows, and its clean Russian answer is the one in `news` (ADR-110) |
+| A second answer in English does not win | Both answers hold a sentence with no Cyrillic letter; the first answer is in `news` with its sentence as written, and the report counts one sentence still not Russian |
+| A post with no Russian starts none | A post whose text has no Cyrillic letter and an English sentence: no second call, and the report counts nothing |
+| A Russian post full of Latin is checked | A post with more Latin than Cyrillic letters and an English sentence starts one second call |
+| One failed sentence among several | A first answer of three items, one sentence with no Cyrillic letter: one second call, and the report counts that post once among the language ones |
+| The winner may have another item count | The first answer has one item, the clean second answer has two; both are in `news` and none of the first answer's rows is left |
+| Two reasons, one call | A first answer with a bad quote and a translated sentence starts exactly one second call; the report counts one post tried again, and one for language |
+| The pass line | `second try: N posts (M for language), K accepted; L sentence(s) still not Russian`, with the numbers of the run |
+| A bad quote, then a translated answer | The first answer has a bad quote, the second verifies and holds a sentence with no Cyrillic letter; the first answer stays |
 
 The window tests drive the fake provider with events and counters, never with `sleep`. The
 one clock is the timeout around the first test, and it runs out only when the code is wrong.
@@ -742,6 +754,7 @@ uncharged, like every other call discarded at the ceiling (ADR-076).
 **The report.** Two new numbers: posts tried again, and second answers accepted. The pass
 line of `canon run` prints them. No column records which model wrote an item: a post with an
 `ok` row of stage `canonicalizer_retry` and no null `fragment` is one the second answer won.
+Since ADR-110 that needs a third condition; see "The language check".
 
 **Expected.** About 6% of posts get a second call, at about $0.00031 each: about $0.035 on
 a corpus run of $0.13. The verified share should move from 93.2% to about 99%.
@@ -749,6 +762,191 @@ a corpus run of $0.13. The verified share should move from 93.2% to about 99%.
 **Not built.** A second try for long empty posts: DeepSeek's items there were mostly brand
 promotion. DeepSeek for every post: 4 to 5 times the price. A cheaper endpoint: measured
 after this ships, chosen by the owner (ADR-096).
+
+The trigger and the rule above each gain one condition in "The language check" (ADR-110).
+
+---
+
+## The language check (ADR-110 to ADR-112)
+
+A Russian post gets a Russian sentence. The English instructions of ADR-073 broke that for
+a small share of posts. Two things now hold it: the prompt says so, and code checks it.
+
+### What was measured, 2026-10-05
+
+25 of the 1,593 sentences of `canon_v4` hold no Cyrillic letter, and every one of their
+posts is Russian: the model translated them. All 25 are first answers; none came from the
+second try. The cause is the instruction language:
+
+| Schema | Prompt | Sentences with no Cyrillic letter |
+|---|---|---|
+| `canon_v1` | Russian | 0 of 1,482 |
+| `canon_v2` | English, first run | 20 of 1,566 |
+| `canon_v4` | English | 25 of 1,593 |
+| `public`, live `kod_ru` | English | 3 of 164 |
+
+It matters because phase 5 clusters by cosine similarity. On the `canon_v4` vectors, pairs
+of items from different channels:
+
+| Pair | Count | Median cosine |
+|---|---|---|
+| Both Russian | 1,096,750 | 0.217 |
+| One English, one Russian | 35,246 | 0.222 |
+| Both English | 267 | 0.346 |
+
+And inside one event:
+
+| Event | Russian with Russian | English with Russian | English with English |
+|---|---|---|---|
+| Claude Opus 5.5 release | 0.92 to 0.95 | 0.88 | one English item |
+| AliceAI model release | 0.97 | 0.84 | the same sentence twice |
+| NYT list of 100 series | 0.84 | 0.69 to 0.74 | 0.995 |
+| Discord outage | 0.75 to 0.79 | 0.71 to 0.73 | one English item |
+| Burger King collaboration | one Russian item | 0.74 to 0.76 | 0.94 to 0.97 |
+
+So an English sentence loses 0.05 to 0.15 against its Russian twins, and two unrelated
+English sentences gain about 0.13 on each other. Either one moves an item across a
+clustering threshold for a reason that is not the news.
+
+### Rule 3 names Russian (ADR-111)
+
+```
+3. canonical_sentence: one sentence in the language of the post. Never translate: a
+   Russian post gets a Russian sentence. Facts only: who did what, what changed. …
+```
+
+Nothing else in the prompt changes. Two wordings and the second model were tried on the 25
+posts, with the raw provider, no cache and no `llm_calls` row, for $0.0206:
+
+| Arm | All sentences Russian | Some English | Empty answer |
+|---|---|---|---|
+| Second try, the prompt unchanged (`canonicalizer_retry`) | 24 | 0 | 1 |
+| Rule A, the wording above, on Qwen3.7 Flash | 24 | 1 | 0 |
+| Rule B: "in the same language as the post text, even though these instructions are in English. Do not translate it." | 14 | 10 | 1 |
+
+Rule A kept the item count of all 25 posts. The second model changed it on 3: it split two
+posts into more items and returned nothing for one. The post rule A left in English
+(`concertzaal/18854`) and the post the second model emptied (`exploitex/36699`) are two
+different posts, and each arm repaired the other's miss. Both rules were also run on 50
+posts that were fine in `canon_v4`: none turned English, and under rule A 49 of 50 kept
+their item count.
+
+**What the trial does not show.** It is 75 posts of 1,836, and the 25 are the posts the
+rule was chosen on. No arm asked Qwen again with the prompt unchanged, so the trial cannot
+say how much of the 24 is the wording. The second model was asked with the old prompt; in
+a real run its call carries rule A, like the first. So the trial predicts nothing for the
+corpus: the cold run below is the measurement, and its stop rules are what can fail.
+
+Rule B is the wording that names no language, which is what ADR-073 wanted. The model
+ignores it on 10 posts of 25, so rule A is the one built. The price is that the prompt is
+tied to Russian again: a channel in another language needs rule 3 and the check below
+rewritten.
+
+### The check (ADR-110)
+
+A sentence **fails** when both hold:
+
+- it has no Cyrillic letter (`[А-Яа-яЁё]`);
+- its post text has at least one Cyrillic letter.
+
+The second condition is true of all 1,836 posts with text in the frozen corpus. It is
+there for a post with no Russian in it at all, where an English sentence is the right
+answer. It is deliberately not "more Cyrillic than Latin letters": 9 Russian posts of the
+corpus have at least as many Latin letters as Cyrillic ones — links, product names — and 7
+of them produce items, 12 in all. That test would have left them unchecked, with nothing
+counted.
+
+The check sees a sentence that is English from end to end, not one that is half English.
+Measured on `canon_v4`: 8 sentences hold Cyrillic and at least as many Latin letters, and
+all 8 are correct Russian around product names («Игра SLAM TANK вышла в Steam.»). That was
+under the old rule 3, so the cold run counts them again and they are read by eye.
+
+The check runs where the fragment is verified, on the parsed answer, and has its own
+counter beside the fragment mismatches. It changes nothing in the item: the sentence is
+stored as the model wrote it.
+
+**The second try gains one trigger.** It starts when the first answer holds at least one
+fragment mismatch **or** at least one failed sentence. One second call per post whatever
+the reason, never a third.
+
+**The rule gains one condition.** The second answer replaces the first only when its call
+succeeded, it parsed, it has at least one item, no item has a fragment mismatch **and no
+sentence fails the check**. In every other case the first answer is written as it is, with
+its English sentence.
+
+**The report.** The count of posts tried again stays the total it is today. Two numbers
+join it: how many of those posts had a failed sentence in their first answer, and how many
+sentences still fail in what was written. A post with a bad quote and a failed sentence is
+one post in the total and is also counted among the language ones. The pass line says it in
+plain words:
+
+```
+second try: 107 posts (3 for language), 104 accepted; 1 sentence still not Russian
+```
+
+**Which model wrote an item.** Still no column. A post is one the second answer won when it
+has an `ok` row of stage `canonicalizer_retry`, no null `fragment` and no sentence that
+fails the check. The rule is exact: a first answer that stayed still has the defect that
+started its second call.
+
+### The cold run (ADR-112)
+
+Rule 3 is in the system part, so every cache key changes and the corpus is canonicalized
+again from nothing. It runs now and not with some later prompt change: phase 5 adds about
+120 hand labels, a label is keyed to `content_sha256` (ADR-038), and that hash holds the
+sentence. Today a new sentence breaks no label.
+
+1. `corpus load 2026-09-14_2026-09-27 --schema canon_v5`, `facets seed --schema canon_v5`,
+   `canon run --schema canon_v5 --max-usd 0.50`, then a second pass for failed calls, as
+   for `canon_v4`. A plain run does not reach a post whose second call failed, so an
+   `error` row of stage `canonicalizer_retry` in `canon_v5.llm_calls` means one more pass
+   with `--refresh`; the cache makes every other post free.
+2. `embed run --schema canon_v5`, then the soundness measurement of ADR-104 again.
+
+Recorded in `CHANGELOG.md` next to the `canon_v4` numbers: items (1,593), verified quotes
+(99.9%), `domain=other` (37.5%), posts with an empty answer, posts tried again in total
+and for language, second answers accepted, cost and calls per stage, sentences still not
+Russian, sentences with Cyrillic and at least as many Latin letters (8), and the two
+medians of the soundness measurement (0.83 and 0.22).
+
+**Stop and report, do not tune,** when any of these is true of `canon_v5`:
+
+- more than 12 posts were tried again for language. Rule A then removed less than half of
+  the 25 of `canon_v4`, and the second try is hiding that;
+- more than 5 sentences are still not Russian in what was written. Any count from 0 to 5
+  passes and is recorded;
+- the verified share of quotes is under 97%, the bound the `canon_v4` run had.
+
+Items, empty answers and `domain=other` have no bound. The last prompt change moved empty
+answers from 403 to 421, so a shift is expected and is recorded, not judged.
+
+### The live channel
+
+Only when no stop rule fired. In `public`, 14 channels have posts and only `kod_ru` is
+canonicalized (123 posts, 3 sentences with no Cyrillic letter on 2026-10-05), so the run
+names its channel:
+
+```
+meshbowl canon run --channel kod_ru --refresh
+meshbowl embed run
+```
+
+Done when the run reports no failed call and every item of `public` has a vector. A failed
+call leaves that post's old rows, so the same command runs again; the cache makes every
+other post free. The count of sentences with no Cyrillic letter in `public` afterwards goes
+into `CHANGELOG.md`. Nothing reads the vectors of `public` yet, so the minutes between the
+two commands harm nothing.
+
+### What this does not do
+
+- `news.lang` stays `ru` for every item. Nothing reads it yet, and the query that counts
+  the sentences finds the rows.
+- A sentence that is half English passes the check.
+- A sentence that stays English after both calls is kept, counted and not marked.
+- The win rule stays all or nothing, as in ADR-094. A Russian second answer with one bad
+  quote loses to an English first answer with good quotes. With rule A in place that is
+  expected for less than one post in a corpus run.
+- `canon_v4` and the older schemas are not touched.
 
 ---
 

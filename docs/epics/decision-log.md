@@ -573,7 +573,7 @@ and ADR-063 keeps the news layer as the one authority.
 
 ### ADR-073 — Instructions are English, the post keeps its language · accepted
 
-**Short:** Canonicalizer instructions are English; the post and `canonical_sentence` keep the post's language; the vocabulary shows slug plus `label_en`; the quote is one contiguous span. Rejected: sentences always Russian or always English; bare slugs; Russian labels; a per-language vocabulary; Jev for facets. Its "no schema text" part is superseded by ADR-074.
+**Short:** Canonicalizer instructions are English; the post and `canonical_sentence` keep the post's language; the vocabulary shows slug plus `label_en`; the quote is one contiguous span. Rejected: sentences always Russian or always English; bare slugs; Russian labels; a per-language vocabulary; Jev for facets. Its "no schema text" part is superseded by ADR-074. Its "rule 3 names no language" part is superseded by ADR-111: the model translated about 1.6% of sentences into English.
 
 ### ADR-074 — The schema text stays in the prompt · accepted
 
@@ -779,6 +779,91 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 ### ADR-109 — A gap with no progress three sweeps in a row is abandoned · accepted
 
 **Short:** A pass 2 page with no posts, or with posts not below the cursor asked for, is no progress: the cursor stays and the gap's stalled count goes up; progress sets it to 0; at 3 the row is deleted, `sweep_gap_abandoned` is logged at warning, and the sweep exits with 1; a failed fetch, an open breaker and a spent budget do not count. Rejected: keeping the gap forever (each sweep would send one request that reads as `empty_page`, open the breaker and skip the channels after it; review objection S2); closing on the first empty page (one answer cannot tell a deleted history from a soft block).
+
+### ADR-110 — A translated sentence starts the second try · accepted
+
+**Short:** A sentence with no Cyrillic letter, on a post whose text has at least one, fails a language check in code; a failed sentence starts the one second call of ADR-094, and the second answer wins only when it also has no failed sentence; the sentence is stored as written and the report counts what is left; the owner's choice, 2026-10-05. Rejected: accepting the English sentences and setting `lang` from the sentence (phase 5 would cluster two languages, and English would reach the digest editor); the prompt rule alone (one post of 25 stayed English in the trial, and nothing would count the rest); "more Cyrillic than Latin letters" as the test of a Russian post (9 Russian posts of the corpus fail it and would go unchecked; review objection S5); a win rule that weighs a bad quote against a translated sentence (under one post a run; review objection S7).
+
+Design in `docs/epics/canonicalizer.md`, section "The language check". Built with ADR-111
+and ADR-112.
+
+**The fact that forced it.** 25 of the 1,593 sentences of `canon_v4` hold no Cyrillic
+letter, and each of their posts is Russian. The cause is the English instructions of
+ADR-073: `canon_v1`, on the Russian prompt, has 0 of 1,482, and `canon_v2`, the first run
+on the English prompt, has 20 of 1,566. On the `canon_v4` vectors an English sentence
+scores 0.05 to 0.15 lower against the Russian sentences of its own event (Claude Opus 5.5
+release: 0.88 against 0.92 to 0.95), and two unrelated English sentences score a median of
+0.35 where all pairs score 0.22. Measured 2026-10-05.
+
+**Understanding.**
+
+- What: the canonicalizer stops writing English sentences for Russian posts.
+- Why: phase 5 clusters by cosine similarity, and the language moves an item across a
+  threshold for a reason that is not the news.
+- Who for: phase 5 clustering first, then the digest editor of phase 6.
+- Constraint: after one cold run, a replay is free and byte-identical, as before.
+- Success: `canon_v5` passes its three stop rules, and its other numbers are recorded next
+  to those of `canon_v4`.
+- Not a goal: `news.lang`, a channel in another language, any change to the second model.
+
+**Assumptions.**
+
+- A post with at least one Cyrillic letter is a Russian post. All 1,836 posts with text
+  are.
+- `news.lang` stays `ru` for every item. Nothing reads it yet.
+- A sentence that is half English is not caught. 8 sentences of `canon_v4` hold at least
+  as many Latin letters as Cyrillic, and all 8 are correct Russian around product names.
+- One second call per post whatever the reason. A post with a bad quote and a failed
+  sentence counts once in the total and once among the language ones.
+- No `PLAN.md` line: the file is at 149 of its 150 lines and this is a fix inside a
+  finished phase. The numbers go to `CHANGELOG.md` and to the epic.
+- `canon_v4` and the older schemas are not touched.
+
+**Risks.**
+
+- The new prompt may shift other posts. The trial ran 50 healthy posts: none turned
+  English and 49 kept their item count. That is a small sample, so the cold run is the
+  measurement and it has stop rules.
+- The second model rewrites the whole answer. In the trial it changed the item count of 3
+  posts of 25. With the rule in the prompt few posts should reach it for language, and the
+  stop rule at 12 says when that is not so.
+- The prompt is tied to Russian. A channel in another language needs rule 3 and the check
+  rewritten.
+
+**Review, 2026-10-05.** One Skeptic helper read the epic; the designer played the
+Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owner.
+
+| # | objection | outcome |
+|---|---|---|
+| S1 | the stop rule counts what is left after the second try, so a prompt rule that does nothing still passes | accepted: a stop rule on posts tried again for language, more than 12 (ADR-112) |
+| S2 | "expected: 0 to 2" rests on 75 posts, 25 of them the posts the rule was chosen on | accepted in part: the prediction is gone and the epic says what the trial cannot show; a larger trial rejected, the cold run is that measurement |
+| S3 | the second model was tried with the old prompt | accepted in part: the 97% stop rule of the `canon_v4` run is back; the two misses of the trial are two different posts |
+| S4 | the check sees only a sentence that is English from end to end | rejected with a count: 8 sentences with at least as many Latin letters as Cyrillic, all correct Russian; counted again in `canon_v5` |
+| S5 | the "Russian post" test guards nothing today and exempts real posts | accepted: no post lacks Cyrillic and 9 Russian posts are Latin-majority; the test is now "at least one Cyrillic letter" |
+| S6 | the rule that tells which model wrote an item becomes wrong | accepted: a third condition, no failed sentence |
+| S7 | the win rule is all or nothing across two unrelated defects | rejected: under one post a run with the rule in the prompt; what is left is counted |
+| S8 | the refresh of `public` has no gate and no criterion of its own | accepted: its own step, only after the stop rules, done at no failed call |
+| S9 | `lang` stays `ru` on a sentence known to be English | rejected: nothing reads the column, and the counting query finds the rows |
+| S10 | counts by reason are ambiguous, and the tests cover one item with one defect | accepted: the total stays and "for language" joins it; three more tests |
+| G1 | a plain `--refresh` in `public` canonicalizes 13 channels nobody asked for | accepted: `--channel kod_ru` |
+| G2 | the cold run had no ceiling and no pass for failed calls | accepted: `--max-usd 0.50`, a second pass, a `--refresh` pass after a failed second call |
+| A1 | the report line must read in plain words | accepted: "N sentence(s) still not Russian" |
+
+*(Accepted 2026-10-05, from the brainstorming of the `[phase 3]` queue entry on English
+sentences.)*
+
+### ADR-111 — Rule 3 names Russian · accepted
+
+**Short:** Rule 3 of the canonicalizer prompt gains "Never translate: a Russian post gets a Russian sentence."; nothing else in the prompt changes; the owner's choice, 2026-10-05; supersedes the part of ADR-073 that kept the rule free of any language. Rejected: a wording that names no language ("in the same language as the post text, even though these instructions are in English. Do not translate it." left 10 of 25 trial posts in English); the second try alone (the second model rewrites the whole answer and changed the item count of 3 of 25 trial posts, and the cause would stay in the prompt).
+
+The trial, 2026-10-05, on the 25 posts, raw provider, no cache, $0.0206 with the two
+control runs: the rule above gave 24 posts in Russian and 1 in English; the wording without
+a language gave 14 and 10, with 1 empty answer; the second model on the old prompt gave 24
+in Russian and 1 empty answer. The price of the rule is the third risk of ADR-110.
+
+### ADR-112 — The corpus is canonicalized again now, into `canon_v5`, behind three stop rules · accepted
+
+**Short:** The rule change runs cold into `canon_v5` and is embedded before phase 5 starts, because the hand labels of phase 5 are keyed to a hash that holds the sentence (ADR-038); the run stops and reports at more than 12 posts tried again for language, at more than 5 sentences still not Russian, or at a verified share under 97%; the `kod_ru` items of `public` are refreshed only after it passes. Rejected: shipping the rule with a later prompt change (every label made meanwhile would break); a larger trial before the run (the run costs about $0.17 and answers the same question; review objection S2); one stop rule on the count that is left (it cannot fail for the prompt rule while the second try repairs; review objection S1); refreshing all of `public` (13 channels there were never canonicalized, ADR-099).
 
 ## Evaluation
 
