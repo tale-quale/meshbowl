@@ -4,14 +4,14 @@
 
 ## Discovered
 
-- [phase 3] 25 of the 1,593 canonical sentences in `canon_v4` hold no Cyrillic letter, and
+- [phase 3] [design] 25 of the 1,593 canonical sentences in `canon_v4` hold no Cyrillic letter, and
   the text of each of their posts does. All 1,593 items have `lang = 'ru'`. By channel:
   `concertzaal` 6, `exploitex` 4, `remedia`, `technomotel`, `kod_ru` and `provod` 3 each,
   `whackdoor`, `neuraldvig` and `black_triangle_tg` 1 each. Two of the ten closest
   cross-channel pairs of the soundness measurement are pairs of English sentences.
   Counted 2026-10-05 with `canonical_sentence !~ '[А-Яа-яЁё]'`.
 
-- [phase 1] A sweep cut by its page budget leaves a gap that no later sweep closes.
+- [phase 1] [design] A sweep cut by its page budget leaves a gap that no later sweep closes.
   `collect_channel` stops paging when `next_before <= highest_stored_msg_id`
   (`collector.py:536`). After a cut sweep the newest posts are stored, so the next sweep
   stops on its first page, and the posts between the old highest id and the oldest one
