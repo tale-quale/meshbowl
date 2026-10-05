@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-10-05 — The unused column `channels.backfilled_to_msg_id` is gone
+
+ADR-117. Nothing read or wrote the column since `0001`, and ADR-107 refused to reuse it.
+
+### What changed
+
+- `db/models.py`: `Channel` loses the column.
+- Migration `0005` drops it. Its downgrade adds it back as a nullable `BigInteger`. `0001`
+  is not edited.
+- `docs/epics/sweep-gap.md`: the two sentences that name the column say that ADR-117
+  removed it.
+
+### On `public`
+
+- Before the upgrade, 0 of the 14 rows of `public.channels` held a value in the column.
+- `alembic upgrade head` ran `0004 -> 0005`. `public` is at `0005`.
+- `uv run alembic check` exits 0.
+- A schema made by `corpus load --schema` is built from the models and is not migrated. The
+  old ones keep the column, and nothing reads it.
+
+527 tests pass, as before, and 1 is deselected. `test_migrations_match_models` ran live.
+`mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-05 — The live `kod_ru` items of `public` are on the new prompt
 
 ADR-112. Design in `docs/epics/canonicalizer.md`, part "The live channel". The cold run

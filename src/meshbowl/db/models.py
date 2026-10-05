@@ -85,7 +85,6 @@ class Channel(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     crawl_priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    backfilled_to_msg_id: Mapped[int | None] = mapped_column(BigInteger)
 
     aliases: Mapped[list[ChannelAlias]] = relationship(back_populates="channel")
 

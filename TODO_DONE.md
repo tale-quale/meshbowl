@@ -1169,3 +1169,17 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the last `canon run` reports no failed call, every item of `public` has a
   vector, and the numbers are in `CHANGELOG.md`.
 
+- [x] **[phase 0]** The unused column `channels.backfilled_to_msg_id` is removed (ADR-117).
+  - `db/models.py`: delete the column from `Channel`
+  - migration `0005` drops the column; its downgrade adds it back as a nullable
+    `BigInteger`. `0001` is not edited
+  - before the upgrade, count the rows of `public.channels` where the column is not null.
+    **Stop and report** if the count is not 0
+  - `alembic upgrade head` on `public`. A schema made by `corpus load --schema` is built
+    from the models and is not migrated: the old ones keep the column, and nothing reads it
+  - `docs/epics/sweep-gap.md`: the two sentences that name the column, in "What is stored"
+    and in "Out of scope", say that ADR-117 removed it. The decision log is not rewritten
+  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
+  live, `uv run alembic check` exits 0, `public` is at `0005`, and `CHANGELOG.md` has the
+  entry.
+

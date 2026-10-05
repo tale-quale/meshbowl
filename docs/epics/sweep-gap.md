@@ -67,7 +67,8 @@ channel can hold several.
 
 A check constraint holds `before_msg_id > floor_msg_id`. One index, on `channel_id`.
 
-The unused column `channels.backfilled_to_msg_id` is not touched and not reused.
+The unused column `channels.backfilled_to_msg_id` was not reused. ADR-117 removed it with
+migration `0005`.
 
 ---
 
@@ -314,5 +315,5 @@ covers those.
 ## Out of scope
 
 No change to `corpus capture`, which has its own journal (ADR-054). No scheduler. No change
-to the one commit per sweep. No engagement snapshots. No use of `backfilled_to_msg_id`. No
-change to how deep a first contact reads.
+to the one commit per sweep. No engagement snapshots. No use of `backfilled_to_msg_id`, which
+ADR-117 removed afterwards. No change to how deep a first contact reads.
