@@ -788,11 +788,6 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 **Short:** Rule 3 of the canonicalizer prompt gains "Never translate: a Russian post gets a Russian sentence."; nothing else in the prompt changes; the owner's choice, 2026-10-05; supersedes the part of ADR-073 that kept the rule free of any language. Rejected: a wording that names no language ("in the same language as the post text, even though these instructions are in English. Do not translate it." left 10 of 25 trial posts in English); the second try alone (the second model rewrites the whole answer and changed the item count of 3 of 25 trial posts, and the cause would stay in the prompt).
 
-The trial, 2026-10-05, on the 25 posts, raw provider, no cache, $0.0206 with the two
-control runs: the rule above gave 24 posts in Russian and 1 in English; the wording without
-a language gave 14 and 10, with 1 empty answer; the second model on the old prompt gave 24
-in Russian and 1 empty answer. The price of the rule is the third risk of ADR-110.
-
 ### ADR-112 — The corpus is canonicalized again now, into `canon_v5`, behind three stop rules · accepted
 
 **Short:** The rule change runs cold into `canon_v5` and is embedded before phase 5 starts, because the hand labels of phase 5 are keyed to a hash that holds the sentence (ADR-038); the run stops and reports at more than 12 posts tried again for language, at more than 5 sentences still not Russian, or at a verified share under 97%; the `kod_ru` items of `public` are refreshed only after it passes. Rejected: shipping the rule with a later prompt change (every label made meanwhile would break); a larger trial before the run (the run costs about $0.17 and answers the same question; review objection S2); one stop rule on the count that is left (it cannot fail for the prompt rule while the second try repairs; review objection S1); refreshing all of `public` (13 channels there were never canonicalized, ADR-099).

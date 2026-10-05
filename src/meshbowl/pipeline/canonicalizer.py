@@ -400,9 +400,9 @@ Rules:
    "5 news of the day" digest), return several items. Usually there is one item.
 2. If the post contains no news - it is an ad, a stream announcement, a poll, a meme
    or an opinion without an event - return an empty items array.
-3. canonical_sentence: one sentence in the language of the post. Facts only: who did
-   what, what changed. No emoji, no hashtags, no calls to subscribe, no judgements
-   and no channel name.
+3. canonical_sentence: one sentence in the language of the post. Never translate: a
+   Russian post gets a Russian sentence. Facts only: who did what, what changed. No
+   emoji, no hashtags, no calls to subscribe, no judgements and no channel name.
 4. fragment: required. One contiguous span of the post text, at most 200 characters,
    that shows where the news item came from. Copy it character for character. Never
    join separate parts with "..." or "…". Never invent a quote.
@@ -421,7 +421,9 @@ Rules:
 
 Answer with JSON only, no explanations and no markdown.\
 """
-# Every instruction is English; only the post keeps its language (ADR-073).
+# Every instruction is English; only the post keeps its language (ADR-073). Rule 3 names
+# Russian all the same: a wording that names no language left 10 of 25 trial posts
+# translated (ADR-111).
 
 
 def _render_axis(axis: VocabularyAxis) -> str:

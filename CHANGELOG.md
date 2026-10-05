@@ -1,5 +1,152 @@
 # Changelog
 
+## 2026-10-05 — Rule 3 names Russian, and `canon_v5` has no English sentence
+
+ADR-111, ADR-112. Design in `docs/epics/canonicalizer.md`, section "The language check".
+Rule 3 of the prompt now says "Never translate: a Russian post gets a Russian sentence."
+The frozen corpus was canonicalized again from nothing into scratch schema **`canon_v5`**
+and embedded. No stop rule fired.
+
+### What changed
+
+- `_INSTRUCTIONS` in `pipeline/canonicalizer.py`: rule 3 gains the sentence above. The rest
+  of the rule and every other rule are as they were.
+- One new test: the system part holds the new rule 3 and still contains no Cyrillic. The
+  rules are wrapped, so the test reads them with the line breaks folded.
+
+527 tests pass, up from 526, and 1 is deselected. `mypy src/meshbowl` exits 0 and both
+ruff commands exit 0.
+
+### The runs
+
+| Command | Result |
+|---|---|
+| `corpus load 2026-09-14_2026-09-27 --schema canon_v5` | 14 channels, 1,839 posts, 2 aliases |
+| `facets seed --schema canon_v5` | 39 values in 4 axes, 15 aliases |
+| `canon run --schema canon_v5 --dry-run` | 1,836 posts, estimated $0.1864 |
+| `canon run --schema canon_v5 --max-usd 0.50`, pass 1 | 1,563 items, 8 failed calls, $0.1734, 793 s |
+| the same command, pass 2 | 8 called, 425 cached, 8 items, no failed call, $0.0007, 25 s |
+| `embed run --schema canon_v5` | 1,571 embedded on `cpu`, 435 s, 3.6 items a second |
+
+The pass line of pass 1: `second try: 102 posts (0 for language), 102 accepted; 0 sentences
+still not Russian`. The last totals line: `schema total: 1571 items, 100.0% verified,
+domain=other 36.9%`.
+
+- All 8 failed calls are first calls with the error `response hit the 4000-token cap`.
+  Pass 2 called them again and all 8 succeeded.
+- `canon_v5.llm_calls` holds no `error` row of stage `canonicalizer_retry`. So no pass with
+  `--refresh` ran.
+
+### The numbers
+
+| | `canon_v4` | `canon_v5` |
+|---|---|---|
+| News items | 1,593 | **1,571** |
+| Verified fragments | 1,592 of 1,593, 99.9% | **1,571 of 1,571, 100.0%** |
+| `domain=other` | 37.5% | **36.9%** |
+| Posts with text and an empty answer | 421 | **425** |
+| Posts tried again | 107 | **102** |
+| Posts tried again for language | not built | **0** |
+| Second answers accepted | 106 | **102** |
+| Sentences with no Cyrillic letter | 25 | **0** |
+| Sentences still not Russian, as the run reports | not built | **0** |
+| Sentences with Cyrillic and at least as many Latin letters | 8 | **11** |
+| Failed calls in pass 1 | 0 | **8** |
+| Posts still failing after pass 2 | 0 | **0** |
+| Cost, as `canon run` reports it | $0.0359, first calls from the cache | **$0.1741**, a cold run |
+
+The three stop rules, and what was measured:
+
+- More than 12 posts tried again for language: there were **0**.
+- More than 5 sentences still not Russian: there are **0**.
+- A verified share under 97%: it is **100.0%**.
+
+Items, empty answers and `domain=other` have no bound. They moved by 22 items, 4 posts and
+0.6 points.
+
+Calls and cost per stage, from `canon_v5.llm_calls`, both passes:
+
+| Stage | Rows | From the cache | Real calls | Errors | Cost |
+|---|---|---|---|---|---|
+| `canonicalizer` | 2,269 | 437 | 1,832 | 8 | $0.1397 |
+| `canonicalizer_retry` | 102 | 3 | 99 | 0 | $0.0344 |
+
+- The 8 failed calls were charged $0.0045. They are in the $0.1397.
+- Pass 1 was cold and still had 12 cache hits of stage `canonicalizer`. 12 posts have a
+  prompt that is byte for byte the prompt of an earlier post: the 1,836 posts with text
+  give 1,824 different prompts.
+- Of the 437 cached rows, 425 are the empty answers that pass 2 read again.
+
+### The sentences with Cyrillic and at least as many Latin letters
+
+All 11 were read. Each is correct Russian around product names.
+
+| Post | Sentence |
+|---|---|
+| `concertzaal/18829` | На конференции Yandex Scale 2026 представлены продукты Yandex Cloud для бизнеса: Алиса AI Про, SourceCraft, DataLens Platform и Yandex Security. |
+| `exploitex/36868` | Rockstar анонсировала коллекционное издание GTA VI: The Goodtime State Vice City Collection стоимостью $399,99. |
+| `kod_ru/27707` | Softline перевела компанию РЕХАУ на Jira и Confluence от EvaTeam. |
+| `kod_ru/27760` | Motorola представила флагманский смартфон Signature 27 с процессором Snapdragon 8 Elite Extreme Gen 6 и камерами от Bang & Olufsen. |
+| `kod_ru/27780` | Microsoft представила планшет Surface Pro и ноутбук Surface Laptop на процессоре Snapdragon X2 Plus. |
+| `provod/23449` | Вышла игра Discipline Simulator, доступная в Steam. |
+| `provod/23534` | Игра Control Resonant получила 84 балла на Metacritic. |
+| `provod/23575` | Игра SLAM TANK вышла в Steam. |
+| `provod/23618` | Игра Woman Simulator вышла в Steam. |
+| `technomotel/23257` | Игра Half Grip выйдет в Steam. |
+| `whackdoor/31684` | Игра SLAM TANK вышла в Steam. |
+
+### The soundness measurement
+
+The measurement of ADR-104, on the `canon_v5` vectors. All 1,571 items have a vector on
+`Qwen/Qwen3-Embedding-0.6B@97b0c614be4d`.
+
+| Pairs | Schema | Count | 10th percentile | Median | 90th percentile |
+|---|---|---|---|---|---|
+| Linked | `canon_v4` | 177 | 0.6707 | 0.8296 | 0.9273 |
+| Linked | `canon_v5` | 175 | 0.6561 | **0.8260** | 0.9303 |
+| All pairs of items from different channels | `canon_v4` | 1,132,263 | 0.1300 | 0.2168 | 0.3250 |
+| All pairs of items from different channels | `canon_v5` | 1,104,099 | 0.1291 | **0.2151** | 0.3222 |
+
+The two medians are 0.83 and 0.22, as in `canon_v4`. The 10th percentile of the linked
+pairs is still above the 90th percentile of all pairs.
+
+### The queries
+
+The two soundness queries are the "linked pairs" and "all pairs" queries of the entry "The
+frozen corpus is embedded, and the vectors are sound" below. They ran unchanged, with
+`SET search_path TO canon_v5, public`. The same search path holds for the queries here.
+
+The sentences with no Cyrillic letter, and those with Cyrillic and at least as many Latin
+letters. On `canon_v4` the query gives 25 and 8:
+
+```sql
+SELECT count(*) AS items,
+       count(fragment) AS verified,
+       count(*) FILTER (WHERE canonical_sentence !~ '[А-Яа-яЁё]') AS no_cyrillic,
+       count(*) FILTER (WHERE canonical_sentence ~ '[А-Яа-яЁё]'
+           AND length(regexp_replace(canonical_sentence, '[^A-Za-z]', '', 'g'))
+            >= length(regexp_replace(canonical_sentence, '[^А-Яа-яЁё]', '', 'g'))) AS mixed
+FROM news;
+```
+
+Posts with text and an empty answer. It ran after pass 2, when no post was failing:
+
+```sql
+SELECT count(*) FROM posts p
+WHERE btrim(coalesce(p.text, '')) <> ''
+  AND NOT EXISTS (SELECT 1 FROM news n WHERE n.post_id = p.id);
+```
+
+Calls and cost per stage:
+
+```sql
+SELECT stage, count(*) AS calls, count(*) FILTER (WHERE from_cache) AS cached,
+       count(*) FILTER (WHERE NOT from_cache) AS real_calls,
+       count(*) FILTER (WHERE status <> 'ok') AS errors,
+       round(sum(cost_usd)::numeric, 4) AS cost
+FROM llm_calls GROUP BY 1 ORDER BY 1;
+```
+
 ## 2026-10-05 — A translated sentence starts the second try
 
 ADR-110. Design in `docs/epics/canonicalizer.md`, section "The language check". A Russian

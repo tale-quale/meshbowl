@@ -920,6 +920,20 @@ medians of the soundness measurement (0.83 and 0.22).
 Items, empty answers and `domain=other` have no bound. The last prompt change moved empty
 answers from 403 to 421, so a shift is expected and is recorded, not judged.
 
+**Measured, 2026-10-05.** No stop rule fired. `canon_v5` holds 1,571 items (1,593 in
+`canon_v4`). All 1,571 quotes verify, 100.0% (99.9%). `domain=other` is 36.9% (37.5%), and
+425 posts with text gave an empty answer (421). 102 posts were tried again (107), none of
+them for language, and all 102 second answers were accepted (106). No sentence is without
+a Cyrillic letter (25), so 0 sentences are still not Russian. 11 sentences hold Cyrillic
+and at least as many Latin letters (8); each was read, and all 11 are correct Russian
+around product names. The first pass took 793 s and cost $0.1734. 8 first calls failed on
+the 4,000-token cap, and the second pass repaired all 8 for $0.0007. No call of stage
+`canonicalizer_retry` failed, so no `--refresh` pass ran. By `canon_v5.llm_calls`:
+`canonicalizer` has 1,832 real calls for $0.1397 and `canonicalizer_retry` has 99 for
+$0.0344, $0.1741 in all. All 1,571 items have a vector. The medians of the soundness
+measurement are 0.83 for 175 linked pairs and 0.22 for all pairs, as in `canon_v4`. The
+tables are in `CHANGELOG.md`.
+
 ### The live channel
 
 Only when no stop rule fired. In `public`, 14 channels have posts and only `kod_ru` is

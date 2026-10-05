@@ -1122,3 +1122,35 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry with
   the test count.
 
+- [x] **[phase 3]** Rule 3 names Russian, and the corpus is canonicalized again into
+  `canon_v5` (ADR-111, ADR-112). Only after the item above. Design:
+  `docs/epics/canonicalizer.md`, section "The language check", parts "Rule 3 names Russian"
+  and "The cold run".
+  - `_INSTRUCTIONS` in `pipeline/canonicalizer.py`, rule 3 begins: `canonical_sentence: one
+    sentence in the language of the post. Never translate: a Russian post gets a Russian
+    sentence. Facts only: who did what, what changed.` The rest of the rule and every other
+    rule stay as they are
+  - test: the system part holds "Never translate: a Russian post gets a Russian sentence."
+    and still contains no Cyrillic at all
+  - **one cold run of the whole frozen corpus:**
+    `corpus load 2026-09-14_2026-09-27 --schema canon_v5`, `facets seed --schema canon_v5`,
+    `canon run --schema canon_v5 --max-usd 0.50`, then a second pass for failed calls. If
+    `canon_v5.llm_calls` holds an `error` row of stage `canonicalizer_retry`, one more pass
+    with `--refresh`
+  - `embed run --schema canon_v5`, then the soundness measurement of ADR-104 with the query
+    text kept in `CHANGELOG.md`
+  - record in `CHANGELOG.md`, and as a "Measured" paragraph under "The cold run" in the
+    epic, against `canon_v4` (1,593 items, 99.9% verified, 37.5% `domain=other`, 25
+    sentences with no Cyrillic letter, 8 with Cyrillic and at least as many Latin letters,
+    medians 0.83 and 0.22): items, verified share, `domain=other`, posts with an empty
+    answer, posts tried again in total and for language, second answers accepted, cost and
+    calls per stage from `canon_v5.llm_calls`, failures, sentences still not Russian, the
+    sentences with Cyrillic and at least as many Latin letters (read each one), the two
+    medians
+  - **stop and report, do not tune,** if in `canon_v5` more than 12 posts were tried again
+    for language, or more than 5 sentences are still not Russian, or the verified share is
+    under 97%. Items, empty answers and `domain=other` have no bound; they are recorded
+  - no line in `PLAN.md`
+  **Done when:** the four checks of `CLAUDE.md` pass, the `canon_v5` numbers are in
+  `CHANGELOG.md` and in the epic, and no stop rule fired.
+

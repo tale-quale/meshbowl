@@ -193,6 +193,22 @@ def test_the_system_prompt_contains_no_cyrillic() -> None:
     assert re.search("[\u0400-\u04ff]", system) is None
 
 
+def test_rule_3_names_russian_and_the_system_prompt_still_contains_no_cyrillic() -> None:
+    """The rule names the language in English words, so the prompt stays English (ADR-111)."""
+    system = build_prompt(VOCABULARY, POST).system
+
+    # The rules are wrapped, so the sentence is read with the line breaks folded.
+    rules = canon.normalize_whitespace(system)
+    assert (
+        "3. canonical_sentence: one sentence in the language of the post. "
+        "Never translate: a Russian post gets a Russian sentence. "
+        "Facts only: who did what, what changed. "
+        "No emoji, no hashtags, no calls to subscribe, no judgements and no channel name. "
+        "4. fragment: required."
+    ) in rules
+    assert re.search("[\u0400-\u04ff]", system) is None
+
+
 def test_the_system_prompt_ends_with_the_schema_text_and_the_request_keeps_the_schema() -> None:
     """`strict` allows an empty `domain`; only the text copy stopped it (ADR-074)."""
     request = build_prompt(VOCABULARY, POST)
