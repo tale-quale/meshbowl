@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-10-05 — The three unbuilt stages are marked as placeholders in `configs/models.yaml`
+
+ADR-113. One comment above `dedup_arbiter` covers `dedup_arbiter`, `editor` and
+`channel_profiler`. It says that their model `deepseek/deepseek-v4-flash-0731` is a
+placeholder from before ADR-069, and that each stage picks its model by measurement when it
+is built.
+
+The change is 4 comment lines. No value in the file changes, and no test changes.
+
+536 tests pass, as before, and 1 is deselected. `mypy src/meshbowl` exits 0 and both ruff
+commands exit 0.
+
 ## 2026-10-05 — `canon run` counts the posts that keep items of an earlier run
 
 ADR-120. Design in `docs/epics/canonicalizer.md`, section "Re-running". Before this, a

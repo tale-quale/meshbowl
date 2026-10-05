@@ -1238,3 +1238,12 @@ Search it by keyword and read only the matching item. Never read it whole.
     and the line
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 3]** The three unbuilt stages are marked as placeholders in
+  `configs/models.yaml` (ADR-113).
+  - one comment above `dedup_arbiter` that covers `dedup_arbiter`, `editor` and
+    `channel_profiler`: their model `deepseek/deepseek-v4-flash-0731` is a placeholder from
+    before ADR-069, and each stage picks its model by measurement when it is built
+  - no value in the file changes, and no test changes
+  **Done when:** the four checks of `CLAUDE.md` pass, the change to the file is comment
+  lines only, and `CHANGELOG.md` has the entry.
+

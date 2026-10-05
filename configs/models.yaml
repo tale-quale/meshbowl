@@ -109,6 +109,10 @@ stages:
     timeout_s: 240
     total_timeout_s: 240
 
+  # The three stages below, `dedup_arbiter`, `editor` and `channel_profiler`, are not
+  # built yet. Their model `deepseek/deepseek-v4-flash-0731` is a placeholder from
+  # before ADR-069. Each stage picks its model by measurement when it is built
+  # (ADR-113).
   dedup_arbiter:
     model: deepseek/deepseek-v4-flash-0731
     provider_order: [DeepInfra, OpenInference]

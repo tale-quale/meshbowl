@@ -2,15 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** The three unbuilt stages are marked as placeholders in
-  `configs/models.yaml` (ADR-113).
-  - one comment above `dedup_arbiter` that covers `dedup_arbiter`, `editor` and
-    `channel_profiler`: their model `deepseek/deepseek-v4-flash-0731` is a placeholder from
-    before ADR-069, and each stage picks its model by measurement when it is built
-  - no value in the file changes, and no test changes
-  **Done when:** the four checks of `CLAUDE.md` pass, the change to the file is comment
-  lines only, and `CHANGELOG.md` has the entry.
-
 - [ ] **[phase 3]** The `deepseek/deepseek-v4-flash-0731` price row says that it matches no
   pinned endpoint (ADR-115).
   - a comment on that row in the `prices:` block of `configs/models.yaml`: 0.01 / 1.28
