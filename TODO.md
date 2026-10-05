@@ -2,15 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 4]** Copy two library skills into the project (ADR-105). Copy each folder
-  whole: `~/.claude/skills-archive/python-testing-patterns/` to
-  `.claude/skills/python-testing-patterns/`, and
-  `~/.claude/skills-archive/similarity-search-patterns/` to
-  `.claude/skills/similarity-search-patterns/`. No line in `CLAUDE.md`: both descriptions
-  say when to use them.
-  **Done when:** both folders are in `.claude/skills/` with their `SKILL.md` and are
-  committed; a new session in the project then lists them.
-
 - [ ] **[phase 4]** Build `embed run` (ADR-100, ADR-101, ADR-102, ADR-103, ADR-104). Design:
   `docs/epics/embedder.md`; where this item and the design differ, the design wins.
   - `configs/models.yaml`, block `embedder:`: add `revision:

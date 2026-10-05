@@ -980,3 +980,12 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Status 2026-10-04:** measured, the table is in `CHANGELOG.md`. The owner chose to stay
   on DeepInfra.
 
+- [x] **[phase 4]** Copy two library skills into the project (ADR-105). Copy each folder
+  whole: `~/.claude/skills-archive/python-testing-patterns/` to
+  `.claude/skills/python-testing-patterns/`, and
+  `~/.claude/skills-archive/similarity-search-patterns/` to
+  `.claude/skills/similarity-search-patterns/`. No line in `CLAUDE.md`: both descriptions
+  say when to use them.
+  **Done when:** both folders are in `.claude/skills/` with their `SKILL.md` and are
+  committed; a new session in the project then lists them.
+
