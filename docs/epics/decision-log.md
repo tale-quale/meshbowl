@@ -705,7 +705,7 @@ and ADR-063 keeps the news layer as the one authority.
 
 ### ADR-106 — A sweep that stops early records its gap, and later sweeps close it · accepted
 
-**Short:** A sweep that stops before it meets its stored posts writes the gap down, and later sweeps close it with no person involved; any early stop counts — the page limit, a throttle signal, an open breaker, a spent daily budget, a failed fetch; no age limit on a gap; an open gap is not an error; the owner's choice, 2026-10-05. Rejected: all or nothing per channel (a cut sweep wastes its requests, and a gap larger than the page limit fails every time); report only and repair by hand (nobody watches a scheduled sweep).
+**Short:** A sweep that stops before it meets its stored posts writes the gap down, and later sweeps close it with no person involved; any early stop counts — the page limit, a throttle signal, an open breaker, a spent daily budget, a failed fetch; no age limit on a gap; an open gap is not an error; the owner's choice, 2026-10-05. Rejected: all or nothing per channel (a cut sweep wastes its requests, and a gap larger than the page limit fails every time); report only and repair by hand (nobody watches a scheduled sweep). Its assumption that a sweep commits once at its end is changed by ADR-118: a sweep commits after each channel.
 
 Design in `docs/epics/sweep-gap.md`. Built with ADR-107, ADR-108 and ADR-109.
 
@@ -778,7 +778,7 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 ### ADR-109 — A gap with no progress three sweeps in a row is abandoned · accepted
 
-**Short:** A pass 2 page with no posts, or with posts not below the cursor asked for, is no progress: the cursor stays and the gap's stalled count goes up; progress sets it to 0; at 3 the row is deleted, `sweep_gap_abandoned` is logged at warning, and the sweep exits with 1; a failed fetch, an open breaker and a spent budget do not count. Rejected: keeping the gap forever (each sweep would send one request that reads as `empty_page`, open the breaker and skip the channels after it; review objection S2); closing on the first empty page (one answer cannot tell a deleted history from a soft block).
+**Short:** A pass 2 page with no posts, or with posts not below the cursor asked for, is no progress: the cursor stays and the gap's stalled count goes up; progress sets it to 0; at 3 the row is deleted, `sweep_gap_abandoned` is logged at warning, and the sweep exits with 1; a failed fetch, an open breaker and a spent budget do not count. Rejected: keeping the gap forever (each sweep would send one request that reads as `empty_page`, open the breaker and skip the channels after it; review objection S2); closing on the first empty page (one answer cannot tell a deleted history from a soft block). Amended by ADR-119: a page with an HTTP error status is a failed fetch and does not count.
 
 ### ADR-110 — A translated sentence starts the second try · accepted
 
@@ -807,6 +807,22 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 ### ADR-116 — What Alibaba's Qwen3.7 Flash endpoint does with `strict` is not pursued · dropped
 
 **Short:** Decided by the model (Jev 0.68): nothing changes; the endpoint lists `response_format` and not `structured_outputs`, but the code checks every answer against the schema whatever the endpoint does with `strict`, and in `canon_v5` none of the 1,824 answered first calls was rejected. Rejected: turning `structured_outputs` off for the stage; moving the canonicalizer to Qwen3.8 Flash.
+
+### ADR-117 — The unused column `channels.backfilled_to_msg_id` is removed · accepted
+
+**Short:** The unused column `channels.backfilled_to_msg_id` leaves the model with a new migration `0005`; nothing reads or writes it and ADR-107 already refused to reuse it; the owner's choice, 2026-10-05. Rejected: leaving the dead column in place.
+
+### ADR-118 — A sweep commits after each channel · accepted
+
+**Short:** `Collector.sweep` commits after each channel, so an exception loses only the channel it happened in and the gap rows of a channel still commit together with its posts; the exception still stops the sweep; the owner's choice, 2026-10-05; changes the assumption of ADR-106 that a sweep commits once at its end. Rejected: one commit per sweep as before; catching the exception and going on to the next channel.
+
+### ADR-119 — An HTTP error status is a failed fetch for the collector · accepted
+
+**Short:** The collector handles a page with an HTTP status other than 200, 429 and 403 as a failed fetch: the channel's result carries the error `HTTP <status>`, the sweep exits 1, and in pass 2 it does not count against the gap; the owner's choice, 2026-10-05; narrows the "page with no posts" of ADR-109. Rejected: a new throttle signal that opens the breaker (a 404 or a 500 does not prove throttling); leaving it (three such answers in a row abandon a gap).
+
+### ADR-120 — `canon run` counts the posts that keep items of an earlier run · accepted
+
+**Short:** `canon run` counts the posts whose call failed or whose answer was rejected while they still hold items of an earlier run, prints that count in its pass output when it is above 0, and logs each post id; the old items stay; the owner's choice, 2026-10-05. Rejected: deleting the old items on a failure (they are kept on purpose); a run id on `news` (a schema change).
 
 ## Evaluation
 

@@ -2,6 +2,75 @@
 
 ## Now
 
+- [ ] **[phase 0]** The unused column `channels.backfilled_to_msg_id` is removed (ADR-117).
+  - `db/models.py`: delete the column from `Channel`
+  - migration `0005` drops the column; its downgrade adds it back as a nullable
+    `BigInteger`. `0001` is not edited
+  - before the upgrade, count the rows of `public.channels` where the column is not null.
+    **Stop and report** if the count is not 0
+  - `alembic upgrade head` on `public`. A schema made by `corpus load --schema` is built
+    from the models and is not migrated: the old ones keep the column, and nothing reads it
+  - `docs/epics/sweep-gap.md`: the two sentences that name the column, in "What is stored"
+    and in "Out of scope", say that ADR-117 removed it. The decision log is not rewritten
+  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
+  live, `uv run alembic check` exits 0, `public` is at `0005`, and `CHANGELOG.md` has the
+  entry.
+
+- [ ] **[phase 1]** A sweep commits after each channel (ADR-118).
+  - `Collector.sweep`: commit the session after each `collect_channel` returns, before the
+    next channel starts. `collect_channel` itself does not commit, so the posts, the
+    `fetch_log` rows and the gap rows of one channel still commit together
+  - an exception is not caught. It still stops the sweep and reaches the caller, and
+    `session_scope` then rolls back only the channel it happened in
+  - the Redis daily budget is not changed: the requests of the lost channel stay counted
+  - test with the fake adapter: three channels, and the second raises an exception that is
+    not `FetchFailed`, `CircuitOpen` or `BudgetExhausted`. After it the posts and the
+    `fetch_log` rows of the first channel are stored, nothing of the second is, the third
+    was never requested, and the exception reached the caller
+  - `docs/epics/sweep-gap.md`: the section "Transaction" says that a sweep commits once per
+    channel and what an exception now loses; "Out of scope" loses "No change to the one
+    commit per sweep"
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+
+- [ ] **[phase 1]** An HTTP status other than 200, 429 and 403 is a failed fetch for the
+  collector (ADR-119).
+  - `Collector._fetch`: a page whose status is not 200 and that carries no throttle signal
+    is handled like `FetchFailed`. Its `fetch_log` row is written once, `result.error` is
+    its `HTTP <status>` text, and `None` is returned. It is not stored as a page, and
+    `result.pages` does not count it
+  - so pass 1 ends as stopped by the source and pass 2 does not run after it; in pass 2 the
+    gap's cursor and `stalled` stay as they were; the sweep exits 1
+  - 429 and 403 are not changed: they carry a throttle signal. The adapter, the breaker and
+    `corpus capture` are not changed
+  - the comment in `_collect_new_posts` that says an HTTP error status stops the pass
+    through the missing cursor is corrected
+  - tests with the fake adapter: a 500 on the first page of pass 1 gives the error
+    `HTTP 500`, one `fetch_log` row and no gap; a 500 on the second page of pass 1 opens
+    the gap from the last good cursor; a 500 on the page of pass 2, three sweeps in a row,
+    leaves the gap in place with `stalled` at 0; a sweep with such a channel reports it as
+    failed
+  - `docs/epics/sweep-gap.md`: "Stopped by the source" in pass 1, and the sentence of pass 2
+    on what ends the pass with nothing changed, both name an HTTP error status next to the
+    failed fetch
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+
+- [ ] **[phase 3]** `canon run` counts the posts that keep items of an earlier run
+  (ADR-120).
+  - `Canonicalize`: when the first call of a post fails, or its answer is rejected, and the
+    post already has `news` rows, count the post in a new number of `CanonReport` and log
+    `canon_old_items_kept` at warning with the post id. The old items stay, as today
+  - `_print_canon`: when the number is above 0, one more line after the `second try` line:
+    `3 posts keep items of an earlier run`, or `1 post keeps items of an earlier run`
+  - the number can only be above 0 with `--refresh`: a plain run has no post with `news`
+    rows in scope. `--dry-run` is not changed
+  - a failed second call is not counted: that post is written with its first answer
+  - tests with `FakeProvider`: `--refresh` on a post with items whose call fails counts 1,
+    leaves the items as they were and prints the line; the same with a rejected answer; a
+    failed call on a post with no items counts 0 and prints no such line
+  - `docs/epics/canonicalizer.md`, section "Re-running": one or two sentences on the count
+    and the line
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+
 - [ ] **[phase 3]** The three unbuilt stages are marked as placeholders in
   `configs/models.yaml` (ADR-113).
   - one comment above `dedup_arbiter` that covers `dedup_arbiter`, `editor` and
@@ -22,23 +91,6 @@
   lines only, and `CHANGELOG.md` has the entry.
 
 ## Discovered
-
-- [phase 0] [owner] `channels.backfilled_to_msg_id` is in the model and in migration `0001`, and
-  nothing reads or writes it. Searched on 2026-10-05: `db/models.py:88` and
-  `0001_initial.py:65` are its only two places.
-
-- [phase 1] [owner] A sweep commits once, after its last channel: `cmd_sweep` holds one
-  `session_scope` around the whole sweep. An exception in one channel rolls back the posts
-  and the `fetch_log` rows of every channel of that sweep, while the requests stay counted
-  in the Redis daily budget. Read from the code on 2026-10-05; not observed in a run.
-
-- [phase 1] [owner] An HTTP status other than 200, 429 and 403 gives a page with no posts and no
-  throttle signal (`_error_page` in `tme_web.py`; `ThrottleDetector._signal` names only 429
-  and 403). `docs/epics/sweep-gap.md` names no ending for it: it says a page without posts
-  is always `empty_page`. As built on 2026-10-05, pass 1 ends on it like a stop by the
-  source, and pass 2 counts it as no progress, so three in a row on one gap abandon that
-  gap. The channel's result stays `ok` and the sweep exits 0, as before the change. Read
-  from the code; not observed in a run.
 
 - [phase 9] [design] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open
@@ -67,18 +119,6 @@
   over this table in phase 9, and per-run attribution by clock alone breaks as soon as
   two runs overlap — which ADR-030's own 30-minute sweep and 10-minute metrics worker
   will do. `ref_table`/`ref_id` identify the object a call was about, not the run.
-
-
-- [phase 3] [owner] A post whose call fails keeps the `news` rows an earlier run wrote, and
-  nothing marks the corpus as mixed. `replace_news` only deletes inside the successful
-  path, deliberately: "a transport failure is not evidence that the old answer was
-  wrong". The consequence showed up here — after the first bounded run, one item on post
-  43 was still output from the earlier *uncapped* run, so the export held 1,460 items
-  from two configurations and a fresh run from empty would have produced 1,459. It was
-  deleted by hand to make the measurement uniform. There is no flag, no counter and no
-  query that would have surfaced it; it was found by comparing a row's `created_at`
-  against the run's start. It matters more now: ADR-072's gates are queries over whatever is
-  in the schema, so a silently mixed corpus selects the wrong posts to probe.
 
 
 - [phase 8] [design] 18 tag candidates already clear ADR-020's promotion bar of five items from
