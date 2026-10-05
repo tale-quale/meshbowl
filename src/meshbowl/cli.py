@@ -158,7 +158,8 @@ def _print_sweep(report: SweepReport) -> None:
         status = result.skipped or result.error or ",".join(result.throttle_signals) or "ok"
         status = ", ".join([status, *_gap_notes(result)])
         name = result.canonical or result.requested
-        alias = f" (as {result.requested})" if result.canonical != result.requested else ""
+        named_otherwise = result.canonical is not None and result.canonical != result.requested
+        alias = f" (as {result.requested})" if named_otherwise else ""
         print(
             f"{name}{alias}: {result.pages} page(s), {result.posts_seen} posts, "
             f"+{result.inserted} new, ~{result.updated} updated  [{status}]"

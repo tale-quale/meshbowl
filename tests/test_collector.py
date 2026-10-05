@@ -1307,6 +1307,38 @@ def test_the_sweep_lines_show_an_open_a_closed_and_an_abandoned_gap(
     )
 
 
+def test_the_sweep_line_names_no_alias_for_a_channel_that_no_page_named(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A channel stopped before its first page has no canonical name (ADR-121)."""
+    report = SweepReport(
+        started_at=NOW,
+        finished_at=NOW,
+        channels=[ChannelResult(requested="provod", error="fetch_failed")],
+    )
+
+    _print_sweep(report)
+
+    line = capsys.readouterr().out.splitlines()[0]
+    assert line.startswith("provod: 0 page(s)")
+    assert "(as" not in line
+
+
+def test_the_sweep_line_names_the_alias_when_a_page_named_the_channel_differently(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    report = SweepReport(
+        started_at=NOW,
+        finished_at=NOW,
+        channels=[ChannelResult(requested="old_name", canonical="new_name", pages=1)],
+    )
+
+    _print_sweep(report)
+
+    line = capsys.readouterr().out.splitlines()[0]
+    assert line.startswith("new_name (as old_name): 1 page(s)")
+
+
 async def test_the_sweep_command_exits_0_with_an_open_gap_and_says_when_it_closed(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-10-05 — The sweep line names no alias for a channel that no page named
+
+ADR-121. Before this, a channel that stopped before its first page printed
+`provod (as provod): 0 page(s)`. That reads as an alias, and there is none.
+
+- `_print_sweep`: ` (as <requested>)` is added only when a page named the channel and that
+  name differs from the requested one. With no canonical name the line starts with the
+  requested name alone.
+
+Two new tests in `tests/test_collector.py`. The first fails without the change: a result
+with no canonical name and an error prints a line that starts with `provod: 0 page(s)` and
+holds no `(as`. The second keeps the alias for a result whose canonical name differs.
+
+538 tests pass, up from 536, and 1 is deselected. `mypy src/meshbowl` exits 0 and both ruff
+commands exit 0.
+
 ## 2026-10-05 — The `deepseek/deepseek-v4-flash-0731` price row says that it matches no pinned endpoint
 
 ADR-115. A comment on that row in the `prices:` block of `configs/models.yaml`. It says

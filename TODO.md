@@ -2,17 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 1]** The sweep line names no alias for a channel that no page named
-  (ADR-121).
-  - `_print_sweep` in `cli.py`: add ` (as <requested>)` only when `canonical` is set and
-    differs from `requested`. With `canonical` `None` the line starts with the requested
-    name alone
-  - tests in `tests/test_collector.py`, next to the existing `_print_sweep` test: a
-    `ChannelResult` with `requested="provod"`, no `canonical` and an error prints a line
-    that starts with `provod: 0 page(s)` and holds no `(as`; a result whose `canonical`
-    differs from `requested` still prints ` (as <requested>)`
-  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
-
 - [ ] **[phase 3]** `canon run` counts the second calls that failed (ADR-124).
   - `Canonicalize` in `pipeline/canon.py`: when the second call of a post fails, count it in
     a new number of `CanonReport`. The post is written with its first answer and
