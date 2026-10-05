@@ -1,5 +1,40 @@
 # Changelog
 
+## 2026-10-05 — An HTTP error status is a failed fetch for the collector
+
+ADR-119. Design in `docs/epics/sweep-gap.md`, parts "Pass 1" and "Pass 2". Before this, a
+page with a status like 404 or 500 was stored as a page with no posts. The channel's result
+had no error, so the sweep exited 0. In pass 2 it counted as no progress, so three such
+answers in a row abandoned a gap.
+
+### What changed
+
+- `Collector._fetch`: a page whose status is not 200 and that carries no throttle signal is
+  handled like `FetchFailed`. Its `fetch_log` row is written once, `result.error` is its
+  `HTTP <status>` text, and `None` is returned. It is not stored as a page, and
+  `result.pages` does not count it.
+- So pass 1 ends as stopped by the source and pass 2 does not run after it. In pass 2 the
+  gap's cursor and `stalled` stay as they were. The sweep exits 1.
+- 429 and 403 are not changed: they carry a throttle signal. The adapter, the breaker and
+  `corpus capture` are not changed.
+- The comment in `_collect_new_posts` on a page without a cursor is corrected.
+- `docs/epics/sweep-gap.md`: "Stopped by the source" in pass 1, and the sentence of pass 2
+  on what ends the pass with nothing changed, both name an HTTP error status.
+
+### The tests
+
+Four new tests with the fake adapter. All four fail without the change.
+
+- A 500 on the first page of pass 1 gives the error `HTTP 500`, one `fetch_log` row and no
+  gap. Pass 2 makes no request after it.
+- A 500 on the second page of pass 1 opens the gap from the last good cursor.
+- A 500 on the page of pass 2, three sweeps in a row, leaves the gap in place with
+  `stalled` at 0.
+- The `sweep` command exits 1 for such a channel and reports it as failed.
+
+532 tests pass, up from 528, and 1 is deselected. `mypy src/meshbowl` exits 0 and both
+ruff commands exit 0.
+
 ## 2026-10-05 — A sweep commits after each channel
 
 ADR-118. Design in `docs/epics/sweep-gap.md`, section "Transaction". Before this, a sweep

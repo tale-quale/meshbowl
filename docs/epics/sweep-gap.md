@@ -96,8 +96,10 @@ Unchanged in what it fetches: from the newest page back. It ends in one of three
   post with id `H` may have been deleted from the channel. A page that finishes the pass is
   finished even when it is also the last allowed page.
 - **Cut by the page limit.** The allowed pages are used and the cursor is still above `H`.
-- **Stopped by the source.** A throttle signal on a page, an open breaker, a spent budget
-  or a failed fetch.
+- **Stopped by the source.** A throttle signal on a page, an open breaker, a spent budget,
+  a failed fetch or an HTTP error status. An HTTP status other than 200, 429 and 403
+  carries no throttle signal, and the collector handles it as a failed fetch (ADR-119):
+  the page is not stored, and the channel's result carries the error `HTTP <status>`.
 
 A gap opens when all three hold:
 
@@ -133,8 +135,9 @@ for and `f` the floor of the gap:
 | has no posts, or `next_before >= c` | **no progress**: the cursor stays, `stalled` goes up by one, the pass ends |
 
 A throttle signal on a page ends the pass after the row above was applied. An open
-breaker, a spent budget or a failed fetch ends the pass with nothing changed: none of the
-three says anything about the gap, so `stalled` stays as it was.
+breaker, a spent budget, a failed fetch or an HTTP error status ends the pass with nothing
+changed: none of the four says anything about the gap, so `stalled` stays as it was
+(ADR-119).
 
 ### The page limit
 

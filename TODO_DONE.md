@@ -1199,3 +1199,25 @@ Search it by keyword and read only the matching item. Never read it whole.
     commit per sweep"
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 1]** An HTTP status other than 200, 429 and 403 is a failed fetch for the
+  collector (ADR-119).
+  - `Collector._fetch`: a page whose status is not 200 and that carries no throttle signal
+    is handled like `FetchFailed`. Its `fetch_log` row is written once, `result.error` is
+    its `HTTP <status>` text, and `None` is returned. It is not stored as a page, and
+    `result.pages` does not count it
+  - so pass 1 ends as stopped by the source and pass 2 does not run after it; in pass 2 the
+    gap's cursor and `stalled` stay as they were; the sweep exits 1
+  - 429 and 403 are not changed: they carry a throttle signal. The adapter, the breaker and
+    `corpus capture` are not changed
+  - the comment in `_collect_new_posts` that says an HTTP error status stops the pass
+    through the missing cursor is corrected
+  - tests with the fake adapter: a 500 on the first page of pass 1 gives the error
+    `HTTP 500`, one `fetch_log` row and no gap; a 500 on the second page of pass 1 opens
+    the gap from the last good cursor; a 500 on the page of pass 2, three sweeps in a row,
+    leaves the gap in place with `stalled` at 0; a sweep with such a channel reports it as
+    failed
+  - `docs/epics/sweep-gap.md`: "Stopped by the source" in pass 1, and the sentence of pass 2
+    on what ends the pass with nothing changed, both name an HTTP error status next to the
+    failed fetch
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+

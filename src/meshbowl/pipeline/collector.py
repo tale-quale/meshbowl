@@ -546,24 +546,35 @@ class Collector:
     async def _fetch(
         self, result: ChannelResult, before: int | None, channel: Channel | None
     ) -> ChannelPage | None:
-        """One page, or ``None`` when no request may go out or none was answered.
+        """One page, or ``None`` when no request may go out, none was answered, or
+        the answer was an HTTP error status.
 
-        ``result`` then says which of the three it was. A failed fetch still leaves
+        ``result`` then says which of the four it was. A failed fetch still leaves
         its ``fetch_log`` row.
         """
         try:
-            return await self._adapter.fetch_page(result.requested, before)
+            page = await self._adapter.fetch_page(result.requested, before)
         except CircuitOpen as exc:
             result.skipped = f"circuit_open:{exc.retry_after_s:.0f}s"
+            return None
         except BudgetExhausted as exc:
             result.skipped = f"budget_exhausted:{exc.spent}"
+            return None
         except FetchFailed as exc:
-            await log_fetch(
-                self._session,
-                exc.outcome,
-                channel_id=channel.id if channel is not None else None,
-            )
-            result.error = exc.outcome.error
+            failed = exc.outcome
+        else:
+            if page.outcome.status_code == 200 or page.outcome.throttle_signal:
+                return page
+            # An HTTP error status without a throttle signal, so not a 429 or a 403:
+            # a 404 or a 500 does not prove throttling, and it says nothing about a
+            # gap either. It is a failed fetch, not a page (ADR-119).
+            failed = page.outcome
+        await log_fetch(
+            self._session,
+            failed,
+            channel_id=channel.id if channel is not None else None,
+        )
+        result.error = failed.error
         return None
 
     async def _store(self, result: ChannelResult, channel: Channel, page: ChannelPage) -> None:
@@ -607,9 +618,10 @@ class Collector:
             cursor = page.next_before
             if cursor is not None:
                 before = cursor
-            # A page without posts gives no cursor to go on from. A 200 without
-            # posts always carries a throttle signal; an HTTP error status is the
-            # one answer that does not, and it stops the pass the same way.
+            # A page without posts gives no cursor to go on from, and it always
+            # carries a throttle signal: a 200 without posts, a 429 and a 403 all
+            # do. An HTTP error status without one never gets here: ``_fetch``
+            # handles it as a failed fetch (ADR-119).
             if page.outcome.throttle_signal or cursor is None:
                 stopped_by_source = True
                 break

@@ -24,6 +24,7 @@ from meshbowl.cli import _print_sweep, build_parser, cmd_sweep
 from meshbowl.db.models import Channel, ChannelAlias, ChannelGap, FetchLog, Post
 from meshbowl.pipeline.collector import (
     GAP_ABANDONED,
+    GAP_STALLED_LIMIT,
     ChannelResult,
     Collector,
     SeedChannel,
@@ -1443,3 +1444,86 @@ async def test_an_exception_in_one_channel_keeps_the_channels_before_it(
     assert await count(session, FetchLog) == 2
     assert channels["second"].asked == [None, 6]
     assert channels["third"].asked == []
+
+
+# -- an HTTP error status is a failed fetch (ADR-119)
+
+
+def server_error(channel: FakeChannel, request: httpx.Request, before: int | None):
+    """An HTTP error status that carries no throttle signal, unlike a 429 or a 403."""
+    return httpx.Response(500, text="internal server error")
+
+
+async def http_error_rows(session: AsyncSession) -> list[tuple[int | None, str | None]]:
+    """Every `fetch_log` row of an HTTP 500, as (status, throttle signal)."""
+    rows = await session.execute(
+        select(FetchLog.status_code, FetchLog.throttle_signal).where(FetchLog.error == "HTTP 500")
+    )
+    return [tuple(row) for row in rows]
+
+
+async def test_an_http_error_on_the_first_page_is_a_failed_fetch_and_opens_nothing(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 20)
+    channel.on_request(1, server_error)
+
+    result = await sweep(session, channel, pages=3)
+
+    assert result.error == "HTTP 500"
+    assert result.pages == 0
+    # Pass 1 was stopped by the source, so pass 2 made no request after it.
+    assert channel.asked == [None]
+    assert await http_error_rows(session) == [(500, None)]
+    assert await gaps(session) == []
+
+
+async def test_an_http_error_on_the_second_page_opens_a_gap_at_the_last_good_cursor(
+    session: AsyncSession,
+) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 20)
+    channel.on_request(2, server_error)
+
+    result = await sweep(session, channel, pages=3)
+
+    assert result.error == "HTTP 500"
+    assert result.pages == 1
+    assert channel.asked == [None, 16]
+    assert await http_error_rows(session) == [(500, None)]
+    assert await gaps(session) == [(16, 5, 0)]
+
+
+async def test_three_http_errors_in_pass_two_leave_the_gap_and_its_stalled_count(
+    session: AsyncSession,
+) -> None:
+    """Three empty pages in a row abandon a gap (ADR-109). Three HTTP errors do not."""
+    channel = await channel_with_a_gap(session)
+
+    errors = []
+    for _ in range(GAP_STALLED_LIMIT):
+        channel.on_request(2, server_error)
+        errors.append((await sweep(session, channel)).error)
+
+    assert errors == ["HTTP 500"] * GAP_STALLED_LIMIT
+    # Each sweep finished pass 1 on its first page and then asked for the gap.
+    assert channel.asked == [None, 11] * GAP_STALLED_LIMIT
+    assert await gaps(session) == [(11, 5, 0)]
+
+
+async def test_the_sweep_command_exits_1_after_an_http_error(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.on_request(1, server_error)
+    sweep_command_over(monkeypatch, session, channel)
+
+    code = await cmd_sweep([channel.username], 1, False)
+    out = capsys.readouterr().out
+
+    assert code == 1
+    # No page named the channel, so its line does not start the way `channel_line` expects.
+    line = next(line for line in out.splitlines() if "page(s)" in line)
+    assert line.endswith(": 0 page(s), 0 posts, +0 new, ~0 updated  [HTTP 500]")
+    assert "1 failed, 0 with an open gap" in out
