@@ -1284,3 +1284,9 @@ Search it by keyword and read only the matching item. Never read it whole.
     on the count and the line
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 5]** The comment above `dedup_arbiter` names Jev as a candidate (ADR-122).
+  - `configs/models.yaml`: the comment block above `dedup_arbiter` gains one line. It says
+    Jev is a candidate to measure for `dedup_arbiter` when the arbiter is built (ADR-122)
+  - no model, provider or other value of the file changes
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+

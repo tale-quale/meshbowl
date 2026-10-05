@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-10-05 — The comment above `dedup_arbiter` names Jev as a candidate
+
+ADR-122. One more line in the comment block above `dedup_arbiter` in `configs/models.yaml`.
+It says that Jev is a candidate to measure for `dedup_arbiter` when the arbiter is built.
+
+The change is 1 comment line. No value in the file changes, and no test changes.
+
+544 tests pass, as before, and 1 is deselected. `mypy src/meshbowl` exits 0 and both ruff
+commands exit 0.
+
 ## 2026-10-05 — `canon run` counts the second calls that failed
 
 ADR-124. Design in `docs/epics/canonicalizer.md`, section "The second try (ADR-094)".
