@@ -8,8 +8,9 @@ file is the design. The items it reads are written by the canonicalizer
 
 **Built, 2026-10-04:** the command `embed run`, in `src/meshbowl/pipeline/embedder.py` and
 `cli.py`, with its tests in `tests/test_embedder.py`. **Made, 2026-10-05:** the frozen-corpus
-run; every item of `canon_v4` has a vector, and the real-model test passes. **Not made
-yet:** the live channel.
+run; every item of `canon_v4` has a vector, and the real-model test passes. The live
+channel too: `kod_ru` has 123 posts over 8 days in `public`, and its 164 items all have a
+vector. Phase 4 is done. The numbers of both runs are in `CHANGELOG.md`.
 
 ---
 

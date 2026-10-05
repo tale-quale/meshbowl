@@ -77,7 +77,7 @@ ADR-094 gives a post with an unverified quote a second try on DeepSeek V4.1 Flas
 Flash stays the model for every post (ADR-095). Shipped 2026-10-04, corpus re-run in
 `canon_v4`: 1,593 items, 99.9% verified, `domain=other` 37.5%, second calls $0.0358.
 
-## Phase 4 — Vertical slice · next
+## Phase 4 — Vertical slice · done
 
 Crawl and canonicalize exist, so the phase is one command, `embed run`: Qwen3-Embedding-0.6B
 over canonical sentences, local, stored with model and revision. Design in
@@ -86,7 +86,10 @@ over canonical sentences, local, stored with model and revision. Design in
 **Done when:** every item of `canon_v4` has a vector, and one channel's week has gone
 sweep → canonicalize → embed in the working database.
 
-## Phase 5 — Clustering and ranking
+Measured 2026-10-05: 1,593 vectors in `canon_v4`; median cosine 0.83 for linked pairs, 0.22
+for all pairs. Live: `kod_ru`, 123 posts over 8 days, 164 items, all with a vector, $0.0098.
+
+## Phase 5 — Clustering and ranking · next
 
 - Hard signals: forward origin, shared links, arxiv, github, domain+slug
 - Vector clustering over a 7–10 day window in pgvector

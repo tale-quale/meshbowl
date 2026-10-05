@@ -1,5 +1,38 @@
 # Changelog
 
+## 2026-10-05 — One live channel went sweep, canonicalize, embed in `public`
+
+ADR-099. `kod_ru` now has 8 days of posts in the working database, and every item of them
+has a vector. This closes phase 4. No code changed.
+
+### The steps
+
+| Step | Result |
+|---|---|
+| `alembic upgrade head` | `public` went from `0002` to `0003` |
+| `facets seed` | 39 values in 4 axes, 15 aliases |
+| `sweep --channel kod_ru --pages 60 --backfill` | 6 pages, 116 posts seen, 103 new, 13 updated, 26 s |
+| `canon run --channel kod_ru --dry-run` | 123 posts, estimated $0.0124 |
+| `canon run --channel kod_ru --max-usd 0.25` | 123 posts, 164 items, cost $0.0098, 67 s |
+| `embed run --channel kod_ru` | 164 items embedded on `cpu`, 37 s, 4.5 items a second |
+
+### The numbers
+
+- **Pages:** 6, so the page budget of 60 did not cut the sweep. The stop rule did not fire.
+- **Posts stored:** 123 for `kod_ru`: the 20 from before and 103 new ones.
+- **First and last post:** 2026-09-27 09:44 UTC and 2026-10-05 13:09 UTC, a span of 8 days.
+- **Items:** 164, from 115 posts. 8 posts gave no item. 1.33 items per post.
+- **Items with a vector:** 164 of 164, all on `Qwen/Qwen3-Embedding-0.6B@97b0c614be4d`.
+- **Cost of the `canon run`:** $0.0098. That is 123 first calls for $0.0096 and 2 second
+  calls for $0.0003, by `llm_calls`. The dry run had estimated $0.0124.
+
+Also from the `canon run`: every quote verified (100.0%), 2 posts got a second try and both
+answers were accepted, `domain=other` is 18.3% of the items, and no call failed. Three
+calls met an HTTP 429 from the provider and succeeded on a retry.
+
+`public` holds no items of the other channels, so its totals line is the same as the
+channel's: `schema total: 164 items, 164 with a vector, 0 on another model`.
+
 ## 2026-10-05 — The frozen corpus is embedded, and the vectors are sound
 
 ADR-099, ADR-104. Every item of `canon_v4` has a vector: 1,593 of 1,593, all on

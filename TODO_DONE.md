@@ -1039,3 +1039,19 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the totals line reads 1593 items, 1593 with a vector, 0 on another model,
   the numbers are in `CHANGELOG.md`, and no stop rule fired.
 
+- [x] **[phase 4]** Run one live channel end to end in `public` (ADR-099). Only after the
+  item above is closed. Steps and reasons: the design, section "Live channel".
+  - `alembic upgrade head` (`public` is at `0002`; `0003` adds one nullable column), then
+    `facets seed`
+  - `sweep --channel kod_ru --pages 60 --backfill`
+  - **stop and report** if the sweep reports 60 pages for `kod_ru`: it was cut by the
+    budget, and a second sweep cannot close the gap. Do not sweep again
+  - `canon run --channel kod_ru --dry-run`, then `canon run --channel kod_ru --max-usd 0.25`
+  - `embed run --channel kod_ru`
+  - record in `CHANGELOG.md`: pages, posts stored, the first and last post date, items,
+    items with a vector, and the cost of the `canon run`
+  - `PLAN.md`: mark phase 4 done, with the measured numbers in one or two lines
+  **Done when:** the sweep used fewer than 60 pages, the stored `kod_ru` posts span at
+  least seven days, the channel has items, none of its items is without a vector, and the
+  numbers are in `CHANGELOG.md`.
+

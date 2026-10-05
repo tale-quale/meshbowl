@@ -676,34 +676,6 @@ and ADR-063 keeps the news layer as the one authority.
 
 **Short:** Phase 4 is done when every item of `canon_v4` has a vector and one channel's week has gone `sweep` → `canon run` → `embed run` in `public`; the owner's choice. Rejected: the frozen corpus only (the live path on the working database stays unproven until phase 9); one live channel only, as `PLAN.md` said (phase 5 would have to embed the corpus before it could start).
 
-**Understanding.** One new command, `embed run`, turns each item's canonical sentence into
-a vector. It exists because phase 5 groups items by vector distance. It is for the owner,
-by hand; a schedule comes in phase 9. The model is Qwen3-Embedding-0.6B, local, over the
-canonical sentence only (ADR-016). Crawl, canonicalize, the three `news` columns and the
-HNSW index already exist, so the embed step is the whole phase. Not in scope: clustering,
-thresholds, facet centroids, a scheduler, the Docker image.
-
-**Assumptions the owner confirmed, 2026-10-04.** CPU for now, because the locked Windows
-`torch` wheel has no CUDA. The libraries stay in the optional `embed` extra. The model
-revision is pinned and stored. No instruction text. Every item is embedded, `domain=other`
-too. Replay is not byte-identical. Vectors live only in the database. The live channel is
-`kod_ru`. The live run costs about 2 cents. Facet centroids wait for phase 8. No scheduler
-and no Docker change. `PLAN.md` phase 4 is rewritten.
-
-**Review, 2026-10-04.** One Skeptic pass over `docs/epics/embedder.md`, 12 objections;
-verdict REVISE, approved by the owner. Accepted: the type check can differ with and
-without the extra (ADR-101); the soundness check could not fail (ADR-104); the live "done"
-rule could be impossible and a cut sweep cannot be repaired (page budget 60 and a stop
-rule); unbounded spend in `public` (`--max-usd 0.25`); the label omitted things that change
-a vector (the label rule, ADR-101); behaviour with nothing in scope, and `--refresh` and
-resume, were unstated (ADR-100); the real-model test would slow every `pytest` (ADR-104);
-the revision was a placeholder and the sample timing read as a measurement. Also accepted:
-no worker thread, and the `normalize` key removed. Rejected: "the export breaks after
-embedding" (`export_news` writes a fixed field list, checked); "one bad vector blocks later
-runs" (the stop is kept, ADR-100); "no hint is unproven" (phase 5 owns that test); removing
-`--limit` and `device: auto` (a trial run needs the first, the config already has the
-second); "the sweep needs a Telegram login" (it reads the public web page).
-
 ### ADR-100 — `embed run` is its own command, with a fixed list and a commit per batch · accepted
 
 **Short:** `embed run [--schema] [--channel] [--limit] [--refresh]` embeds items whose vector is null or whose label `IS DISTINCT FROM` the configured one; the id list is read once at the start; each batch is an `UPDATE` by id and its own commit; nothing in scope loads no model and exits 0; a vector of the wrong size, with a non-finite number or not of length 1 stops the run and writes nothing of its batch. Rejected: a command that chains crawl, canonicalize and embed (the schedule is phase 9); re-reading the scope per batch (`--refresh` would not end); skipping a bad vector (a wrong vector stored is worse than a stopped run); a worker thread for the model call (nothing else runs on the loop).
