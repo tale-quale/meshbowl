@@ -2,9 +2,26 @@
 
 ## Now
 
+- [ ] **[phase 1]** The sweep line names no alias for a channel that no page named
+  (ADR-121).
+  - `_print_sweep` in `cli.py`: add ` (as <requested>)` only when `canonical` is set and
+    differs from `requested`. With `canonical` `None` the line starts with the requested
+    name alone
+  - tests in `tests/test_collector.py`, next to the existing `_print_sweep` test: a
+    `ChannelResult` with `requested="provod"`, no `canonical` and an error prints a line
+    that starts with `provod: 0 page(s)` and holds no `(as`; a result whose `canonical`
+    differs from `requested` still prints ` (as <requested>)`
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+
+- [ ] **[phase 5]** The comment above `dedup_arbiter` names Jev as a candidate (ADR-122).
+  - `configs/models.yaml`: the comment block above `dedup_arbiter` gains one line. It says
+    Jev is a candidate to measure for `dedup_arbiter` when the arbiter is built (ADR-122)
+  - no model, provider or other value of the file changes
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+
 ## Discovered
 
-- [phase 9] [design] The token bucket is per process; the breaker and the daily budget
+- [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open
   breaker and the request budget are shared across processes, but
   `TokenBucket(rate, burst)` is plain in-memory state. One crawler at a time
@@ -14,7 +31,7 @@
   prevent, arrived at from the process side instead.
 
 
-- [phase 5] [design] Every sweep parses views and per-emoji reactions and then discards
+- [phase 5] [owner] Every sweep parses views and per-emoji reactions and then discards
   them: the snapshot worker of ADR-008/ADR-030 that would write `post_metrics` does
   not exist, and `posts` has nowhere to put them. Ranking needs `z_er` and
   `z_velocity` from that table, so the first `+1h` samples are being lost for
@@ -23,7 +40,7 @@
   ADR-106 is first seen days after it was published, so it has no early sample at all.
 
 
-- [phase 9] [design] `llm_calls` has no run identifier, so "what did this run cost" can only be
+- [phase 9] [owner] `llm_calls` has no run identifier, so "what did this run cost" can only be
   asked as a timestamp range. Measuring the corpus run needed
   `WHERE created_at >= <start>` to exclude 16 rows from an abandoned DeepSeek run and 8
   from a pre-flight check in the same schema, and the first reading taken without that
@@ -33,16 +50,11 @@
   will do. `ref_table`/`ref_id` identify the object a call was about, not the run.
 
 
-- [phase 8] [design] 18 tag candidates already clear ADR-020's promotion bar of five items from
+- [phase 8] [owner] 18 tag candidates already clear ADR-020's promotion bar of five items from
   three channels, out of 124 proposed, and the largest has 127 items from 9 channels.
   The admin queue that would decide them is phase 8 work, so the evidence is piling up
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
-
-
-- [phase 5] [design] Jev fits the clustering arbiter of ADR-017 — "are these two items the same
-  event?" is a single `noul` question with a calibrated probability. The arbiter currently
-  names `deepseek/deepseek-v4-flash-0731` (see the entry above on its 10x output rate).
 
 
 - [phase 3] [owner] The model writes `industry` values into `domain`. In the raw answers of the
@@ -62,27 +74,20 @@
   no single correct row. Observed 2026-10-04 while pricing the probe arms.
 
 
-- [phase 3] [design] Between `canon_v2` and `canon_v3`, 48 posts stopped producing items and 30
+- [phase 3] [owner] Between `canon_v2` and `canon_v3`, 48 posts stopped producing items and 30
   started: empty answers rose from 403 to 421 and `domain=other` from 35.2% to 37.0%, while
   the item total moved from 1,566 to 1,575. Lost posts by channel: `provod` 11, `whackdoor`
   10, `exploitex` 7. `whackdoor/31577` (the Free Upscaler service) had one item in
   `canon_v2` and has an empty answer in `canon_v3`. Whether rule 9, the missing links or
   run-to-run variation moved them was not measured. Observed 2026-10-03.
+  Measured 2026-10-05: 29 of the 48 still have no item in `canon_v5`, `whackdoor/31577`
+  among them; between `canon_v3` and `canon_v5` 33 posts stopped producing items and 30
+  started.
 
 
-- [phase 8] [design] Jev fits the query parser of ADR-025 — mapping a user query to one of ~10
-  catalogue topics is a `choice` question, and its confidence is the threshold ADR-025
-  serves a cached digest against.
-
-- [phase 3] [design] A failed second call is never tried again by a plain `canon run`. The post
+- [phase 3] [owner] A failed second call is never tried again by a plain `canon run`. The post
   is written with its first answer, so it has `news` rows and is out of scope; only
   `--refresh` reaches it. In the `sail_research` run of 2026-10-04, 17 second calls failed
   on a local DNS error (`getaddrinfo failed`) and their posts kept a null `fragment` until
   a `--refresh` pass. Such a failure is also not in `skipped` or `failures` of the report;
   it is only a `canon_second_call_failed` log line and an `llm_calls` error row.
-
-- [phase 1] The sweep line of a channel that no page named reads `provod (as provod): 0
-  page(s), ...`. `_print_sweep` in `cli.py` adds ` (as <requested>)` when `canonical` differs
-  from `requested`, and `canonical` is `None` after a stop before the first page: an open
-  breaker, a spent budget, a failed fetch, and since ADR-119 an HTTP error status. Observed
-  2026-10-05 while testing ADR-119.

@@ -649,6 +649,18 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 **Short:** `canon run` counts the posts whose call failed or whose answer was rejected while they still hold items of an earlier run, prints that count in its pass output when it is above 0, and logs each post id; the old items stay; the owner's choice, 2026-10-05. Rejected: deleting the old items on a failure (they are kept on purpose); a run id on `news` (a schema change).
 
+### ADR-121 — The sweep line names no alias for a channel that no page named · accepted
+
+**Short:** Decided by the model: `_print_sweep` adds ` (as <requested>)` only when a page named the channel and that name differs from the requested one; a channel stopped before its first page prints its requested name alone. Rejected: leaving it (`provod (as provod)` reads as an alias that does not exist).
+
+### ADR-122 — Jev is a candidate for the clustering arbiter, measured when the arbiter is built · accepted
+
+**Short:** Decided by the model (Jev 0.70): no model change now; the comment above `dedup_arbiter` in `configs/models.yaml` gains one line that names Jev as a candidate to measure when the arbiter is built, which is when ADR-113 says the stage picks its model. Rejected: moving the arbiter to Jev now (no prompt and no labelled pairs exist to measure it against).
+
+### ADR-123 — Jev is a candidate for the query parser, and nothing changes now · dropped
+
+**Short:** Decided by the model (Jev 0.78): nothing changes now; the query parser is phase 8 work and has no stage or prompt yet, so this decision records Jev as a candidate to measure when the parser is built. Rejected: fixing Jev as the parser's model now (no queries to measure it on).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
