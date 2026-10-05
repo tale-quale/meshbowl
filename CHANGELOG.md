@@ -1,5 +1,47 @@
 # Changelog
 
+## 2026-10-05 — The live `kod_ru` items of `public` are on the new prompt
+
+ADR-112. Design in `docs/epics/canonicalizer.md`, part "The live channel". The cold run
+into `canon_v5` passed its stop rules, so `kod_ru` in `public` was canonicalized again and
+embedded. No code changed.
+
+### The steps
+
+| Step | Result |
+|---|---|
+| `canon run --channel kod_ru --refresh --dry-run` | 123 posts, estimated $0.0125 |
+| `canon run --channel kod_ru --refresh` | 123 posts, 115 called, 9 cached, 159 items, cost $0.0092, 51 s |
+| `embed run` | 159 items embedded on `cpu`, 57 s, 2.8 items a second |
+
+The pass line: `second try: 1 posts (0 for language), 1 accepted; 0 sentences still not
+Russian`.
+
+### The numbers
+
+| | Before | After |
+|---|---|---|
+| Items | 164 | **159** |
+| Posts that gave an item | 115 of 123 | **111 of 123** |
+| Sentences with no Cyrillic letter | 3 | **0** |
+| Posts tried again | 2 | **1** |
+| Posts tried again for language | not built | **0** |
+| Second answers accepted | 2 | **1** |
+| Verified fragments | 100.0% | **100.0%** |
+| `domain=other` | 18.3% | **12.6%** |
+| Items with a vector | 164 of 164 | **159 of 159** |
+
+- **Cost:** $0.0092, all of it 115 real first calls, by `public.llm_calls`.
+- **From the cache:** 8 first calls and the one second call. The frozen corpus holds the
+  same posts with the same prompt, so the run into `canon_v5` had paid for them.
+- **Failed calls:** none. The run reported no failed call, and `public.llm_calls` got no
+  `error` row of any stage. So the command ran once.
+- The run removed 5 pending tag candidates that no item proposes any more.
+- The other 13 channels of `public` were not touched. They hold no items, as before.
+
+The totals line of `embed run`: `schema total: 159 items, 159 with a vector, 0 on another
+model`.
+
 ## 2026-10-05 — Rule 3 names Russian, and `canon_v5` has no English sentence
 
 ADR-111, ADR-112. Design in `docs/epics/canonicalizer.md`, section "The language check".

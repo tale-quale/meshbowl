@@ -2,21 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** The live `kod_ru` items of `public` move to the new prompt (ADR-112).
-  Only after the item above is closed with no stop rule fired. Design:
-  `docs/epics/canonicalizer.md`, section "The language check", part "The live channel".
-  - count the sentences with no Cyrillic letter in `public.news` before (3 on 2026-10-05)
-  - `canon run --channel kod_ru --refresh`, then `embed run`, both in `public`. Never
-    without `--channel kod_ru`: the other 13 channels of `public` are not canonicalized and
-    stay so (ADR-099)
-  - if the run reports a failed call, or `public.llm_calls` gets an `error` row of stage
-    `canonicalizer_retry`, run the same `canon run` again; the cache makes every other post
-    free
-  - record in `CHANGELOG.md`: items before and after, posts tried again in total and for
-    language, cost, and the count of sentences with no Cyrillic letter after
-  **Done when:** the last `canon run` reports no failed call, every item of `public` has a
-  vector, and the numbers are in `CHANGELOG.md`.
-
 ## Discovered
 
 - [phase 0] `channels.backfilled_to_msg_id` is in the model and in migration `0001`, and
