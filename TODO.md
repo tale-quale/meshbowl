@@ -2,7 +2,50 @@
 
 ## Now
 
+- [ ] **[phase 1]** A sweep records the gap it leaves, and later sweeps close it (ADR-106,
+  ADR-107, ADR-108, ADR-109). Design: `docs/epics/sweep-gap.md`. No live request in this
+  item.
+  - migration `0004` and the model for `channel_gaps`, as in the design, section "What is
+    stored": the six columns, the check `before_msg_id > floor_msg_id`, the index on
+    `channel_id`, both declared in `db/models.py` (ADR-056)
+  - `collect_channel`, pass 1: the three endings and the three conditions that open a gap,
+    section "Pass 1". Existing rows are never changed by a new cut (ADR-107)
+  - `collect_channel`, pass 2: runs unless the source stopped pass 1; newest gap first; the
+    table of section "Pass 2" decides each page; `--pages` bounds each pass (ADR-108)
+  - the stalled count and the abandon at 3, section "A gap that cannot close" (ADR-109)
+  - `ChannelResult`, the sweep line, the last line, the three log events and the exit
+    code, section "What the operator sees"; the `--pages` help text says "each pass"
+  - the docstring of `collect_channel` describes the two passes
+  - tests 1 to 23 of the design, section "Testing", with the fake adapter of
+    `tests/test_collector.py`
+  - `CHANGELOG.md`: the entry with the new test count
+  **Done when:** tests 1 to 23 exist and pass, and the four checks of `CLAUDE.md` pass.
+
+- [ ] **[phase 1]** Live check of the gap repair on `yandex` in `public` (ADR-106). Only
+  after the item above is closed. Steps: the design, section "Live check".
+  - `alembic upgrade head`
+  - plain `sweep --channel yandex`, repeated until its line says `gap closed`
+  - **stop and report** if the gap is not closed after five runs. Do not raise `--pages`
+  - `corpus capture --channel yandex --from 2026-09-28 --to <the last complete UTC day>`
+  - compare: every message id of the snapshot's `posts.jsonl` is in `public.posts` for
+    `yandex`. **Stop and report** any missing id, with the ids
+  - delete the snapshot directory; it is not committed
+  - record in `CHANGELOG.md`: the number of sweep runs, pages and new posts, the number of
+    ids compared, and the first and last post date now stored for `yandex`
+  **Done when:** the line said `gap closed` within five runs, `channel_gaps` has no row for
+  `yandex`, no snapshot id is missing from `public.posts`, and the numbers are in
+  `CHANGELOG.md`.
+
 ## Discovered
+
+- [phase 0] `channels.backfilled_to_msg_id` is in the model and in migration `0001`, and
+  nothing reads or writes it. Searched on 2026-10-05: `db/models.py:88` and
+  `0001_initial.py:65` are its only two places.
+
+- [phase 1] A sweep commits once, after its last channel: `cmd_sweep` holds one
+  `session_scope` around the whole sweep. An exception in one channel rolls back the posts
+  and the `fetch_log` rows of every channel of that sweep, while the requests stay counted
+  in the Redis daily budget. Read from the code on 2026-10-05; not observed in a run.
 
 - [phase 3] [design] 25 of the 1,593 canonical sentences in `canon_v4` hold no Cyrillic letter, and
   the text of each of their posts does. All 1,593 items have `lang = 'ru'`. By channel:
@@ -10,14 +53,6 @@
   `whackdoor`, `neuraldvig` and `black_triangle_tg` 1 each. Two of the ten closest
   cross-channel pairs of the soundness measurement are pairs of English sentences.
   Counted 2026-10-05 with `canonical_sentence !~ '[А-Яа-яЁё]'`.
-
-- [phase 1] [design] A sweep cut by its page budget leaves a gap that no later sweep closes.
-  `collect_channel` stops paging when `next_before <= highest_stored_msg_id`
-  (`collector.py:536`). After a cut sweep the newest posts are stored, so the next sweep
-  stops on its first page, and the posts between the old highest id and the oldest one
-  fetched are never requested. Read from the code on 2026-10-04 while designing the phase 4
-  live run; not observed in a run.
-
 
 - [phase 9] [design] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open
@@ -34,7 +69,8 @@
   not exist, and `posts` has nowhere to put them. Ranking needs `z_er` and
   `z_velocity` from that table, so the first `+1h` samples are being lost for
   every post crawled until it is built. 215 posts swept on 2026-09-28 carry views
-  and 1049 reaction counts in the fixtures alone.
+  and 1049 reaction counts in the fixtures alone. A post stored by the gap repair of
+  ADR-106 is first seen days after it was published, so it has no early sample at all.
 
 
 - [phase 3] [design] The arbiter, editor and channel profiler still name

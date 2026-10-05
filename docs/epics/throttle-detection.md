@@ -146,7 +146,8 @@ because nothing was fetched during one.
 
 A capture waits the breaker out and resumes. A sweep skips and comes back on the
 next 30-minute cadence, which loses no posts: the busiest channel posts ~54 times a
-day against a page holding 5-20, so even a two-hour gap is safe (ADR-030).
+day against a page holding 5-20, so even a two-hour gap is safe (ADR-030). A longer
+pause, or a sweep stopped after its first page, is the case `sweep-gap.md` covers (ADR-106).
 
 The daily request budget sits underneath all of it as a hard stop, not a warning.
 Its job is to bound the damage from a loop that should not exist, and a warning does
