@@ -1768,3 +1768,68 @@ def test_the_kept_line_is_in_the_plural_for_several_posts(
     _print_canon(CanonReport(old_items_kept=3), dry_run=False)
 
     assert "3 posts keep items of an earlier run" in capsys.readouterr().out.splitlines()
+
+
+# ------------------------------------------------- second calls that failed (ADR-124)
+
+
+async def test_a_failed_second_call_is_counted_and_the_first_answer_is_written(
+    loaded: AsyncSession, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = StagedProvider(FakeAnswer(content=UNVERIFIED_FIRST), FAILED_CALL)
+    with capture_logs() as logs:
+        report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+    _print_canon(report, dry_run=False)
+
+    assert report.second_calls_failed == 1
+    assert (report.second_tries, report.second_accepted) == (1, 0)
+    # The post is written with its first answer and skips nothing, both as before.
+    assert await stored_items(loaded) == [(FIRST_SENTENCE, None)]
+    assert report.skipped == {}
+    assert [entry["event"] for entry in logs].count("canon_second_call_failed") == 1
+    lines = capsys.readouterr().out.splitlines()
+    # One more line, directly after the `second try` line.
+    assert lines[2].startswith("second try: 1 posts")
+    assert lines[3] == "1 second call failed"
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        FakeAnswer(content=answer()),
+        FakeAnswer(content=answer(news_item(SECOND_SENTENCE, fragment=QUOTE_IN_NO_POST))),
+        REJECTED_ANSWER,
+    ],
+    ids=["empty", "a mismatch", "rejected"],
+)
+async def test_a_second_answer_that_is_rejected_or_lost_is_not_a_failed_second_call(
+    loaded: AsyncSession, capsys: pytest.CaptureFixture[str], second: FakeAnswer
+) -> None:
+    fake = StagedProvider(FakeAnswer(content=UNVERIFIED_FIRST), second)
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+    _print_canon(report, dry_run=False)
+
+    assert (report.second_tries, report.second_accepted) == (1, 0)
+    assert report.second_calls_failed == 0
+    assert "failed" not in capsys.readouterr().out
+
+
+async def test_a_run_with_no_second_call_prints_no_failed_line(
+    loaded: AsyncSession, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = StagedProvider(FakeAnswer(content=VERIFIED_SECOND), FAILED_CALL)
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+    _print_canon(report, dry_run=False)
+
+    assert (report.second_tries, report.second_calls_failed) == (0, 0)
+    assert "failed" not in capsys.readouterr().out
+
+
+def test_the_failed_line_is_in_the_plural_and_stands_before_the_kept_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _print_canon(CanonReport(second_calls_failed=17, old_items_kept=1), dry_run=False)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2].startswith("second try: ")
+    assert lines[3:5] == ["17 second calls failed", KEPT_LINE]

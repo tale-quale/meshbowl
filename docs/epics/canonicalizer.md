@@ -768,6 +768,12 @@ line of `canon run` prints them. No column records which model wrote an item: a 
 `ok` row of stage `canonicalizer_retry` and no null `fragment` is one the second answer won.
 Since ADR-110 that needs a third condition; see "The language check".
 
+**Failed second calls (ADR-124).** The report counts the second calls that failed. A second
+answer that was rejected or lost is not counted. When the count is above 0, the pass output
+gets one more line directly after the `second try` line: `17 second calls failed`, or
+`1 second call failed`. The post is still written with its first answer, and only
+`--refresh` tries it again.
+
 **Expected.** About 6% of posts get a second call, at about $0.00031 each: about $0.035 on
 a corpus run of $0.13. The verified share should move from 93.2% to about 99%.
 

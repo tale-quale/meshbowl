@@ -412,6 +412,10 @@ def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | N
         f"{report.second_accepted} accepted; "
         f"{not_russian} sentence{'' if not_russian == 1 else 's'} still not Russian"
     )
+    failed = report.second_calls_failed
+    if failed:
+        # Each such post was written with its first answer (ADR-124).
+        print(f"{failed} second call{'' if failed == 1 else 's'} failed")
     kept = report.old_items_kept
     if kept:
         # Their call failed or their answer was rejected, so the items are old (ADR-120).

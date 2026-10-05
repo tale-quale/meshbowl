@@ -1268,3 +1268,19 @@ Search it by keyword and read only the matching item. Never read it whole.
     differs from `requested` still prints ` (as <requested>)`
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 3]** `canon run` counts the second calls that failed (ADR-124).
+  - `Canonicalize` in `pipeline/canon.py`: when the second call of a post fails, count it in
+    a new number of `CanonReport`. The post is written with its first answer and
+    `canon_second_call_failed` is logged, both as today
+  - a second call that succeeded and whose answer was rejected or lost is not counted
+  - `_print_canon`: when the number is above 0, one more line after the `second try` line:
+    `17 second calls failed`, or `1 second call failed`
+  - the scope does not change: a plain run does not try such a post again, `--refresh`
+    does. `--dry-run` is not changed. The number of ADR-120 keeps its meaning
+  - tests with `FakeProvider`: a failed second call counts 1, writes the first answer and
+    prints the line; a second answer that is rejected counts 0; a run with no second call
+    prints no such line
+  - `docs/epics/canonicalizer.md`, section "The second try (ADR-094)": one or two sentences
+    on the count and the line
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+

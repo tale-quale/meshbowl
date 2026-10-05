@@ -1,5 +1,38 @@
 # Changelog
 
+## 2026-10-05 — `canon run` counts the second calls that failed
+
+ADR-124. Design in `docs/epics/canonicalizer.md`, section "The second try (ADR-094)".
+Before this, a failed second call was only a `canon_second_call_failed` log line. The pass
+output did not show it.
+
+### What changed
+
+- `Canonicalize`: when the second call of a post fails, the call is counted in the new
+  `second_calls_failed` of `CanonReport`. The post is written with its first answer and
+  `canon_second_call_failed` is logged, both as before.
+- A second call that succeeded and whose answer was rejected or lost is not counted.
+- `_print_canon`: when the number is above 0, one more line directly after the `second try`
+  line: `17 second calls failed`, or `1 second call failed`. The line of ADR-120 comes
+  after it.
+- The scope does not change: a plain run does not try such a post again, `--refresh` does.
+  `--dry-run` is not changed. `old_items_kept` keeps its meaning.
+- `docs/epics/canonicalizer.md`, section "The second try (ADR-094)": the count and the line.
+
+### The tests
+
+Six new tests with `FakeProvider`. All six fail without the change.
+
+- A failed second call counts 1, writes the first answer, logs the event once and prints
+  the line.
+- A second answer that is empty, has a quote mismatch or is rejected counts 0 and prints no
+  such line. These are three cases of one test.
+- A run with no second call prints no such line.
+- The line is in the plural for 17 calls and stands before the line of ADR-120.
+
+544 tests pass, up from 538, and 1 is deselected. `mypy src/meshbowl` exits 0 and both
+ruff commands exit 0.
+
 ## 2026-10-05 — The sweep line names no alias for a channel that no page named
 
 ADR-121. Before this, a channel that stopped before its first page printed

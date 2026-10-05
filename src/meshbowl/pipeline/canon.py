@@ -523,6 +523,9 @@ class CanonReport:
     second_tries_for_language: int = 0
     #: Second answers written in place of the first.
     second_accepted: int = 0
+    #: Second calls that failed (ADR-124). Such a post is written with its first answer.
+    #: A second answer that was rejected or lost is not one of them.
+    second_calls_failed: int = 0
     #: Posts whose first call failed, or whose answer was rejected, while they hold
     #: items of an earlier run (ADR-120). Only ``--refresh`` puts such a post in scope.
     old_items_kept: int = 0
@@ -883,6 +886,8 @@ class Canonicalize:
         the budget says stop.
         """
         within_budget = await self._account(post, result, report)
+        if not result.ok:
+            report.second_calls_failed += 1
         second = self._accepted(post, result, vocabulary)
         if second is None:
             await self._write(post, first, report)
