@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-10-05 — The gap repair closed a real gap on `yandex` in `public`
+
+ADR-106. The live check of `docs/epics/sweep-gap.md` passed. Real pages behave like the
+fake ones. No code changed.
+
+### The steps
+
+| Step | Result |
+|---|---|
+| `alembic upgrade head` | `public` went from `0003` to `0004` |
+| `sweep --channel yandex`, run 1 | 2 pages, 13 posts seen, 13 new, `[ok, 1 gap open since 2026-10-05]` |
+| `sweep --channel yandex`, run 2 | 2 pages, 17 posts seen, 5 new, 12 updated, `[ok, gap closed]` |
+| `corpus capture --channel yandex --from 2026-09-28 --to 2026-10-04` | 5 pages, 39 posts seen, 21 in the window |
+| compare by message id | 21 ids compared, none missing from `public.posts` |
+| delete the snapshot directory | done; it was never committed |
+
+### The numbers
+
+- **Sweep runs:** 2. The design expected at most three, and the stop rule was five.
+- **Pages:** 4, two in each run. One page of new posts and one page of the gap.
+- **New posts:** 18. `yandex` went from 8 stored posts to 26.
+- **The gap:** opened at cursor 5869 over floor 5834. The first gap page held only 4 posts
+  and moved the cursor to 5846. The second went below the floor and closed it.
+- **Ids compared:** 21, from 5818 to 5878. Every one is in `public.posts`.
+- **First and last post now stored:** 2026-09-25 11:29 UTC and 2026-10-05 11:08 UTC.
+- **`channel_gaps`:** no row for `yandex`.
+
+Both sweep runs exited 0. The whole check made 9 requests: 4 for the sweeps and 5 for the
+capture. No throttle signal came back.
+
 ## 2026-10-05 — A sweep records the gap it leaves, and later sweeps close it
 
 ADR-106 to ADR-109. Design in `docs/epics/sweep-gap.md`. A sweep that stops before it

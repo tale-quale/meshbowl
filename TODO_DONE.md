@@ -1074,3 +1074,18 @@ Search it by keyword and read only the matching item. Never read it whole.
   - `CHANGELOG.md`: the entry with the new test count
   **Done when:** tests 1 to 23 exist and pass, and the four checks of `CLAUDE.md` pass.
 
+- [x] **[phase 1]** Live check of the gap repair on `yandex` in `public` (ADR-106). Only
+  after the item above is closed. Steps: the design, section "Live check".
+  - `alembic upgrade head`
+  - plain `sweep --channel yandex`, repeated until its line says `gap closed`
+  - **stop and report** if the gap is not closed after five runs. Do not raise `--pages`
+  - `corpus capture --channel yandex --from 2026-09-28 --to <the last complete UTC day>`
+  - compare: every message id of the snapshot's `posts.jsonl` is in `public.posts` for
+    `yandex`. **Stop and report** any missing id, with the ids
+  - delete the snapshot directory; it is not committed
+  - record in `CHANGELOG.md`: the number of sweep runs, pages and new posts, the number of
+    ids compared, and the first and last post date now stored for `yandex`
+  **Done when:** the line said `gap closed` within five runs, `channel_gaps` has no row for
+  `yandex`, no snapshot id is missing from `public.posts`, and the numbers are in
+  `CHANGELOG.md`.
+

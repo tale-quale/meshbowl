@@ -2,21 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 1]** Live check of the gap repair on `yandex` in `public` (ADR-106). Only
-  after the item above is closed. Steps: the design, section "Live check".
-  - `alembic upgrade head`
-  - plain `sweep --channel yandex`, repeated until its line says `gap closed`
-  - **stop and report** if the gap is not closed after five runs. Do not raise `--pages`
-  - `corpus capture --channel yandex --from 2026-09-28 --to <the last complete UTC day>`
-  - compare: every message id of the snapshot's `posts.jsonl` is in `public.posts` for
-    `yandex`. **Stop and report** any missing id, with the ids
-  - delete the snapshot directory; it is not committed
-  - record in `CHANGELOG.md`: the number of sweep runs, pages and new posts, the number of
-    ids compared, and the first and last post date now stored for `yandex`
-  **Done when:** the line said `gap closed` within five runs, `channel_gaps` has no row for
-  `yandex`, no snapshot id is missing from `public.posts`, and the numbers are in
-  `CHANGELOG.md`.
-
 ## Discovered
 
 - [phase 0] `channels.backfilled_to_msg_id` is in the model and in migration `0001`, and
