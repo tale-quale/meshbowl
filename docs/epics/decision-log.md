@@ -792,6 +792,22 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 **Short:** The rule change runs cold into `canon_v5` and is embedded before phase 5 starts, because the hand labels of phase 5 are keyed to a hash that holds the sentence (ADR-038); the run stops and reports at more than 12 posts tried again for language, at more than 5 sentences still not Russian, or at a verified share under 97%; the `kod_ru` items of `public` are refreshed only after it passes. Rejected: shipping the rule with a later prompt change (every label made meanwhile would break); a larger trial before the run (the run costs about $0.17 and answers the same question; review objection S2); one stop rule on the count that is left (it cannot fail for the prompt rule while the second try repairs; review objection S1); refreshing all of `public` (13 channels there were never canonicalized, ADR-099).
 
+### ADR-113 — The three unbuilt stages keep a placeholder model, and the file says so · accepted
+
+**Short:** Decided by the model (Jev 0.65): no model changes now; a comment above the three unbuilt stages in `configs/models.yaml` (`dedup_arbiter`, `editor`, `channel_profiler`) says their model `deepseek/deepseek-v4-flash-0731` is a placeholder from before ADR-069 and that each stage picks its model by measurement when it is built. Rejected: moving the three stages to Qwen3.7 Flash now (no prompt and no volume exists to measure against).
+
+### ADR-114 — No Jev filter in front of the canonicalizer · dropped
+
+**Short:** Decided by the model (Jev 0.66): no Jev filter in front of the canonicalizer; by the entry's own prices, asking Jev about all 1,836 posts costs about $0.044 and the 468 empty calls it could save cost about $0.033, so even a perfect filter loses money. Rejected: building the filter (a second model that can drop real news, for a net loss).
+
+### ADR-115 — The `deepseek/deepseek-v4-flash-0731` price row stays, with a warning on it · accepted
+
+**Short:** Decided by the model (Jev 0.75): the numbers of the row stay (0.01 in / 1.28 out); a comment on it in `configs/models.yaml` says it matches neither pinned endpoint (DeepInfra 0.06 / 0.18, OpenInference 0.0198 / 1.664 on 2026-10-04) and must be verified again before a stage uses it. Rejected: rewriting the row now (the stages pin two providers at two prices, so no single row is right).
+
+### ADR-116 — What Alibaba's Qwen3.7 Flash endpoint does with `strict` is not pursued · dropped
+
+**Short:** Decided by the model (Jev 0.68): nothing changes; the endpoint lists `response_format` and not `structured_outputs`, but the code checks every answer against the schema whatever the endpoint does with `strict`, and in `canon_v5` none of the 1,824 answered first calls was rejected. Rejected: turning `structured_outputs` off for the stage; moving the canonicalizer to Qwen3.8 Flash.
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

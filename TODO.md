@@ -2,18 +2,37 @@
 
 ## Now
 
+- [ ] **[phase 3]** The three unbuilt stages are marked as placeholders in
+  `configs/models.yaml` (ADR-113).
+  - one comment above `dedup_arbiter` that covers `dedup_arbiter`, `editor` and
+    `channel_profiler`: their model `deepseek/deepseek-v4-flash-0731` is a placeholder from
+    before ADR-069, and each stage picks its model by measurement when it is built
+  - no value in the file changes, and no test changes
+  **Done when:** the four checks of `CLAUDE.md` pass, the change to the file is comment
+  lines only, and `CHANGELOG.md` has the entry.
+
+- [ ] **[phase 3]** The `deepseek/deepseek-v4-flash-0731` price row says that it matches no
+  pinned endpoint (ADR-115).
+  - a comment on that row in the `prices:` block of `configs/models.yaml`: 0.01 / 1.28
+    matches neither endpoint its stages pin — DeepInfra 0.06 / 0.18, OpenInference
+    0.0198 / 1.664, read live on 2026-10-04 — and the row must be verified again before a
+    stage uses it
+  - the numbers of the row stay, and no test changes
+  **Done when:** the four checks of `CLAUDE.md` pass, the change to the file is comment
+  lines only, and `CHANGELOG.md` has the entry.
+
 ## Discovered
 
-- [phase 0] `channels.backfilled_to_msg_id` is in the model and in migration `0001`, and
+- [phase 0] [owner] `channels.backfilled_to_msg_id` is in the model and in migration `0001`, and
   nothing reads or writes it. Searched on 2026-10-05: `db/models.py:88` and
   `0001_initial.py:65` are its only two places.
 
-- [phase 1] A sweep commits once, after its last channel: `cmd_sweep` holds one
+- [phase 1] [owner] A sweep commits once, after its last channel: `cmd_sweep` holds one
   `session_scope` around the whole sweep. An exception in one channel rolls back the posts
   and the `fetch_log` rows of every channel of that sweep, while the requests stay counted
   in the Redis daily budget. Read from the code on 2026-10-05; not observed in a run.
 
-- [phase 1] An HTTP status other than 200, 429 and 403 gives a page with no posts and no
+- [phase 1] [owner] An HTTP status other than 200, 429 and 403 gives a page with no posts and no
   throttle signal (`_error_page` in `tme_web.py`; `ThrottleDetector._signal` names only 429
   and 403). `docs/epics/sweep-gap.md` names no ending for it: it says a page without posts
   is always `empty_page`. As built on 2026-10-05, pass 1 ends on it like a stop by the
@@ -40,14 +59,6 @@
   ADR-106 is first seen days after it was published, so it has no early sample at all.
 
 
-- [phase 3] [design] The arbiter, editor and channel profiler still name
-  `deepseek/deepseek-v4-flash-0731`, whose real output rate is $1.28/Mtok — 10x Qwen3.7
-  Flash — and which billed 4,503 output tokens a call as a reasoning model. ADR-069
-  changed only the canonicalizer, because the other three stages are unbuilt and their
-  prompts and volumes are nothing like it. Each will need the same measurement when it is
-  built, and none of them should inherit that model by default.
-
-
 - [phase 9] [design] `llm_calls` has no run identifier, so "what did this run cost" can only be
   asked as a timestamp range. Measuring the corpus run needed
   `WHERE created_at >= <start>` to exclude 16 rows from an abandoned DeepSeek run and 8
@@ -58,7 +69,7 @@
   will do. `ref_table`/`ref_id` identify the object a call was about, not the run.
 
 
-- [phase 3] [design] A post whose call fails keeps the `news` rows an earlier run wrote, and
+- [phase 3] [owner] A post whose call fails keeps the `news` rows an earlier run wrote, and
   nothing marks the corpus as mixed. `replace_news` only deletes inside the successful
   path, deliberately: "a transport failure is not evidence that the old answer was
   wrong". The consequence showed up here — after the first bounded run, one item on post
@@ -77,21 +88,12 @@
   is missing values the corpus actually needs, which is the question ADR-064 left open.
 
 
-- [phase 3] [design] Jev (TypeSafe's System One model, on OpenRouter as `typesafe/jev-1.13`,
-  served through `POST /api/v1/systemone`; it answers typed questions about a text, such
-  as `noul`, a yes/no probability, in 70-500 ms for $0.042/Mtok input and free output)
-  could answer "is this post news?" before the canonicalizer is called. 468
-  of 1,836 posts with text (25.5%) return an empty array today, each at the price of a full
-  Qwen call (~$0.00007). On the three test posts Jev's `noul` gave 0.91 for the news post,
-  0.02 for the meme and 0.05 for the ad, at ~$0.000024 a call.
-
-
 - [phase 5] [design] Jev fits the clustering arbiter of ADR-017 — "are these two items the same
   event?" is a single `noul` question with a calibrated probability. The arbiter currently
   names `deepseek/deepseek-v4-flash-0731` (see the entry above on its 10x output rate).
 
 
-- [phase 3] [design] The model writes `industry` values into `domain`. In the raw answers of the
+- [phase 3] [owner] The model writes `industry` values into `domain`. In the raw answers of the
   `canon_v2` run, `domain` carries 298 claims on slugs that are not domain values: media
   146, gaming 79, finance 30, retail 12, defense 8, security 7, education 6, government 6,
   and four singles. Each becomes the fallback `other` plus a tag candidate, so they are
@@ -101,27 +103,11 @@
   existing `industry` values. Measured 2026-10-03.
 
 
-- [phase 3] [design] The `deepseek/deepseek-v4-flash-0731` price row matches no endpoint its stages
-  are pinned to. `configs/models.yaml` holds 0.01 in / 1.28 out. Live on 2026-10-04 the
-  model list's headline is 0.0152 / 1.28, which is Relace's endpoint, one without
-  structured outputs. The arbiter, editor and profiler pin `[DeepInfra, OpenInference]`:
-  DeepInfra is 0.06 / 0.18 and OpenInference is 0.0198 / 1.664. The other three rows
-  (`qwen/qwen3.7-flash`, `anthropic/claude-sonnet-5`, `openai/gpt-5-nano`) match the live
-  list. No stage that uses the row is built yet, so no logged cost is affected.
-
-
-- [phase 3] [design] The price table is keyed by model id (ADR-065), and one model id is served at
+- [phase 3] [owner] The price table is keyed by model id (ADR-065), and one model id is served at
   many prices. `deepseek/deepseek-v4.1-flash` has 31 endpoints from 0.003 to 0.45 in and
   0.18 to 3.12 out, and the model list's headline (0.30 / 1.20) is not the price of the
   pinned endpoint. A stage with two providers in `provider_order` at different prices has
   no single correct row. Observed 2026-10-04 while pricing the probe arms.
-
-
-- [phase 3] [design] Alibaba's `qwen/qwen3.7-flash` endpoint lists `response_format` among its
-  supported parameters and not `structured_outputs`. The canonicalizer stage sets
-  `structured_outputs: true` and sends a `json_schema` response format with `strict`. The
-  `qwen/qwen3.8-flash` endpoint lists both. Read from the OpenRouter endpoints API on
-  2026-10-04; what the 3.7 endpoint does with `strict` was not tested.
 
 
 - [phase 3] [design] Between `canon_v2` and `canon_v3`, 48 posts stopped producing items and 30
