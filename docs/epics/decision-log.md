@@ -724,6 +724,10 @@ second); "the sweep needs a Telegram login" (it reads the public web page).
 
 **Short:** After the corpus run, the median cosine of the cross-channel item pairs whose posts share a non-`t.me` link (192 pairs on 2026-10-04) must be above the median of all cross-channel pairs, else stop and report; the one test that loads the real model has the marker `model`, is deselected by default, never downloads, and checks a fixed paraphrase margin of 0.15 and that a sentence gets the same vector alone and in a batch. Rejected: the ten closest pairs as the check (they are near-copies under any embedder, so it cannot fail; kept only as a reading aid); a real-model test in the normal suite, skipped when the model is not cached (every `pytest` would load the model on one machine and skip on another).
 
+### ADR-105 — Two library skills join the project at phase 4 · accepted
+
+**Short:** `python-testing-patterns` (the fake embedder, the opt-in test marker) and `similarity-search-patterns` (the exact similarity query now, neighbour search in phase 5) are copied into `.claude/skills/`; the owner's choice, 2026-10-04. Rejected: `vector-index-tuning` (nothing to tune at 1,593 vectors); `async-python-patterns`, `postgres-best-practices`, `python-pro` (three phases were built consistently without them); `hugging-face-cli` (one download); `embedding-strategies` (the model is chosen, ADR-016).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
