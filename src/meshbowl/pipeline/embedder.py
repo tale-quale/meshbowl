@@ -170,6 +170,11 @@ class SentenceTransformerEmbedder:
             )
         except Exception as exc:
             raise EmbedderLoadFailed(config.label, _one_line(exc)) from exc
+        # The weights are stored as bfloat16, and the library loads them as stored. In
+        # that precision a "normalized" vector came back with length 0.9984 to 1.0016,
+        # which the check before a write refuses, and the CPU ran 4.6 times slower.
+        # Measured 2026-10-05. The vector is float32 by design, so the model is too.
+        model.float()
         # This model reads the vector from the last token. Padding on the left keeps
         # that token last for every sentence of a mixed batch. Set on the tokenizer and
         # not through the constructor, whose name for these options changed between

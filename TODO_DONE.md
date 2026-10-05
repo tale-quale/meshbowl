@@ -1020,3 +1020,22 @@ Search it by keyword and read only the matching item. Never read it whole.
   `uv sync --extra embed`, both results are named in `CHANGELOG.md` with the test count,
   and no migration was added.
 
+- [x] **[phase 4]** Embed the frozen corpus and measure soundness (ADR-099, ADR-104). Only
+  after the item above is closed. Needs `uv sync --extra embed`, about 4 GB on disk, and
+  one download of about 1.2 GB.
+  - `embed run --schema canon_v4 --limit 10`, then `embed run --schema canon_v4`
+  - `uv run pytest -m model` passes
+  - a second `embed run --schema canon_v4` prints `0 item(s): nothing to embed`
+  - the soundness measurement of the design, section "Frozen corpus": the 10th percentile,
+    median and 90th percentile of cosine similarity for the linked pairs and for all
+    cross-channel pairs, and the ten closest cross-channel pairs with different sentences
+  - record in `CHANGELOG.md`: the device, the duration and the rate from the report line,
+    the two rows of percentiles with their pair counts, the ten pairs with both sentences,
+    and the query text
+  - **stop and report, do not tune,** if the median of the linked pairs is not above the
+    median of all pairs, or if `pytest -m model` fails
+  - if the full run took more than 10 minutes by its report line, add the duration and the
+    rate to `## Discovered` as a fact; the item still closes
+  **Done when:** the totals line reads 1593 items, 1593 with a vector, 0 on another model,
+  the numbers are in `CHANGELOG.md`, and no stop rule fired.
+

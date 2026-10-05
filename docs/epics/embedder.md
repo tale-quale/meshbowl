@@ -7,17 +7,17 @@ file is the design. The items it reads are written by the canonicalizer
 (`canonicalizer.md`).
 
 **Built, 2026-10-04:** the command `embed run`, in `src/meshbowl/pipeline/embedder.py` and
-`cli.py`, with its tests in `tests/test_embedder.py`. **Not made yet:** the two runs of the
-section "The two runs". Until they are made, no item has a vector, and the real-model test
-has not been run.
+`cli.py`, with its tests in `tests/test_embedder.py`. **Made, 2026-10-05:** the frozen-corpus
+run; every item of `canon_v4` has a vector, and the real-model test passes. **Not made
+yet:** the live channel.
 
 ---
 
 ## Why this exists
 
 Phase 5 groups news items that describe the same event. Its second stage compares vectors
-in pgvector (ADR-015). No item has a vector today: `news.embedding` is null in every
-schema.
+in pgvector (ADR-015). Before this phase no item had a vector: `news.embedding` was null
+in every schema.
 
 Everything else phase 4 once had to prove already exists. `sweep` crawls. `canon run`
 canonicalizes, and it has done the whole frozen corpus: 1,593 items in `canon_v4`. The
@@ -91,6 +91,14 @@ support, so `device: auto` resolves to `cpu` on the development machine. The cod
 GPU when `torch` can see one; installing a CUDA build is not part of this phase. The
 report line prints the device that was used.
 
+**The model runs in float32.** The repository stores the weights as bfloat16, and the
+locked libraries (`sentence-transformers` 6.1.0, `transformers` 5.17.0) load them as
+stored. Measured 2026-10-05 on the first trial: in that precision a "normalized" vector had
+a length of 0.9984 to 1.0016, so the check before a write stopped the run, and the CPU ran
+4.6 times slower. `SentenceTransformerEmbedder.load` converts the model to float32. No
+vector was ever stored from the bfloat16 model. Precision changes a vector, so if it ever
+becomes a setting, it joins the label.
+
 **The libraries stay optional.** `sentence-transformers` and `torch` live in the `embed`
 extra, about 4 GB on disk with the model. They are imported inside the one function that
 loads the model, never at module level.
@@ -145,7 +153,8 @@ stay, and the run stops with exit code 1 and a message that names the batch's `n
 values. The run stops and does not skip: a wrong vector in the database is worse than a
 stopped run, and a model that returns one is not to be trusted with the next batch.
 
-**Report.** The numbers below show the format only; nothing has been measured yet.
+**Report.** The numbers below show the format only. The measured run is in the section
+"Frozen corpus".
 
 ```
 1593 item(s): 1593 embedded, Qwen/Qwen3-Embedding-0.6B@97b0c614be4d on cpu, 84s (19.0 items/s)
@@ -286,6 +295,18 @@ whose sentences differ, each pair once, with both sentences.
 
 All of it goes into `CHANGELOG.md` with the duration and the rate of the run. The query
 text goes there too, so the measurement can be repeated.
+
+**Measured, 2026-10-05.** The full run embedded on `cpu` at 4.4 items a second, 363 seconds
+for 1,583 items; the trial had done the first 10. The totals line reads 1593 items, 1593
+with a vector, 0 on another model. The stop rule did not fire:
+
+| Pairs | Count | 10th percentile | Median | 90th percentile |
+|---|---|---|---|---|
+| Linked | 177 | 0.6707 | 0.8296 | 0.9273 |
+| All, from different channels | 1,132,263 | 0.1300 | 0.2168 | 0.3250 |
+
+The linked pairs are 177, not 192. The count of 192 above took a pair once for each link
+it shares, and 15 of those rows repeat a pair. Counted that way the median is 0.8371.
 
 ### Live channel
 

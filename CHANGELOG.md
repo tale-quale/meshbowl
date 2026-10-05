@@ -1,5 +1,134 @@
 # Changelog
 
+## 2026-10-05 — The frozen corpus is embedded, and the vectors are sound
+
+ADR-099, ADR-104. Every item of `canon_v4` has a vector: 1,593 of 1,593, all on
+`Qwen/Qwen3-Embedding-0.6B@97b0c614be4d`. Items that share a link are far closer than items
+that do not, so the stop rule did not fire.
+
+### The first trial found a fault, and the check caught it
+
+The first `embed run --schema canon_v4 --limit 10` stopped with exit code 1 and wrote
+nothing: `stopped: a vector has length 1.0016, not 1`.
+
+- The repository stores the weights as bfloat16. The locked libraries
+  (`sentence-transformers` 6.1.0, `transformers` 5.17.0) load them as stored.
+- In that precision, "normalized" vectors had lengths of 0.9984, 0.9992 and 0.9998 on three
+  test sentences. The limit is 1 ± 0.001.
+- It was also slow: 12 sentences took 5.43 s in bfloat16 and 1.18 s in float32, 4.6 times.
+- `SentenceTransformerEmbedder.load` now calls `model.float()`. The lengths are 1.0000.
+- The limit of the check was not changed. No vector from the bfloat16 model was stored.
+- The padding side makes no difference in this library version: a sentence alone and in a
+  mixed batch gave a similarity of 1.000000 with padding on either side. Left padding stays.
+
+### The runs
+
+All on `cpu`: the locked `torch` is 2.14.0+cpu.
+
+| Command | Report line |
+|---|---|
+| `embed run --schema canon_v4 --limit 10` | `10 item(s): 10 embedded, … on cpu, 2s (4.5 items/s)` |
+| `embed run --schema canon_v4` | `1583 item(s): 1583 embedded, … on cpu, 363s (4.4 items/s)` |
+| `embed run --schema canon_v4`, again | `0 item(s): nothing to embed` |
+
+The totals line after each of the last two: `schema total: 1593 items, 1593 with a vector,
+0 on another model`. The full run took 6 minutes, under the 10 minutes of the design.
+
+`uv run pytest -m model`: 1 passed, 470 deselected. With the extra installed, `uv run
+pytest` gives 470 passed and 1 deselected, `mypy src/meshbowl` exits 0 and both ruff
+commands exit 0. The model download needed six attempts on an unstable network.
+
+### The soundness measurement
+
+Cosine similarity, computed exactly over a join, with no `ORDER BY … LIMIT`.
+
+| Pairs | Count | 10th percentile | Median | 90th percentile |
+|---|---|---|---|---|
+| Linked: different channels, each the only item of its post, the posts share a link that is not a `t.me` link | 177 | 0.6707 | 0.8296 | 0.9273 |
+| All pairs of items from different channels | 1,132,263 | 0.1300 | 0.2168 | 0.3250 |
+
+The median of the linked pairs, 0.83, is far above the median of all pairs, 0.22. Even the
+10th percentile of the linked pairs is above the 90th percentile of all pairs.
+
+The design counted 192 linked pairs. That count took a pair once for each link it shares.
+There are 177 different pairs over 108 links, and the table uses them. Counted the other
+way, the 192 rows give 0.6753, 0.8371 and 0.9403.
+
+The ten closest pairs of items from different channels whose sentences differ. 18 more
+pairs have the same sentence in both channels and are left out, as the design says.
+
+| Cosine | First item | Second item |
+|---|---|---|
+| 0.9974 | `provod`: Инсайдер Kepler_L2 сообщил о выходе PlayStation 6 и нового Xbox в ноябре 2027 года и привел характеристики их графических чипов. | `whackdoor`: Инсайдер Kepler_L2 сообщил о выходе PlayStation 6 и нового Xbox в ноябре 2027 года и привел предполагаемые характеристики их графических чипов. |
+| 0.9959 | `exploitex`: Игра Silent Hill: Townfall была слита на торренты за два дня до официального релиза. | `whackdoor`: Игра Silent Hill: Townfall была слита на торренты за два дня до релиза. |
+| 0.9951 | `concertzaal`: The New York Times compiled a list of the top 100 best TV series of the 21st century based on surveys of hundreds of industry professionals. | `exploitex`: The New York Times compiled a list of the top 100 best TV series of the 21st century based on surveys of film industry professionals. |
+| 0.9914 | `provod`: С 1 января утилизационный сбор на автомобили в России будет повышен еще на 10-20%, что подтвердили в Минпромторге. | `technomotel`: С 1 января утилизационный сбор на автомобили в России будет повышен еще на 10-20%, сообщил Минпромторг. |
+| 0.9913 | `exploitex`: Пользователь Reddit создал бесплатный фоторедактор Photon, повторяющий функции Photoshop, с помощью GPT-6, потратив на это $2000. | `neuraldvig`: Пользователь Reddit с помощью GPT-6 создал бесплатный фоторедактор Photon, повторяющий функции Photoshop, потратив на это $2000. |
+| 0.9844 | `provod`: Вышел первый тизер аниме «Альтушки против скуфов» с премьерой в 2027 году. | `remedia`: Вышел первый тизер аниме «Альтушки против скуфов», премьера которого запланирована на 2027 год. |
+| 0.9805 | `concertzaal`: МегаФон и YADRO провели первый в России стрим на российском оборудовании через публичную сеть 5G между Москвой и Екатеринбургом. | `whackdoor`: МегаФон и YADRO провели первый в России стрим через публичную сеть 5G на отечественном оборудовании между Москвой и Екатеринбургом. |
+| 0.9802 | `concertzaal`: Расширенная версия фильма «Мстители: Финал» с новыми сценами выйдет в прокат в российских кинотеатрах 28 сентября. | `provod`: Расширенная версия фильма «Мстители: Финал» с новыми сценами и улучшенной цветокоррекцией выйдет в прокат российских кинотеатров 28 сентября. |
+| 0.9766 | `provod`: В России цена консоли PS5 Pro достигла 150 000 рублей, что вдвое превышает рекомендованную цену. | `remedia`: Цена консоли PS5 Pro в России достигла почти 150 тысяч рублей, что вдвое превышает рекомендованную стоимость. |
+| 0.9745 | `provod`: Burger King launched a collaboration with the anime Attack on Titan, introducing a special menu and collectible figures in its restaurants. | `technomotel`: Burger King launched a collaboration menu with the anime Attack on Titan, featuring themed food items and collectibles. |
+
+### The queries
+
+Run with `SET search_path TO canon_v4, public`. The linked pairs:
+
+```sql
+WITH single AS (              -- items that are the only item of their post
+    SELECT n.id, p.channel_id, p.links
+    FROM news n
+    JOIN posts p ON p.id = n.post_id
+    WHERE (SELECT count(*) FROM news m WHERE m.post_id = n.post_id) = 1
+),
+item_link AS (                -- one row per item and distinct link that is not a t.me link
+    SELECT DISTINCT s.id, s.channel_id, link
+    FROM single s, jsonb_array_elements_text(s.links) AS link
+    WHERE link !~* '^(https?://)?(www\.)?t\.me(/|$)'
+),
+linked AS (                   -- each pair of items from different channels, once
+    SELECT DISTINCT a.id AS a_id, b.id AS b_id
+    FROM item_link a
+    JOIN item_link b ON b.link = a.link AND a.id < b.id AND a.channel_id <> b.channel_id
+)
+SELECT count(*) AS pairs,
+       percentile_cont(ARRAY[0.1, 0.5, 0.9])
+           WITHIN GROUP (ORDER BY 1 - (a.embedding <=> b.embedding))
+FROM linked l
+JOIN news a ON a.id = l.a_id
+JOIN news b ON b.id = l.b_id;
+```
+
+Without the `DISTINCT` in `linked`, the same query gives the 192 rows. All pairs:
+
+```sql
+SELECT count(*) AS pairs,
+       percentile_cont(ARRAY[0.1, 0.5, 0.9])
+           WITHIN GROUP (ORDER BY 1 - (a.embedding <=> b.embedding))
+FROM news a
+JOIN posts pa ON pa.id = a.post_id
+JOIN news b ON a.id < b.id
+JOIN posts pb ON pb.id = b.post_id
+WHERE pa.channel_id <> pb.channel_id;
+```
+
+The ten closest pairs:
+
+```sql
+SELECT round((1 - (a.embedding <=> b.embedding))::numeric, 4) AS cosine,
+       ca.username, a.canonical_sentence, cb.username, b.canonical_sentence
+FROM news a
+JOIN posts pa ON pa.id = a.post_id
+JOIN channels ca ON ca.id = pa.channel_id
+JOIN news b ON a.id < b.id
+JOIN posts pb ON pb.id = b.post_id
+JOIN channels cb ON cb.id = pb.channel_id
+WHERE pa.channel_id <> pb.channel_id
+  AND a.canonical_sentence <> b.canonical_sentence
+ORDER BY a.embedding <=> b.embedding, a.id, b.id
+LIMIT 10;
+```
+
 ## 2026-10-04 — `embed run`: a news item gets its vector
 
 ADR-100 to ADR-104. The command is built and tested with a fake embedder. No real run was
