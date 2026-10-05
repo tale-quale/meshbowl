@@ -523,6 +523,9 @@ class CanonReport:
     second_tries_for_language: int = 0
     #: Second answers written in place of the first.
     second_accepted: int = 0
+    #: Posts whose first call failed, or whose answer was rejected, while they hold
+    #: items of an earlier run (ADR-120). Only ``--refresh`` puts such a post in scope.
+    old_items_kept: int = 0
     candidates_removed: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
     counters: CanonCounters = field(default_factory=CanonCounters)
@@ -833,6 +836,7 @@ class Canonicalize:
             report.failures += 1
             report.skip(SKIP_CALL_FAILED)
             log.warning("canon_call_failed", post_id=post.id, error=result.error)
+            await self._count_old_items(post, report)
             await self._session.commit()
             return within_budget, None
 
@@ -841,6 +845,7 @@ class Canonicalize:
             report.failures += 1
             report.skip(SKIP_BAD_ANSWER)
             log.warning("canon_answer_rejected", post_id=post.id, error=answer.error)
+            await self._count_old_items(post, report)
             await self._session.commit()
             return within_budget, None
 
@@ -850,6 +855,17 @@ class Canonicalize:
             return True, parsed
         await self._write(post, parsed, report)
         return within_budget, None
+
+    async def _count_old_items(self, post: CanonPost, report: CanonReport) -> None:
+        """Count a post that got no first answer and still holds items of an earlier run.
+
+        The old items stay, as before. The count and the log line are how the operator
+        learns that the schema is not all from this run (ADR-120).
+        """
+        held = await self._session.execute(select(News.id).where(News.post_id == post.id).limit(1))
+        if held.first() is not None:
+            report.old_items_kept += 1
+            log.warning("canon_old_items_kept", post_id=post.id)
 
     async def _absorb_second(
         self,

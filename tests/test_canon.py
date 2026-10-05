@@ -26,6 +26,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.testing import capture_logs
 
 from meshbowl.cli import _print_canon, cmd_canon_run, prepare_schema
 from meshbowl.db.models import (
@@ -1696,3 +1697,74 @@ def test_the_pass_line_reads_as_the_design_writes_it(capsys: pytest.CaptureFixtu
         "second try: 107 posts (3 for language), 104 accepted; 1 sentence still not Russian"
         in capsys.readouterr().out.splitlines()
     )
+
+
+# ------------------------------------------------- items of an earlier run (ADR-120)
+
+FAILED_CALL = FakeAnswer(content="", status="error", error="502")
+REJECTED_ANSWER = FakeAnswer(content='{"items": [{"canonical_sentence": 7}]}')
+
+KEPT_LINE = "1 post keeps items of an earlier run"
+
+
+def kept_events(logs: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    """Every `canon_old_items_kept` event as (level, post id)."""
+    return [
+        (entry["log_level"], entry["post_id"])
+        for entry in logs
+        if entry["event"] == "canon_old_items_kept"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("nothing", "skipped"),
+    [(FAILED_CALL, SKIP_CALL_FAILED), (REJECTED_ANSWER, SKIP_BAD_ANSWER)],
+    ids=["failed call", "rejected answer"],
+)
+async def test_a_refresh_that_gets_no_answer_counts_the_post_that_keeps_its_old_items(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    nothing: FakeAnswer,
+    skipped: str,
+) -> None:
+    good = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    await canonicalizer(loaded, cached(good, tmp_path)).run()
+    before = await export_news(loaded)
+    (post,) = await posts_in_scope(loaded, limit=1, refresh=True)
+
+    broken = cached(FakeProvider(nothing), tmp_path / "cold")
+    with capture_logs() as logs:
+        report = await canonicalizer(loaded, broken).run(limit=1, refresh=True)
+    _print_canon(report, dry_run=False)
+
+    assert report.skipped == {skipped: 1}
+    assert report.old_items_kept == 1
+    assert kept_events(logs) == [("warning", post.id)]
+    assert await export_news(loaded) == before
+    lines = capsys.readouterr().out.splitlines()
+    # One more line, directly after the `second try` line.
+    assert lines[3] == KEPT_LINE
+    assert lines[2].startswith("second try: ")
+
+
+async def test_a_failed_call_on_a_post_with_no_items_counts_nothing_and_prints_no_line(
+    loaded: AsyncSession, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = cached(FakeProvider(FAILED_CALL), tmp_path)
+    with capture_logs() as logs:
+        report = await canonicalizer(loaded, broken).run(limit=1)
+    _print_canon(report, dry_run=False)
+
+    assert report.skipped == {SKIP_CALL_FAILED: 1}
+    assert report.old_items_kept == 0
+    assert kept_events(logs) == []
+    assert "earlier run" not in capsys.readouterr().out
+
+
+def test_the_kept_line_is_in_the_plural_for_several_posts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _print_canon(CanonReport(old_items_kept=3), dry_run=False)
+
+    assert "3 posts keep items of an earlier run" in capsys.readouterr().out.splitlines()

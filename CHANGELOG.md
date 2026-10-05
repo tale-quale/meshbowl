@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-10-05 — `canon run` counts the posts that keep items of an earlier run
+
+ADR-120. Design in `docs/epics/canonicalizer.md`, section "Re-running". Before this, a
+`--refresh` run whose call failed for a post left that post's old items in place and said
+nothing about it.
+
+### What changed
+
+- `Canonicalize`: when the first call of a post fails, or its answer is rejected, and the
+  post already has `news` rows, the post is counted in the new `old_items_kept` of
+  `CanonReport`. The run logs `canon_old_items_kept` at warning with the post id. The old
+  items stay, as before.
+- `_print_canon`: when the number is above 0, one more line after the `second try` line:
+  `3 posts keep items of an earlier run`, or `1 post keeps items of an earlier run`.
+- The number can only be above 0 with `--refresh`. `--dry-run` is not changed.
+- A failed second call is not counted: that post is written with its first answer.
+- `docs/epics/canonicalizer.md`, section "Re-running": the count and the line.
+
+### The tests
+
+Four new tests with `FakeProvider`. All four fail without the change.
+
+- `--refresh` on a post with items whose call fails counts 1, logs the post id, leaves the
+  items as they were and prints the line. The same with a rejected answer.
+- A failed call on a post with no items counts 0 and prints no such line.
+- The line is in the plural for 3 posts.
+
+536 tests pass, up from 532, and 1 is deselected. `mypy src/meshbowl` exits 0 and both
+ruff commands exit 0.
+
 ## 2026-10-05 — An HTTP error status is a failed fetch for the collector
 
 ADR-119. Design in `docs/epics/sweep-gap.md`, parts "Pass 1" and "Pass 2". Before this, a

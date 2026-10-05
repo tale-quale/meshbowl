@@ -547,6 +547,18 @@ Per post rather than per snapshot, because a `--channel` run must not wipe the t
 channels it was not asked about, and because a run that dies halfway should leave a
 coherent database rather than an empty one.
 
+A `--refresh` run can leave old items behind (ADR-120). When the first call of a post
+fails, or its answer is rejected, the post keeps the items of the earlier run. The run
+counts such posts and logs `canon_old_items_kept` at warning with the post id. When the
+count is above 0, the pass output gets one more line after the `second try` line:
+
+```
+3 posts keep items of an earlier run
+```
+
+A plain run has no post with `news` rows in scope, so its count is always 0. A failed
+second call is not counted: that post is written with its first answer.
+
 ---
 
 ## Errors and edge cases

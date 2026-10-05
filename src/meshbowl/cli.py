@@ -411,6 +411,10 @@ def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | N
         f"{report.second_accepted} accepted; "
         f"{not_russian} sentence{'' if not_russian == 1 else 's'} still not Russian"
     )
+    kept = report.old_items_kept
+    if kept:
+        # Their call failed or their answer was rejected, so the items are old (ADR-120).
+        print(f"{kept} post{' keeps' if kept == 1 else 's keep'} items of an earlier run")
     if totals is not None:
         # The lines above describe this pass. This one describes everything stored.
         print(

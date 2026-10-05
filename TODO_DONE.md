@@ -1221,3 +1221,20 @@ Search it by keyword and read only the matching item. Never read it whole.
     failed fetch
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 3]** `canon run` counts the posts that keep items of an earlier run
+  (ADR-120).
+  - `Canonicalize`: when the first call of a post fails, or its answer is rejected, and the
+    post already has `news` rows, count the post in a new number of `CanonReport` and log
+    `canon_old_items_kept` at warning with the post id. The old items stay, as today
+  - `_print_canon`: when the number is above 0, one more line after the `second try` line:
+    `3 posts keep items of an earlier run`, or `1 post keeps items of an earlier run`
+  - the number can only be above 0 with `--refresh`: a plain run has no post with `news`
+    rows in scope. `--dry-run` is not changed
+  - a failed second call is not counted: that post is written with its first answer
+  - tests with `FakeProvider`: `--refresh` on a post with items whose call fails counts 1,
+    leaves the items as they were and prints the line; the same with a rejected answer; a
+    failed call on a post with no items counts 0 and prints no such line
+  - `docs/epics/canonicalizer.md`, section "Re-running": one or two sentences on the count
+    and the line
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+
