@@ -91,6 +91,10 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 filterwarnings = ["error::DeprecationWarning"]
+# The one test that loads the real embedding model runs on request only, so a plain
+# `uv run pytest` never imports torch and costs the same on every machine (ADR-104).
+markers = ["model: loads the real embedding model; run with `uv run pytest -m model`"]
+addopts = ["-m", "not model"]
 
 [tool.mypy]
 python_version = "3.12"

@@ -1,5 +1,82 @@
 # Changelog
 
+## 2026-10-04 — `embed run`: a news item gets its vector
+
+ADR-100 to ADR-104. The command is built and tested with a fake embedder. No real run was
+made here: no item has a vector yet, and the real model was not downloaded. The two runs of
+phase 4 are the next two items of `TODO.md`.
+
+### What changed
+
+- New `src/meshbowl/pipeline/embedder.py`: `EmbedderConfig`, the protocol `Embedder`,
+  `SentenceTransformerEmbedder`, `EmbedderUnavailable`, `EmbedderLoadFailed`, the stage
+  `Embed`, `EmbedReport` and `embed_totals`.
+- `cli.py` has `cmd_embed_run` and the parser of
+  `embed run [--schema NAME] [--channel USERNAME]... [--limit N] [--refresh]`.
+- `configs/models.yaml`, block `embedder:`: `revision`, `batch_size: 32` and
+  `max_tokens: 512` are new, and `normalize` is gone. The label is built from the config:
+  `Qwen/Qwen3-Embedding-0.6B@97b0c614be4d`. A `dim` other than 1,024 fails at config load.
+- An item is in scope when it has no vector, or when its label is not the configured one.
+  `--refresh` takes every item. The ids are read once, in `news.id` order.
+- With nothing in scope the command prints `0 item(s): nothing to embed` and the totals
+  line, exits 0 and loads no model.
+- A batch is written by one `UPDATE` that joins a `VALUES` list of ids and vectors, and
+  then committed. The count is the rows that statement returned, so a deleted row is
+  skipped and not counted.
+- A batch with a wrong vector is not written. The run stops with exit code 1, and the line
+  `stopped: …` names the reason and the `news.id` values of that batch. A batch with fewer
+  vectors than sentences counts as wrong too.
+- `torch` and `sentence_transformers` are imported only inside
+  `SentenceTransformerEmbedder.load`. The loaded model is annotated `Any`.
+- Two choices inside `load`, both to be proven by the real-model test: the tokenizer pads
+  on the left, as the model card advises for this last-token model, and
+  `default_prompt_name` is set to `None`, so no instruction text is added (ADR-102). Both
+  are set on the loaded model, not passed to the constructor.
+- `pyproject.toml` registers the marker `model` and deselects it by default.
+- `tests/conftest.py` has `FakeEmbedder` and `fake_vector`, for this stage and later ones.
+- `README.md` and `docs/epics/embedder.md` say the command is built.
+- No migration was added. The newest one is still `0003`.
+
+### The proof
+
+41 new tests in `tests/test_embedder.py`. 40 use the fake embedder and run in the normal
+suite. One loads the real model, has the marker `model`, and is deselected by default.
+
+- Scope: an item with no vector; a vector on another label; a vector with no label;
+  `--refresh`; `--channel`; `--limit`.
+- A second run embeds nothing, writes no row and never asks for the embedder.
+- An embedder that fails on its third batch leaves two batches stored. The next run embeds
+  only the rest.
+- A vector of 1,023 numbers, with a NaN, with an infinity, of length 1.01 or of length 0
+  stops the run. Nothing of its batch is stored, and the report names the ids.
+- A row deleted between the read and the write is skipped and not counted.
+- A loader that raises `EmbedderUnavailable` gives the one line and exit code 1. So does a
+  model that does not load.
+- A `dim` of 768 fails at config load, before a session is opened.
+- Embedding a schema leaves its `canon export` bytes unchanged.
+- The two report lines print as the design shows them. The clock starts after the load.
+- A fresh interpreter that imports `meshbowl.cli` has imported neither `torch` nor
+  `sentence_transformers`.
+
+One real call without the extra, read-only: `embed run --schema canon_v4 --limit 1` printed
+the `loading …` line, then ``the embedder needs the `embed` extra: uv sync --extra embed``,
+and exited 1.
+
+The four checks were run in both states of the environment:
+
+- After a plain `uv sync`: 470 tests pass, up from 430, and 1 is deselected.
+  `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+- After `uv sync --extra embed` (`torch` 2.14.0+cpu, `sentence-transformers` 6.1.0): 470
+  tests pass and 1 is deselected. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
+The second state found one fault. `load` first passed `tokenizer_kwargs` to the
+constructor. The locked library 6.1.0 names that option `processor_kwargs`, so `mypy` failed
+with the extra and passed without it. `load` now sets `padding_side` on the loaded
+tokenizer, which has the same name in every version.
+
+The install of the extra needed four attempts on 2026-10-04 and 2026-10-05: a network
+timeout, a DNS error, and one stop by the system for low memory.
+
 ## 2026-10-04 — Cheaper endpoints for the second try, measured
 
 ADR-096. A measurement only: no code changed, and `configs/models.yaml` is unchanged. The

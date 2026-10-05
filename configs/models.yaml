@@ -145,8 +145,13 @@ stages:
     temperature: 0.0
     timeout_s: 8
 
+# The local embedder (ADR-101). `news.embedding_model` holds the model and the first 12
+# characters of the revision, so changing either re-embeds every item on the next run.
+# The revision is the head of the Hugging Face repository on 2026-10-04.
 embedder:
   model: Qwen/Qwen3-Embedding-0.6B
+  revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3   # pinned, like every LLM (ADR-033)
   dim: 1024
-  device: auto          # cuda if the 6GB card is free, else cpu
-  normalize: true
+  device: auto          # cuda when torch can see one, else cpu
+  batch_size: 32
+  max_tokens: 512

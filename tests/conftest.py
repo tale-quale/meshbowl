@@ -13,12 +13,18 @@ must not be reading it — nor be able to damage it.
 ``FakeProvider`` lives here for the same reason the fixtures do: it is the LLM
 layer's regression harness, and every stage from the canonicalizer onward needs
 one. No test in this repository calls a real model.
+
+``FakeEmbedder`` is the same idea for vectors: every stage from clustering onward reads
+them, and none of its tests should need ``torch``. The one test that loads the real
+embedding model carries the marker ``model`` and runs on request only (ADR-104).
 """
 
 from __future__ import annotations
 
 import gzip
 import json
+import math
+import random
 from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +34,7 @@ import pytest_asyncio
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from meshbowl.config import get_settings
+from meshbowl.config import EMBEDDING_DIM, get_settings
 from meshbowl.db.base import Base
 from meshbowl.db.models import Channel  # noqa: F401  (import registers all tables)
 from meshbowl.llm.base import (
@@ -244,3 +250,37 @@ class FakeProvider:
 
     async def complete_many(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:
         return await gather_completions(self.complete, requests, self._concurrency)
+
+
+# ----------------------------------------------------------------------------- embedder
+
+FAKE_EMBEDDER_LABEL = "fake/embedder@0123456789ab"
+
+
+def fake_vector(text: str) -> list[float]:
+    """A unit vector of ``EMBEDDING_DIM`` numbers derived from the text and nothing else.
+
+    The same text always gives the same vector, in any process: a string seed is hashed
+    by ``random`` itself, not by the per-process ``hash``.
+    """
+    rng = random.Random(text)
+    numbers = [rng.gauss(0.0, 1.0) for _ in range(EMBEDDING_DIM)]
+    norm = math.sqrt(sum(number * number for number in numbers))
+    return [number / norm for number in numbers]
+
+
+class FakeEmbedder:
+    """An ``Embedder`` that needs no model: one deterministic unit vector per text.
+
+    It records every batch it was asked for, so a test can assert what reached the
+    model and in which order.
+    """
+
+    def __init__(self, label: str = FAKE_EMBEDDER_LABEL, *, device: str = "cpu") -> None:
+        self.label = label
+        self.device = device
+        self.batches: list[list[str]] = []
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        self.batches.append(list(texts))
+        return [fake_vector(text) for text in texts]

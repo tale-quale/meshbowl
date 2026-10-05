@@ -36,6 +36,20 @@ uv run python -m meshbowl.cli sweep           # newest page of every channel, ~4
 and `--backfill` for the slower overnight rate. Database tests create and use a
 separate `meshbowl_test` database, so they never touch the crawled corpus.
 
+Then embed. `embed run` gives every news item a vector of its canonical sentence. The
+model runs on this machine, so the two libraries it needs are an optional extra:
+
+```bash
+uv sync --extra embed                          # torch and sentence-transformers; ~4 GB with the model
+uv run python -m meshbowl.cli embed run        # the first run downloads the model, ~1.2 GB
+uv run pytest -m model                         # the one test that loads the real model
+```
+
+`embed run` takes `--schema`, `--channel` and `--limit` as `canon run` does, and
+`--refresh` to embed items that already have a vector. With nothing to embed it loads no
+model and needs no extra. A plain `uv run pytest` never loads the model. A plain `uv sync`
+removes the extra again.
+
 Requires Docker (Desktop with the WSL2 backend on Windows). The compose file is the
 same one the Debian server runs, so dev and prod stay on one path.
 

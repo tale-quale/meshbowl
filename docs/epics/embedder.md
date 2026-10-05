@@ -6,6 +6,11 @@ Decisions and their reasoning live in `decision-log.md` (ADR-016, ADR-099 to ADR
 file is the design. The items it reads are written by the canonicalizer
 (`canonicalizer.md`).
 
+**Built, 2026-10-04:** the command `embed run`, in `src/meshbowl/pipeline/embedder.py` and
+`cli.py`, with its tests in `tests/test_embedder.py`. **Not made yet:** the two runs of the
+section "The two runs". Until they are made, no item has a vector, and the real-model test
+has not been run.
+
 ---
 
 ## Why this exists
@@ -187,6 +192,7 @@ could not load Qwen/Qwen3-Embedding-0.6B@97b0c614be4d: <reason>
 | `Embedder` | A protocol: `label`, `device`, `embed(texts) -> list[list[float]]` |
 | `SentenceTransformerEmbedder` | The real one. Loads the pinned revision |
 | `EmbedderUnavailable` | Raised when the `embed` extra is not installed |
+| `EmbedderLoadFailed` | Raised when the libraries are there and the model does not load |
 | `Embed` | The stage: `run(channels, limit=, refresh=) -> EmbedReport` |
 | `EmbedReport`, `embed_totals` | The two report lines |
 

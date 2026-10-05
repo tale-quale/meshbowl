@@ -2,37 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 4]** Build `embed run` (ADR-100, ADR-101, ADR-102, ADR-103, ADR-104). Design:
-  `docs/epics/embedder.md`; where this item and the design differ, the design wins.
-  - `configs/models.yaml`, block `embedder:`: add `revision:
-    97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3`, `batch_size: 32`, `max_tokens: 512`; remove
-    `normalize`
-  - new `src/meshbowl/pipeline/embedder.py` with the names in the design's "Code" table.
-    `sentence_transformers` and `torch` are imported only inside the function that loads
-    the model; the loaded model is annotated `Any`
-  - the label is `Qwen/Qwen3-Embedding-0.6B@97b0c614be4d`, built from the config. `dim`
-    other than `EMBEDDING_DIM` fails when `embed run` loads its config
-  - scope: `embedding IS NULL` or `embedding_model IS DISTINCT FROM` the label; `--refresh`
-    takes every item; `--channel` and `--limit` as in `canon run`; ids read once, in
-    `news.id` order
-  - nothing in scope: print `0 item(s): nothing to embed` and the totals line, exit 0, and
-    do not load the model
-  - otherwise print the `loading …` line, load, then embed in batches of `batch_size`:
-    one `UPDATE` by id and one commit per batch; count the rows actually updated
-  - a vector that is not 1,024 finite numbers of length 1 ± 0.001: write nothing of that
-    batch, exit 1, name the batch's `news.id` values
-  - the two report lines, the missing-extra line and the could-not-load line, worded as in
-    the design; the clock of the first line starts after the model is loaded
-  - `cli.py`: `cmd_embed_run` and the `embed run` parser, with `--schema`
-  - `pyproject.toml`: register the marker `model` and deselect it by default
-    (`addopts = ["-m", "not model"]`)
-  - tests: every bullet of the design's "Testing" list with a fake embedder, and the one
-    real-model test with the sentences A, B, C and D of the design
-  - `README.md` and the design: say the command is built
-  **Done when:** the four checks of `CLAUDE.md` pass after a plain `uv sync` **and** after
-  `uv sync --extra embed`, both results are named in `CHANGELOG.md` with the test count,
-  and no migration was added.
-
 - [ ] **[phase 4]** Embed the frozen corpus and measure soundness (ADR-099, ADR-104). Only
   after the item above is closed. Needs `uv sync --extra embed`, about 4 GB on disk, and
   one download of about 1.2 GB.

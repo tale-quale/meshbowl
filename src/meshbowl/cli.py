@@ -49,6 +49,17 @@ from meshbowl.pipeline.corpus import (
     load_snapshot,
     verify_snapshot,
 )
+from meshbowl.pipeline.embedder import (
+    Embed,
+    Embedder,
+    EmbedderConfig,
+    EmbedderLoadFailed,
+    EmbedderUnavailable,
+    EmbedReport,
+    EmbedTotals,
+    SentenceTransformerEmbedder,
+    embed_totals,
+)
 from meshbowl.pipeline.facets import Vocabulary, seed_facets
 from meshbowl.pipeline.probe import Probe, ProbeReport, probe_path, snapshot_window, write_probe
 from meshbowl.sources.throttle import (
@@ -435,6 +446,66 @@ def _print_probe(report: ProbeReport, target: Path) -> None:
         print("stopped: the dollar ceiling for this run is spent — raise --max-usd to finish")
 
 
+# ------------------------------------------------------------------------------- embed
+
+
+def load_embedder(config: EmbedderConfig) -> Embedder:
+    """The real model. Its own function so a test can put a fake in its place."""
+    return SentenceTransformerEmbedder.load(config)
+
+
+async def cmd_embed_run(
+    schema: str | None, channels: list[str] | None, limit: int | None, refresh: bool
+) -> int:
+    """Give news items their vectors. Local model, no network per item (ADR-100)."""
+    config = EmbedderConfig.load()
+
+    def load() -> Embedder:
+        # Called only when something is in scope. The first load is a long, silent
+        # download, so the line goes out before it starts.
+        print(f"loading {config.label} (the first run downloads about 1.2 GB)", flush=True)
+        return load_embedder(config)
+
+    try:
+        async with session_scope() as session:
+            if schema:
+                await prepare_schema(session, schema)
+            report = await Embed(session, config, load).run(
+                channels or None, limit=limit, refresh=refresh
+            )
+            # Read from the schema the run wrote to, so `--channel` and `--limit` do
+            # not narrow it (ADR-090).
+            totals = await embed_totals(session, config.label)
+    except (EmbedderUnavailable, EmbedderLoadFailed) as exc:
+        # An expected answer, not a fault: one line, no traceback.
+        print(exc)
+        return 1
+    _print_embed(report, totals)
+    return 0 if report.ok else 1
+
+
+def _print_embed(report: EmbedReport, totals: EmbedTotals) -> None:
+    if report.device is None:
+        print(f"{report.items} item(s): nothing to embed")
+    else:
+        print(
+            f"{report.items} item(s): {report.embedded} embedded, "
+            f"{report.label} on {report.device}, "
+            f"{report.duration_s:.0f}s ({report.items_per_s:.1f} items/s)"
+        )
+    # The line above describes this pass. This one describes everything stored.
+    print(
+        f"schema total: {totals.items} items, {totals.with_vector} with a vector, "
+        f"{totals.other_model} on another model"
+    )
+    if report.bad_batch:
+        ids = ", ".join(str(news_id) for news_id in report.bad_batch)
+        print(
+            f"stopped: {report.bad_reason}; nothing of that batch was written. "
+            f"Its news.id values: {ids}"
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshbowl")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -577,6 +648,30 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="write here instead of eval/probes/<snapshot>_<date>.jsonl",
     )
+
+    embed = commands.add_parser("embed", help="the embedder (phase 4)")
+    embed_commands = embed.add_subparsers(dest="embed_command", required=True)
+    embed_run = embed_commands.add_parser(
+        "run", help="give news items their vectors; local model, no network per item"
+    )
+    embed_run.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="run against this scratch schema instead of the configured database (ADR-039)",
+    )
+    embed_run.add_argument(
+        "--channel",
+        action="append",
+        dest="channels",
+        metavar="USERNAME",
+        help="embed only this channel's items; repeatable. Leaves every other channel alone",
+    )
+    embed_run.add_argument("--limit", type=int, metavar="N", help="stop after N items")
+    embed_run.add_argument(
+        "--refresh",
+        action="store_true",
+        help="embed items that already have a vector on the configured model",
+    )
     return parser
 
 
@@ -610,6 +705,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.canon_command == "probe":
                     return await cmd_canon_probe(args.schema, args.limit, args.max_usd, args.out)
                 return await cmd_canon_export(args.schema, args.out)
+            if args.command == "embed":
+                return await cmd_embed_run(args.schema, args.channels, args.limit, args.refresh)
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:
             await dispose_engine()
