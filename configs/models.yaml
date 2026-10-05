@@ -21,6 +21,9 @@ prices:                                    # USD per million tokens
   # low, which understated every cost this project had logged (ADR-069). Sonnet 5 and
   # gpt-5-nano were checked against the same response and were already right.
   qwen/qwen3.7-flash:              {in: 0.03,  out: 0.13}
+  # The next row, 0.01 / 1.28, matches neither endpoint its stages pin: DeepInfra is
+  # 0.06 / 0.18 and OpenInference is 0.0198 / 1.664, read live on 2026-10-04. Verify it
+  # again before a stage uses it (ADR-115).
   deepseek/deepseek-v4-flash-0731: {in: 0.01,  out: 1.28}
   anthropic/claude-sonnet-5:       {in: 2.0,   out: 10.0}
   openai/gpt-5-nano:               {in: 0.05,  out: 0.40}

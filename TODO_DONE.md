@@ -1247,3 +1247,13 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass, the change to the file is comment
   lines only, and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 3]** The `deepseek/deepseek-v4-flash-0731` price row says that it matches no
+  pinned endpoint (ADR-115).
+  - a comment on that row in the `prices:` block of `configs/models.yaml`: 0.01 / 1.28
+    matches neither endpoint its stages pin — DeepInfra 0.06 / 0.18, OpenInference
+    0.0198 / 1.664, read live on 2026-10-04 — and the row must be verified again before a
+    stage uses it
+  - the numbers of the row stay, and no test changes
+  **Done when:** the four checks of `CLAUDE.md` pass, the change to the file is comment
+  lines only, and `CHANGELOG.md` has the entry.
+

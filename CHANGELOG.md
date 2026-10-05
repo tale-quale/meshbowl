@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-10-05 — The `deepseek/deepseek-v4-flash-0731` price row says that it matches no pinned endpoint
+
+ADR-115. A comment on that row in the `prices:` block of `configs/models.yaml`. It says
+that 0.01 / 1.28 matches neither endpoint its stages pin: DeepInfra is 0.06 / 0.18 and
+OpenInference is 0.0198 / 1.664, read live on 2026-10-04. The row must be verified again
+before a stage uses it.
+
+The change is 3 comment lines. The numbers of the row stay, and no test changes.
+
+536 tests pass, as before, and 1 is deselected. `mypy src/meshbowl` exits 0 and both ruff
+commands exit 0.
+
 ## 2026-10-05 — The three unbuilt stages are marked as placeholders in `configs/models.yaml`
 
 ADR-113. One comment above `dedup_arbiter` covers `dedup_arbiter`, `editor` and
