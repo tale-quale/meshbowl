@@ -2,7 +2,81 @@
 
 ## Now
 
+- [ ] **[phase 4]** Build `embed run` (ADR-100, ADR-101, ADR-102, ADR-103, ADR-104). Design:
+  `docs/epics/embedder.md`; where this item and the design differ, the design wins.
+  - `configs/models.yaml`, block `embedder:`: add `revision:
+    97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3`, `batch_size: 32`, `max_tokens: 512`; remove
+    `normalize`
+  - new `src/meshbowl/pipeline/embedder.py` with the names in the design's "Code" table.
+    `sentence_transformers` and `torch` are imported only inside the function that loads
+    the model; the loaded model is annotated `Any`
+  - the label is `Qwen/Qwen3-Embedding-0.6B@97b0c614be4d`, built from the config. `dim`
+    other than `EMBEDDING_DIM` fails when `embed run` loads its config
+  - scope: `embedding IS NULL` or `embedding_model IS DISTINCT FROM` the label; `--refresh`
+    takes every item; `--channel` and `--limit` as in `canon run`; ids read once, in
+    `news.id` order
+  - nothing in scope: print `0 item(s): nothing to embed` and the totals line, exit 0, and
+    do not load the model
+  - otherwise print the `loading …` line, load, then embed in batches of `batch_size`:
+    one `UPDATE` by id and one commit per batch; count the rows actually updated
+  - a vector that is not 1,024 finite numbers of length 1 ± 0.001: write nothing of that
+    batch, exit 1, name the batch's `news.id` values
+  - the two report lines, the missing-extra line and the could-not-load line, worded as in
+    the design; the clock of the first line starts after the model is loaded
+  - `cli.py`: `cmd_embed_run` and the `embed run` parser, with `--schema`
+  - `pyproject.toml`: register the marker `model` and deselect it by default
+    (`addopts = ["-m", "not model"]`)
+  - tests: every bullet of the design's "Testing" list with a fake embedder, and the one
+    real-model test with the sentences A, B, C and D of the design
+  - `README.md` and the design: say the command is built
+  **Done when:** the four checks of `CLAUDE.md` pass after a plain `uv sync` **and** after
+  `uv sync --extra embed`, both results are named in `CHANGELOG.md` with the test count,
+  and no migration was added.
+
+- [ ] **[phase 4]** Embed the frozen corpus and measure soundness (ADR-099, ADR-104). Only
+  after the item above is closed. Needs `uv sync --extra embed`, about 4 GB on disk, and
+  one download of about 1.2 GB.
+  - `embed run --schema canon_v4 --limit 10`, then `embed run --schema canon_v4`
+  - `uv run pytest -m model` passes
+  - a second `embed run --schema canon_v4` prints `0 item(s): nothing to embed`
+  - the soundness measurement of the design, section "Frozen corpus": the 10th percentile,
+    median and 90th percentile of cosine similarity for the linked pairs and for all
+    cross-channel pairs, and the ten closest cross-channel pairs with different sentences
+  - record in `CHANGELOG.md`: the device, the duration and the rate from the report line,
+    the two rows of percentiles with their pair counts, the ten pairs with both sentences,
+    and the query text
+  - **stop and report, do not tune,** if the median of the linked pairs is not above the
+    median of all pairs, or if `pytest -m model` fails
+  - if the full run took more than 10 minutes by its report line, add the duration and the
+    rate to `## Discovered` as a fact; the item still closes
+  **Done when:** the totals line reads 1593 items, 1593 with a vector, 0 on another model,
+  the numbers are in `CHANGELOG.md`, and no stop rule fired.
+
+- [ ] **[phase 4]** Run one live channel end to end in `public` (ADR-099). Only after the
+  item above is closed. Steps and reasons: the design, section "Live channel".
+  - `alembic upgrade head` (`public` is at `0002`; `0003` adds one nullable column), then
+    `facets seed`
+  - `sweep --channel kod_ru --pages 60 --backfill`
+  - **stop and report** if the sweep reports 60 pages for `kod_ru`: it was cut by the
+    budget, and a second sweep cannot close the gap. Do not sweep again
+  - `canon run --channel kod_ru --dry-run`, then `canon run --channel kod_ru --max-usd 0.25`
+  - `embed run --channel kod_ru`
+  - record in `CHANGELOG.md`: pages, posts stored, the first and last post date, items,
+    items with a vector, and the cost of the `canon run`
+  - `PLAN.md`: mark phase 4 done, with the measured numbers in one or two lines
+  **Done when:** the sweep used fewer than 60 pages, the stored `kod_ru` posts span at
+  least seven days, the channel has items, none of its items is without a vector, and the
+  numbers are in `CHANGELOG.md`.
+
 ## Discovered
+
+- [phase 1] A sweep cut by its page budget leaves a gap that no later sweep closes.
+  `collect_channel` stops paging when `next_before <= highest_stored_msg_id`
+  (`collector.py:536`). After a cut sweep the newest posts are stored, so the next sweep
+  stops on its first page, and the posts between the old highest id and the oldest one
+  fetched are never requested. Read from the code on 2026-10-04 while designing the phase 4
+  live run; not observed in a run.
+
 
 - [phase 9] [design] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open

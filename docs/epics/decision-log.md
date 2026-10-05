@@ -672,6 +672,58 @@ and ADR-063 keeps the news layer as the one authority.
 
 **Short:** No work on endpoints of one model counting tokens differently: for the same 105 second calls DeepInfra billed 152,053 input tokens and Decart 218,518, measured 2026-10-04, so a price per token alone does not compare two endpoints and any later comparison uses the billed cost of the same calls; the endpoint choice of ADR-096 is made and no open decision depends on it. Rejected: a queue entry until the next comparison (the fact and its numbers are held here).
 
+### ADR-099 — Phase 4 embeds the whole frozen corpus and runs one channel live · accepted
+
+**Short:** Phase 4 is done when every item of `canon_v4` has a vector and one channel's week has gone `sweep` → `canon run` → `embed run` in `public`; the owner's choice. Rejected: the frozen corpus only (the live path on the working database stays unproven until phase 9); one live channel only, as `PLAN.md` said (phase 5 would have to embed the corpus before it could start).
+
+**Understanding.** One new command, `embed run`, turns each item's canonical sentence into
+a vector. It exists because phase 5 groups items by vector distance. It is for the owner,
+by hand; a schedule comes in phase 9. The model is Qwen3-Embedding-0.6B, local, over the
+canonical sentence only (ADR-016). Crawl, canonicalize, the three `news` columns and the
+HNSW index already exist, so the embed step is the whole phase. Not in scope: clustering,
+thresholds, facet centroids, a scheduler, the Docker image.
+
+**Assumptions the owner confirmed, 2026-10-04.** CPU for now, because the locked Windows
+`torch` wheel has no CUDA. The libraries stay in the optional `embed` extra. The model
+revision is pinned and stored. No instruction text. Every item is embedded, `domain=other`
+too. Replay is not byte-identical. Vectors live only in the database. The live channel is
+`kod_ru`. The live run costs about 2 cents. Facet centroids wait for phase 8. No scheduler
+and no Docker change. `PLAN.md` phase 4 is rewritten.
+
+**Review, 2026-10-04.** One Skeptic pass over `docs/epics/embedder.md`, 12 objections;
+verdict REVISE, approved by the owner. Accepted: the type check can differ with and
+without the extra (ADR-101); the soundness check could not fail (ADR-104); the live "done"
+rule could be impossible and a cut sweep cannot be repaired (page budget 60 and a stop
+rule); unbounded spend in `public` (`--max-usd 0.25`); the label omitted things that change
+a vector (the label rule, ADR-101); behaviour with nothing in scope, and `--refresh` and
+resume, were unstated (ADR-100); the real-model test would slow every `pytest` (ADR-104);
+the revision was a placeholder and the sample timing read as a measurement. Also accepted:
+no worker thread, and the `normalize` key removed. Rejected: "the export breaks after
+embedding" (`export_news` writes a fixed field list, checked); "one bad vector blocks later
+runs" (the stop is kept, ADR-100); "no hint is unproven" (phase 5 owns that test); removing
+`--limit` and `device: auto` (a trial run needs the first, the config already has the
+second); "the sweep needs a Telegram login" (it reads the public web page).
+
+### ADR-100 — `embed run` is its own command, with a fixed list and a commit per batch · accepted
+
+**Short:** `embed run [--schema] [--channel] [--limit] [--refresh]` embeds items whose vector is null or whose label `IS DISTINCT FROM` the configured one; the id list is read once at the start; each batch is an `UPDATE` by id and its own commit; nothing in scope loads no model and exits 0; a vector of the wrong size, with a non-finite number or not of length 1 stops the run and writes nothing of its batch. Rejected: a command that chains crawl, canonicalize and embed (the schedule is phase 9); re-reading the scope per batch (`--refresh` would not end); skipping a bad vector (a wrong vector stored is worse than a stopped run); a worker thread for the model call (nothing else runs on the loop).
+
+### ADR-101 — The embedder is local, its revision is pinned, and the label carries all that changes a vector · accepted
+
+**Short:** Qwen3-Embedding-0.6B runs through `sentence-transformers` from the optional `embed` extra, on CPU until a CUDA `torch` is installed; the Hugging Face revision `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` is pinned in `configs/models.yaml`; `news.embedding_model` holds `model@<12 characters of the revision>`, and anything that later changes a vector joins that label; the loaded model is annotated `Any` so `mypy --strict` reads the same with and without the extra. Rejected: an embeddings API (a cost and a network call per item for a model that runs locally); the model name alone as the label (two revisions in one schema would be a mixed corpus no query shows); a CUDA build now (the corpus is 1,593 short sentences); the libraries as hard dependencies (about 4 GB for every checkout).
+
+### ADR-102 — Every item is embedded, with no instruction text · accepted
+
+**Short:** `embed run` embeds every item, `domain=other` included, and puts no task hint in front of the sentence. Rejected: leaving `other` out (it would decide a phase 5 question early, ADR-064); a hint now (no labelled pairs exist to measure it against; phase 5 may test one, and the label rule of ADR-101 keeps the change visible).
+
+### ADR-103 — Vectors live only in the database, and replay is not byte-identical · accepted
+
+**Short:** `canon export` does not carry vectors and is unchanged by embedding; the replay criterion for this stage is that a second run embeds nothing. Rejected: vectors in the export (about 1,024 floats per item in a file kept byte-stable, for data a run rebuilds); byte-identical vectors as a criterion (float results differ in the last digits between devices and library versions).
+
+### ADR-104 — Soundness is measured on linked pairs, and the real-model test runs on request · accepted
+
+**Short:** After the corpus run, the median cosine of the cross-channel item pairs whose posts share a non-`t.me` link (192 pairs on 2026-10-04) must be above the median of all cross-channel pairs, else stop and report; the one test that loads the real model has the marker `model`, is deselected by default, never downloads, and checks a fixed paraphrase margin of 0.15 and that a sentence gets the same vector alone and in a batch. Rejected: the ten closest pairs as the check (they are near-copies under any embedder, so it cannot fail; kept only as a reading aid); a real-model test in the normal suite, skipped when the model is not cached (every `pytest` would load the model on one machine and skip on another).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

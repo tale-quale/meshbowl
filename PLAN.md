@@ -79,11 +79,12 @@ Flash stays the model for every post (ADR-095). Shipped 2026-10-04, corpus re-ru
 
 ## Phase 4 — Vertical slice · next
 
-crawl → canonicalize → embed → store, on one channel, end to end.
+Crawl and canonicalize exist, so the phase is one command, `embed run`: Qwen3-Embedding-0.6B
+over canonical sentences, local, stored with model and revision. Design in
+`docs/epics/embedder.md` (ADR-099 to ADR-104).
 
-Qwen3-Embedding-0.6B over canonical sentences, stored with the model name.
-
-**Done when:** one channel's week is in the database as embedded news items.
+**Done when:** every item of `canon_v4` has a vector, and one channel's week has gone
+sweep → canonicalize → embed in the working database.
 
 ## Phase 5 — Clustering and ranking
 
