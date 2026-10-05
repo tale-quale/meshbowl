@@ -1,8 +1,8 @@
 """A post becomes news items. The stage, with no database in it.
 
 Design in ``docs/epics/canonicalizer.md``; the decisions are ADR-003, ADR-014,
-ADR-016, ADR-018 to ADR-021, ADR-063, ADR-064, ADR-073 and ADR-078. The provider, cache and cost
-accounting this runs on live in ``meshbowl.llm``.
+ADR-016, ADR-018 to ADR-021, ADR-063, ADR-064, ADR-073, ADR-078 and ADR-110. The provider,
+cache and cost accounting this runs on live in ``meshbowl.llm``.
 
 This module imports nothing from :mod:`meshbowl.db`. It is pure functions over a
 vocabulary snapshot and one post: build a prompt, then check what came back. The
@@ -29,6 +29,7 @@ branding into a sentence that is supposed to be neutral.
 from __future__ import annotations
 
 import hashlib
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -43,9 +44,12 @@ STAGE = "canonicalizer"
 
 RETRY_STAGE = "canonicalizer_retry"
 """The stage of the second try: the same prompt, sent once more for a post whose first
-answer holds a quote the post does not contain (ADR-094)."""
+answer holds a quote the post does not contain (ADR-094) or a translated sentence (ADR-110)."""
 
 LANG = "ru"
+
+#: The letters that make a text Russian for the language check (ADR-110).
+_CYRILLIC = re.compile("[А-Яа-яЁё]")
 
 DOMAIN = "domain"
 INDUSTRY = "industry"
@@ -361,12 +365,15 @@ class CanonCounters:
     """
 
     fragment_mismatches: int = 0
+    #: Sentences with no Cyrillic letter for a post that has one (ADR-110).
+    sentences_not_russian: int = 0
     dropped_entities: int = 0
     dropped_items: int = 0
     dropped_proposals: int = 0
 
     def merge(self, other: CanonCounters) -> None:
         self.fragment_mismatches += other.fragment_mismatches
+        self.sentences_not_russian += other.sentences_not_russian
         self.dropped_entities += other.dropped_entities
         self.dropped_items += other.dropped_items
         self.dropped_proposals += other.dropped_proposals
@@ -651,6 +658,7 @@ def parse_items(raw: Any, vocabulary: VocabularySnapshot, post: CanonPost) -> Pa
     proposals = _Proposals(vocabulary=vocabulary, counters=counters)
     items: list[NewsItem] = []
     post_text = normalize_for_match(post.text)
+    post_is_russian = _CYRILLIC.search(post.text) is not None
 
     for entry in _as_sequence(_as_mapping(raw).get("items")):
         item = _as_mapping(entry)
@@ -659,6 +667,7 @@ def parse_items(raw: Any, vocabulary: VocabularySnapshot, post: CanonPost) -> Pa
             counters.dropped_items += 1
             continue
         idx = len(items)
+        _check_language(sentence, post_is_russian, counters)
         facets = _parse_facets(item, vocabulary, idx, proposals)
         for proposal in _as_sequence(item.get("proposed_tags")):
             row = _as_mapping(proposal)
@@ -783,6 +792,20 @@ def _verify_fragment(raw: Any, post_text: str, counters: CanonCounters) -> str |
         counters.fragment_mismatches += 1
         return None
     return text
+
+
+def _check_language(sentence: str, post_is_russian: bool, counters: CanonCounters) -> None:
+    """Count a sentence the model translated: no Cyrillic letter, for a post that has one.
+
+    A post with no Russian in it at all is left alone: an English sentence is the right
+    answer there. The test is deliberately not "more Cyrillic than Latin letters": a
+    Russian post full of links and product names would then go unchecked (ADR-110).
+
+    Only the counter moves. The sentence is stored as the model wrote it, and a sentence
+    that is half English passes.
+    """
+    if post_is_russian and _CYRILLIC.search(sentence) is None:
+        counters.sentences_not_russian += 1
 
 
 def _parse_entities(raw: Any, counters: CanonCounters) -> tuple[ItemEntity, ...]:

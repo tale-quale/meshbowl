@@ -1,5 +1,43 @@
 # Changelog
 
+## 2026-10-05 — A translated sentence starts the second try
+
+ADR-110. Design in `docs/epics/canonicalizer.md`, section "The language check". A Russian
+post whose first answer holds an English sentence now gets the second call of ADR-094. No
+model was called; the prompt and the corpus change in the next item.
+
+### What was built
+
+- `parse_items` counts a sentence that **fails**: it has no letter of `[А-Яа-яЁё]` and its
+  post text has at least one. The counter `sentences_not_russian` sits beside
+  `fragment_mismatches`. The item is not changed: the sentence is stored as written.
+- The second call starts when the first answer has a fragment mismatch **or** a failed
+  sentence. Still one second call per post and never a third.
+- The second answer wins only when it also has no failed sentence. Otherwise the first
+  answer is written as before.
+- `CanonReport` gains the posts tried again for language. The failed sentences in what was
+  written come from the counter. A post with a bad quote and a failed sentence is one post
+  in the total and one among the language ones.
+- The pass line of `canon run` now reads
+  `second try: 107 posts (3 for language), 104 accepted; 1 sentence still not Russian`.
+- Not changed: `--dry-run`, the file of `canon probe`, the prompt, the database schema,
+  `news.lang`, the window, the logging, the charging and the two ceiling cases.
+
+### The proof
+
+19 new tests, all on `FakeProvider`. 8 are on the stage in `tests/test_canonicalizer.py`
+and 11 are on the run in `tests/test_canon.py`. They cover the rows of the epic's "Testing"
+table from "A translated sentence starts one second call" to "A bad quote, then a
+translated answer". One more test holds the ceiling case: a translated first answer at the
+ceiling starts no second call and is counted.
+
+- Two existing tests assert the old pass line; they now assert the new one.
+- Two deliberate faults were tried. A second try that ignores the language failed 6 tests.
+  A check that treats every post as Russian failed 2 tests.
+
+526 tests pass, up from 507, and 1 is deselected. `mypy src/meshbowl` exits 0 and both
+ruff commands exit 0.
+
 ## 2026-10-05 — The gap repair closed a real gap on `yandex` in `public`
 
 ADR-106. The live check of `docs/epics/sweep-gap.md` passed. Real pages behave like the

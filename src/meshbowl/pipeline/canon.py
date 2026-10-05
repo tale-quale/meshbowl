@@ -1,8 +1,8 @@
 """Canonicalization against a database: read posts, call the model, write news.
 
 Design in ``docs/epics/canonicalizer.md``, sections "Commands", "Re-running" and
-"Errors and edge cases"; the decisions are ADR-020, ADR-038, ADR-063, ADR-066 and
-ADR-094. The
+"Errors and edge cases"; the decisions are ADR-020, ADR-038, ADR-063, ADR-066,
+ADR-094 and ADR-110. The
 stage itself — the prompt, the gate, the fallbacks — is :mod:`meshbowl.pipeline.canonicalizer`,
 which touches no database at all. This module is the half that does.
 
@@ -516,8 +516,11 @@ class CanonReport:
     items: int = 0
     domain_other_items: int = 0
     failures: int = 0
-    #: Posts whose first answer held an unverified quote and got a second call (ADR-094).
+    #: Posts whose first answer held an unverified quote (ADR-094) or a translated
+    #: sentence (ADR-110) and got a second call. One post is one, whatever the reason.
     second_tries: int = 0
+    #: Those of them whose first answer held a translated sentence.
+    second_tries_for_language: int = 0
     #: Second answers written in place of the first.
     second_accepted: int = 0
     candidates_removed: int = 0
@@ -638,9 +641,10 @@ class Canonicalize:
     export sorts its own output, the cache is keyed per post, and an entity's display
     name follows a rule that ignores which post is written first.
 
-    A post whose first answer holds a quote the post does not contain gets one second
-    call, on ``RETRY_STAGE``, in the slot its first call just left. The post is written
-    once, after that call is absorbed, with the answer that won (ADR-094).
+    A post whose first answer holds a quote the post does not contain, or a translated
+    sentence, gets one second call, on ``RETRY_STAGE``, in the slot its first call just
+    left. The post is written once, after that call is absorbed, with the answer that won
+    (ADR-094, ADR-110).
     """
 
     def __init__(
@@ -740,6 +744,8 @@ class Canonicalize:
                             second = asyncio.create_task(self._provider.complete(request))
                             open_calls[second] = _OpenCall(call.started, call.post, held)
                             report.second_tries += 1
+                            if held.counters.sentences_not_russian:
+                                report.second_tries_for_language += 1
                     if not within_budget:
                         unabsorbed = [later for later, _task in finished[position + 1 :]]
                         await self._discard(open_calls, unabsorbed, report)
@@ -839,7 +845,7 @@ class Canonicalize:
             return within_budget, None
 
         parsed = parse_items(answer.payload, vocabulary, post)
-        if parsed.counters.fragment_mismatches and within_budget:
+        if _owed_second_try(parsed) and within_budget:
             await self._session.commit()
             return True, parsed
         await self._write(post, parsed, report)
@@ -856,8 +862,9 @@ class Canonicalize:
         """Log and charge a second call, then write the answer that won.
 
         The second answer wins only when its call succeeded, it parsed, it has at least
-        one item and every quote verified. Otherwise the first answer is written exactly
-        as it would have been without a second try. False when the budget says stop.
+        one item, every quote verified and no sentence is translated. Otherwise the first
+        answer is written exactly as it would have been without a second try. False when
+        the budget says stop.
         """
         within_budget = await self._account(post, result, report)
         second = self._accepted(post, result, vocabulary)
@@ -880,7 +887,7 @@ class Canonicalize:
             log.warning("canon_second_answer_rejected", post_id=post.id, error=answer.error)
             return None
         parsed = parse_items(answer.payload, vocabulary, post)
-        if not parsed.items or parsed.counters.fragment_mismatches:
+        if not parsed.items or _owed_second_try(parsed):
             return None
         return parsed
 
@@ -897,6 +904,16 @@ class Canonicalize:
             usage = _estimated_usage(request)
             total += self._routing.price(stage.model, usage)
         return total
+
+
+def _owed_second_try(parsed: ParsedPost) -> bool:
+    """True when an answer holds an unverified quote (ADR-094) or a translated sentence (ADR-110).
+
+    The one test for both ends of the second try: such a first answer starts the second
+    call, and such a second answer does not replace the first.
+    """
+    counters = parsed.counters
+    return bool(counters.fragment_mismatches or counters.sentences_not_russian)
 
 
 def _estimated_usage(request: LLMRequest) -> LLMUsage:

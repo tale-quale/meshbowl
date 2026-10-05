@@ -24,10 +24,10 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meshbowl.cli import cmd_canon_run, prepare_schema
+from meshbowl.cli import _print_canon, cmd_canon_run, prepare_schema
 from meshbowl.db.models import (
     Channel,
     ChannelAlias,
@@ -53,7 +53,7 @@ from meshbowl.pipeline.canon import (
     schema_totals,
     write_export,
 )
-from meshbowl.pipeline.canonicalizer import RETRY_STAGE, STAGE
+from meshbowl.pipeline.canonicalizer import RETRY_STAGE, STAGE, CanonCounters
 from meshbowl.pipeline.corpus import CORPUS_ROOT, Snapshot, load_snapshot
 from meshbowl.pipeline.facets import Vocabulary, seed_facets
 from tests.conftest import FakeAnswer, FakeProvider
@@ -1028,6 +1028,161 @@ async def test_a_replay_with_second_calls_is_free_and_writes_the_same_bytes(
     assert after == before
 
 
+# --------------------------------------------------------- the language check (ADR-110)
+
+ENGLISH_SENTENCE = "The company released a new model."
+ENGLISH_AGAIN = "A new model was released by the company."
+
+#: A first answer whose quote verifies and whose sentence holds no Cyrillic letter.
+TRANSLATED_FIRST = answer(news_item(ENGLISH_SENTENCE))
+
+
+def second_try_counts(report: CanonReport) -> tuple[int, int, int, int]:
+    """Posts tried again, those for language, answers accepted, sentences still not Russian."""
+    return (
+        report.second_tries,
+        report.second_tries_for_language,
+        report.second_accepted,
+        report.counters.sentences_not_russian,
+    )
+
+
+async def rewrite_first_post(session: AsyncSession, new_text: str) -> None:
+    """Give the one post a run with a limit of 1 reaches another text."""
+    (post,) = await posts_in_scope(session, limit=1)
+    await session.execute(update(Post).where(Post.id == post.id).values(text=new_text))
+    await session.flush()
+
+
+async def test_a_translated_sentence_starts_one_second_call_and_its_russian_answer_is_written(
+    loaded: AsyncSession,
+) -> None:
+    fake = StagedProvider(FakeAnswer(content=TRANSLATED_FIRST), FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=3)
+
+    # The quote verified, so the sentence alone started the call. Exactly one per post.
+    assert fake.stages() == [STAGE, RETRY_STAGE] * 3
+    assert await stored_items(loaded) == [(SECOND_SENTENCE, QUOTE_IN_EVERY_POST)] * 3
+    assert second_try_counts(report) == (3, 3, 3, 0)
+    assert report.counters.fragment_mismatches == 0
+    assert list((await calls_by_post(loaded)).values()) == [[STAGE, RETRY_STAGE]] * 3
+
+
+async def test_a_second_answer_in_english_leaves_the_first_answer_and_is_counted(
+    loaded: AsyncSession,
+) -> None:
+    fake = StagedProvider(
+        FakeAnswer(content=TRANSLATED_FIRST), FakeAnswer(content=answer(news_item(ENGLISH_AGAIN)))
+    )
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    # The first answer, with its sentence as the model wrote it.
+    assert await stored_items(loaded) == [(ENGLISH_SENTENCE, QUOTE_IN_EVERY_POST)]
+    assert second_try_counts(report) == (1, 1, 0, 1)
+    # Never a third call.
+    assert fake.stages() == [STAGE, RETRY_STAGE]
+
+
+async def test_a_post_with_no_cyrillic_letter_starts_no_second_call_and_counts_nothing(
+    loaded: AsyncSession,
+) -> None:
+    await rewrite_first_post(loaded, "OpenAI released a new model today.")
+    first = answer(news_item(ENGLISH_SENTENCE, fragment="released a new model"))
+    fake = StagedProvider(FakeAnswer(content=first), FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    assert fake.stages() == [STAGE]
+    assert await stored_items(loaded) == [(ENGLISH_SENTENCE, "released a new model")]
+    assert second_try_counts(report) == (0, 0, 0, 0)
+
+
+async def test_a_russian_post_with_more_latin_than_cyrillic_letters_is_checked(
+    loaded: AsyncSession,
+) -> None:
+    await rewrite_first_post(loaded, "Игра SLAM TANK is out now in Steam Early Access")
+    first = answer(news_item("SLAM TANK is out in Steam.", fragment="SLAM TANK"))
+    second = answer(news_item("Игра SLAM TANK вышла в Steam.", fragment="SLAM TANK"))
+    fake = StagedProvider(FakeAnswer(content=first), FakeAnswer(content=second))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    assert fake.stages() == [STAGE, RETRY_STAGE]
+    assert await stored_items(loaded) == [("Игра SLAM TANK вышла в Steam.", "SLAM TANK")]
+    assert second_try_counts(report) == (1, 1, 1, 0)
+
+
+async def test_one_translated_sentence_among_three_items_counts_its_post_once(
+    loaded: AsyncSession,
+) -> None:
+    first = answer(
+        news_item("Первое событие."), news_item(ENGLISH_SENTENCE), news_item("Третье событие.")
+    )
+    # An empty second answer does not win, so the first one is what the report counts.
+    fake = StagedProvider(FakeAnswer(content=first), FakeAnswer(content=answer()))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    assert fake.stages() == [STAGE, RETRY_STAGE]
+    assert second_try_counts(report) == (1, 1, 0, 1)
+    assert report.items == 3
+
+
+async def test_a_clean_second_answer_with_two_items_replaces_a_first_answer_with_one(
+    loaded: AsyncSession,
+) -> None:
+    fake = StagedProvider(FakeAnswer(content=TRANSLATED_FIRST), FakeAnswer(content=TWO_ITEMS))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    # Both items of the second answer, and no row of the first.
+    assert [sentence for sentence, _fragment in await stored_items(loaded)] == [
+        "Компания выпустила новую модель.",
+        "Регулятор ограничил использование моделей.",
+    ]
+    assert report.items == 2
+    assert second_try_counts(report) == (1, 1, 1, 0)
+
+
+async def test_a_bad_quote_and_a_translated_sentence_start_one_call_and_count_one_post(
+    loaded: AsyncSession,
+) -> None:
+    first = answer(news_item(ENGLISH_SENTENCE, fragment=QUOTE_IN_NO_POST))
+    fake = StagedProvider(FakeAnswer(content=first), FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    # Two reasons, one call: one post in the total and one among the language ones.
+    assert fake.stages() == [STAGE, RETRY_STAGE]
+    assert second_try_counts(report) == (1, 1, 1, 0)
+    assert await stored_items(loaded) == [(SECOND_SENTENCE, QUOTE_IN_EVERY_POST)]
+
+
+async def test_a_first_answer_with_a_bad_quote_stays_when_the_second_is_in_english(
+    loaded: AsyncSession,
+) -> None:
+    """The second answer verifies, and still loses: its sentence is translated."""
+    fake = StagedProvider(
+        FakeAnswer(content=UNVERIFIED_FIRST), FakeAnswer(content=answer(news_item(ENGLISH_AGAIN)))
+    )
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    assert await stored_items(loaded) == [(FIRST_SENTENCE, None)]
+    # Tried again for the quote, not for language, and nothing written is translated.
+    assert second_try_counts(report) == (1, 0, 0, 0)
+    assert report.counters.fragment_mismatches == 1
+    assert fake.stages() == [STAGE, RETRY_STAGE]
+
+
+async def test_a_translated_first_answer_at_the_ceiling_is_written_and_counted(
+    loaded: AsyncSession,
+) -> None:
+    """The ceiling case of ADR-094 is not changed: no second call, the first answer stays."""
+    expensive = FakeAnswer(content=TRANSLATED_FIRST, usage=EXPENSIVE_USAGE)
+    fake = StagedProvider(expensive, FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, max_usd=Decimal("1.00"), concurrency=1).run()
+
+    assert report.budget_exceeded
+    assert fake.stages() == [STAGE]
+    assert await stored_items(loaded) == [(ENGLISH_SENTENCE, QUOTE_IN_EVERY_POST)]
+    assert second_try_counts(report) == (0, 0, 0, 1)
+
+
 # ---------------------------------------------------------------------- the vocabulary
 
 
@@ -1410,7 +1565,9 @@ async def test_a_replayed_pass_prints_the_same_schema_totals_as_the_first(
     assert fake.calls == calls_after_first
     assert f"{FIXTURE_POSTS} cached" in second[0]
     assert totals_line(first) == "schema total: 38 items, 100.0% verified, domain=other 50.0%"
-    assert "second try: 0 posts, 0 accepted" in first
+    assert (
+        "second try: 0 posts (0 for language), 0 accepted; 0 sentences still not Russian" in first
+    )
     assert totals_line(second) == totals_line(first)
     # The line is the schema, so it has to agree with a plain count over `news`.
     stored = (await loaded.execute(text("SELECT count(*), count(fragment) FROM news"))).one()
@@ -1500,5 +1657,42 @@ async def test_the_pass_lines_print_the_second_tries_and_the_accepted_answers(
     lines = await canon_run(capsys)
 
     assert lines[0].startswith(f"{FIXTURE_POSTS} post(s): {FIXTURE_POSTS * 2} called, 0 cached")
-    assert f"second try: {FIXTURE_POSTS} posts, {FIXTURE_POSTS} accepted" in lines
+    assert (
+        f"second try: {FIXTURE_POSTS} posts (0 for language), {FIXTURE_POSTS} accepted; "
+        "0 sentences still not Russian"
+    ) in lines
     assert totals_line(lines).startswith(f"schema total: {FIXTURE_POSTS} items, 100.0% verified")
+
+
+async def test_the_pass_line_counts_the_posts_tried_again_for_language(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = StagedProvider(FakeAnswer(content=TRANSLATED_FIRST), FakeAnswer(content=VERIFIED_SECOND))
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+
+    lines = await canon_run(capsys)
+
+    assert (
+        f"second try: {FIXTURE_POSTS} posts ({FIXTURE_POSTS} for language), "
+        f"{FIXTURE_POSTS} accepted; 0 sentences still not Russian"
+    ) in lines
+
+
+def test_the_pass_line_reads_as_the_design_writes_it(capsys: pytest.CaptureFixture[str]) -> None:
+    """The line of the epic, word for word, with one sentence in the singular."""
+    report = CanonReport(
+        second_tries=107,
+        second_tries_for_language=3,
+        second_accepted=104,
+        counters=CanonCounters(sentences_not_russian=1),
+    )
+
+    _print_canon(report, dry_run=False)
+
+    assert (
+        "second try: 107 posts (3 for language), 104 accepted; 1 sentence still not Russian"
+        in capsys.readouterr().out.splitlines()
+    )

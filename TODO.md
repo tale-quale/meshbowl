@@ -2,39 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** A translated sentence starts the second try (ADR-110). Design:
-  `docs/epics/canonicalizer.md`, section "The language check", parts "The check" and
-  "The report".
-  - `pipeline/canonicalizer.py`: where `parse_items` verifies the fragment, a sentence
-    **fails** when it has no letter of `[А-Яа-яЁё]` and the post text has at least one.
-    `CanonCounters` gains a counter for it beside `fragment_mismatches`. The item is not
-    changed: the sentence is stored as the model wrote it
-  - `Canonicalize` in `pipeline/canon.py`: the second call of ADR-094 starts when the first
-    answer has at least one fragment mismatch **or** at least one failed sentence. The
-    second answer is written only when its call is `ok`, it parses, it has at least one
-    item, no fragment mismatch **and no failed sentence**; otherwise the first answer is
-    written as today. Still one second call per post and never a third. The window, the
-    logging, the charging and the two ceiling cases are not changed
-  - `CanonReport`: the posts tried again stay the total. Two numbers join it: the posts
-    tried again whose first answer had a failed sentence, and the failed sentences in what
-    was written. A post with a bad quote and a failed sentence is one in the total and one
-    among the language ones. The pass line of `canon run` reads
-    `second try: 107 posts (3 for language), 104 accepted; 1 sentence still not Russian`
-  - `--dry-run`, the file of `canon probe`, the prompt, the database schema and `news.lang`
-    are not changed
-  - tests with `FakeProvider`, the rows of the epic's "Testing" table from "A translated
-    sentence starts one second call" to "The pass line": a failed sentence with a verified
-    quote starts exactly one call of stage `canonicalizer_retry`, and its clean Russian
-    answer is the one in `news`; a second answer in English leaves the first in `news` and
-    the report counts one sentence still not Russian; a post with no Cyrillic letter starts
-    none and counts nothing; a post with more Latin than Cyrillic letters is checked; one
-    failed sentence among three items counts its post once; a clean second answer with two
-    items replaces a first answer with one; a bad quote plus a failed sentence start one
-    call and count one post in the total and one for language; a first answer with a bad
-    quote stays when the second verifies and is in English; the pass line
-  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry with
-  the test count.
-
 - [ ] **[phase 3]** Rule 3 names Russian, and the corpus is canonicalized again into
   `canon_v5` (ADR-111, ADR-112). Only after the item above. Design:
   `docs/epics/canonicalizer.md`, section "The language check", parts "Rule 3 names Russian"

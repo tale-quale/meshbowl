@@ -744,6 +744,99 @@ def test_a_missing_quote_that_reaches_the_parser_counts_as_a_mismatch() -> None:
     assert parsed.counters.fragment_mismatches == 1
 
 
+# ------------------------------------------------------------- the language (ADR-110)
+
+ENGLISH_SENTENCE = "Sber presented the GigaAgent AI agent."
+
+
+def test_a_sentence_with_no_cyrillic_letter_for_a_russian_post_is_counted_and_kept() -> None:
+    """Only the counter moves: the sentence is stored as the model wrote it."""
+    parsed = parse_items(answer(item(canonical_sentence=ENGLISH_SENTENCE)), VOCABULARY, POST)
+
+    (entry,) = parsed.items
+    assert parsed.counters.sentences_not_russian == 1
+    assert entry.canonical_sentence == ENGLISH_SENTENCE
+    assert entry.lang == "ru"
+    # The quote is checked on its own: this one is in the post.
+    assert entry.fragment == "Яндекс обновил Алису"
+    assert parsed.counters.fragment_mismatches == 0
+
+
+def test_a_russian_sentence_around_latin_names_passes() -> None:
+    """More Latin than Cyrillic letters, and still Russian: one Cyrillic letter is enough."""
+    parsed = parse_items(
+        answer(item(canonical_sentence="Игра SLAM TANK вышла в Steam Early Access.")),
+        VOCABULARY,
+        POST,
+    )
+
+    assert parsed.counters.sentences_not_russian == 0
+
+
+@pytest.mark.parametrize("sentence", ["Ёж released.", "Released ё."])
+def test_the_letter_yo_counts_as_cyrillic(sentence: str) -> None:
+    """Both forms of the letter sit outside the range from А to я, so the check names them."""
+    parsed = parse_items(answer(item(canonical_sentence=sentence)), VOCABULARY, POST)
+
+    assert parsed.counters.sentences_not_russian == 0
+
+
+def test_a_post_with_no_cyrillic_letter_is_not_checked() -> None:
+    """An English sentence is the right answer for a post with no Russian in it."""
+    english_post = CanonPost(
+        id=4,
+        permalink="https://t.me/exploitex/103",
+        published_at=datetime(2026, 9, 21, 12, 0, tzinfo=UTC),
+        text="Sber showed GigaAgent, an autonomous AI agent.",
+    )
+    parsed = parse_items(
+        answer(item(canonical_sentence=ENGLISH_SENTENCE, fragment="Sber showed GigaAgent")),
+        VOCABULARY,
+        english_post,
+    )
+
+    assert parsed.counters == canon.CanonCounters()
+
+
+def test_a_russian_post_with_more_latin_than_cyrillic_letters_is_checked() -> None:
+    """The test is one Cyrillic letter in the post, not a majority of them."""
+    latin_heavy = CanonPost(
+        id=5,
+        permalink="https://t.me/exploitex/104",
+        published_at=datetime(2026, 9, 21, 12, 0, tzinfo=UTC),
+        text="Игра SLAM TANK is out now in Steam Early Access",
+    )
+    parsed = parse_items(
+        answer(item(canonical_sentence="SLAM TANK is out in Steam.", fragment="SLAM TANK")),
+        VOCABULARY,
+        latin_heavy,
+    )
+
+    assert parsed.counters.sentences_not_russian == 1
+
+
+def test_each_translated_sentence_of_an_answer_is_counted() -> None:
+    parsed = parse_items(
+        answer(
+            item(canonical_sentence=ENGLISH_SENTENCE),
+            item(canonical_sentence="Яндекс обновил Алису."),
+            item(canonical_sentence="Yandex updated Alice."),
+        ),
+        VOCABULARY,
+        POST,
+    )
+
+    assert len(parsed.items) == 3
+    assert parsed.counters.sentences_not_russian == 2
+
+
+def test_merging_counters_adds_the_translated_sentences() -> None:
+    total = canon.CanonCounters(sentences_not_russian=1)
+    total.merge(canon.CanonCounters(sentences_not_russian=2, fragment_mismatches=1))
+
+    assert (total.sentences_not_russian, total.fragment_mismatches) == (3, 1)
+
+
 # -------------------------------------------------------------------------- the entities
 
 

@@ -404,7 +404,13 @@ def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | N
         f"({report.fragment_verified_share:.1%} verified); "
         f"dropped entities: {report.counters.dropped_entities}"
     )
-    print(f"second try: {report.second_tries} posts, {report.second_accepted} accepted")
+    not_russian = report.counters.sentences_not_russian
+    print(
+        f"second try: {report.second_tries} posts "
+        f"({report.second_tries_for_language} for language), "
+        f"{report.second_accepted} accepted; "
+        f"{not_russian} sentence{'' if not_russian == 1 else 's'} still not Russian"
+    )
     if totals is not None:
         # The lines above describe this pass. This one describes everything stored.
         print(
