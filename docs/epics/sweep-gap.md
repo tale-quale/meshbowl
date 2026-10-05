@@ -167,13 +167,15 @@ and the log says which ids.
 
 ## Transaction
 
-A sweep commits once, at its end (`session_scope`). Gap rows are written in the same
-transaction as the posts of the sweep. A crash stores neither, so a gap cannot exist
-without its record.
+A sweep commits once per channel (ADR-118). `Collector.sweep` commits after each
+`collect_channel` returns, before the next channel starts. `collect_channel` itself does
+not commit. So the posts, the `fetch_log` rows and the gap rows of one channel are one
+transaction. A crash stores none of them, so a gap cannot exist without its record.
 
-This section claims nothing more. An exception in one channel still rolls back the posts
-of every channel of that sweep, while the requests stay counted in the daily budget. That
-was so before this design and it is recorded in `TODO.md`.
+An exception is not caught. It stops the sweep and reaches the caller, and `session_scope`
+rolls back only the channel it happened in. The channels before it stay stored. The
+channels after it are not requested. The requests of the lost channel stay counted in the
+daily budget.
 
 ---
 
@@ -314,6 +316,6 @@ covers those.
 
 ## Out of scope
 
-No change to `corpus capture`, which has its own journal (ADR-054). No scheduler. No change
-to the one commit per sweep. No engagement snapshots. No use of `backfilled_to_msg_id`, which
-ADR-117 removed afterwards. No change to how deep a first contact reads.
+No change to `corpus capture`, which has its own journal (ADR-054). No scheduler. No
+engagement snapshots. No use of `backfilled_to_msg_id`, which ADR-117 removed afterwards.
+No change to how deep a first contact reads.

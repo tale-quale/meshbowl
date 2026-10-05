@@ -2,22 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 1]** A sweep commits after each channel (ADR-118).
-  - `Collector.sweep`: commit the session after each `collect_channel` returns, before the
-    next channel starts. `collect_channel` itself does not commit, so the posts, the
-    `fetch_log` rows and the gap rows of one channel still commit together
-  - an exception is not caught. It still stops the sweep and reaches the caller, and
-    `session_scope` then rolls back only the channel it happened in
-  - the Redis daily budget is not changed: the requests of the lost channel stay counted
-  - test with the fake adapter: three channels, and the second raises an exception that is
-    not `FetchFailed`, `CircuitOpen` or `BudgetExhausted`. After it the posts and the
-    `fetch_log` rows of the first channel are stored, nothing of the second is, the third
-    was never requested, and the exception reached the caller
-  - `docs/epics/sweep-gap.md`: the section "Transaction" says that a sweep commits once per
-    channel and what an exception now loses; "Out of scope" loses "No change to the one
-    commit per sweep"
-  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
-
 - [ ] **[phase 1]** An HTTP status other than 200, 429 and 403 is a failed fetch for the
   collector (ADR-119).
   - `Collector._fetch`: a page whose status is not 200 and that carries no throttle signal

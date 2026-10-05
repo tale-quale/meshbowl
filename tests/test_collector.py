@@ -1398,3 +1398,48 @@ async def test_a_gap_cursor_must_be_above_its_floor(session: AsyncSession) -> No
             await session.flush()
 
     assert await count(session, ChannelGap) == 0
+
+
+# -- one commit per channel (ADR-118)
+
+
+def not_a_fetch_error(channel: FakeChannel, request: httpx.Request, before: int | None):
+    """An exception the collector does not handle: neither a failed fetch nor a stop."""
+    raise RuntimeError("not a fetch error")
+
+
+async def test_an_exception_in_one_channel_keeps_the_channels_before_it(
+    committing_session: AsyncSession,
+) -> None:
+    session = committing_session
+    channels = {name: FakeChannel(name) for name in ("first", "second", "third")}
+    for channel in channels.values():
+        channel.post(1, 10)
+    # The second channel stores a page and its `fetch_log` row before it fails.
+    channels["second"].on_request(2, not_a_fetch_error)
+
+    def route(request: httpx.Request) -> httpx.Response | Awaitable[httpx.Response]:
+        return channels[request.url.path.removeprefix("/s/")](request)
+
+    await seed_channels(session, [SeedChannel(username=name) for name in channels])
+    await session.commit()
+
+    async with adapter_over(route) as adapter:
+        with pytest.raises(RuntimeError, match="not a fetch error"):
+            await Collector(adapter, session, max_pages=2).sweep()
+    # What `session_scope` does when the command dies: only the open channel is lost.
+    await session.rollback()
+
+    async def stored(model: type[Post] | type[FetchLog]) -> dict[str, int]:
+        rows = await session.execute(
+            select(Channel.username, func.count())
+            .join(model, model.channel_id == Channel.id)
+            .group_by(Channel.username)
+        )
+        return {username: number for username, number in rows}
+
+    assert await stored(Post) == {"first": 10}
+    assert await stored(FetchLog) == {"first": 2}
+    assert await count(session, FetchLog) == 2
+    assert channels["second"].asked == [None, 6]
+    assert channels["third"].asked == []

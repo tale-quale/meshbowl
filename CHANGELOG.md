@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-10-05 — A sweep commits after each channel
+
+ADR-118. Design in `docs/epics/sweep-gap.md`, section "Transaction". Before this, a sweep
+committed once at its end, so an exception in one channel lost the posts of every channel
+of that sweep.
+
+### What changed
+
+- `Collector.sweep` commits the session after each `collect_channel` returns, before the
+  next channel starts. `collect_channel` itself does not commit, so the posts, the
+  `fetch_log` rows and the gap rows of one channel still commit together.
+- An exception is not caught. It still stops the sweep and reaches the caller, and
+  `session_scope` then rolls back only the channel it happened in.
+- The Redis daily budget is not changed: the requests of the lost channel stay counted.
+- `docs/epics/sweep-gap.md`: "Transaction" describes the commit per channel and what an
+  exception now loses. "Out of scope" loses "No change to the one commit per sweep".
+
+### The test
+
+One new test with the fake adapter: three channels, and the second raises a `RuntimeError`
+on its second page. After it the 10 posts and the 2 `fetch_log` rows of the first channel
+are stored, nothing of the second is, the third was never requested, and the exception
+reached the caller. Without the commit the test fails: the first channel is lost too.
+
+528 tests pass, up from 527, and 1 is deselected. `mypy src/meshbowl` exits 0 and both
+ruff commands exit 0.
+
 ## 2026-10-05 — The unused column `channels.backfilled_to_msg_id` is gone
 
 ADR-117. Nothing read or wrote the column since `0001`, and ADR-107 refused to reuse it.

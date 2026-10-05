@@ -699,11 +699,18 @@ class Collector:
     async def sweep(
         self, usernames: Sequence[str] | None = None, *, max_pages: int | None = None
     ) -> SweepReport:
-        """Collect every active channel, one at a time, at the configured rate."""
+        """Collect every active channel, one at a time, at the configured rate.
+
+        The session is committed after each channel, so an exception loses only the
+        channel it happened in (ADR-118). It is not caught: it still stops the sweep.
+        """
         report = SweepReport(started_at=datetime.now(UTC))
         names = list(usernames) if usernames is not None else await self._active_usernames()
         for name in names:
             result = await self.collect_channel(name, max_pages=max_pages)
+            # ``collect_channel`` does not commit, so the posts, the ``fetch_log`` rows
+            # and the gap rows of one channel still commit together.
+            await self._session.commit()
             report.channels.append(result)
             log.info(
                 "channel_collected",
