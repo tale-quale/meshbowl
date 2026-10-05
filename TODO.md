@@ -13,6 +13,22 @@
     differs from `requested` still prints ` (as <requested>)`
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
 
+- [ ] **[phase 3]** `canon run` counts the second calls that failed (ADR-124).
+  - `Canonicalize` in `pipeline/canon.py`: when the second call of a post fails, count it in
+    a new number of `CanonReport`. The post is written with its first answer and
+    `canon_second_call_failed` is logged, both as today
+  - a second call that succeeded and whose answer was rejected or lost is not counted
+  - `_print_canon`: when the number is above 0, one more line after the `second try` line:
+    `17 second calls failed`, or `1 second call failed`
+  - the scope does not change: a plain run does not try such a post again, `--refresh`
+    does. `--dry-run` is not changed. The number of ADR-120 keeps its meaning
+  - tests with `FakeProvider`: a failed second call counts 1, writes the first answer and
+    prints the line; a second answer that is rejected counts 0; a run with no second call
+    prints no such line
+  - `docs/epics/canonicalizer.md`, section "The second try (ADR-094)": one or two sentences
+    on the count and the line
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+
 - [ ] **[phase 5]** The comment above `dedup_arbiter` names Jev as a candidate (ADR-122).
   - `configs/models.yaml`: the comment block above `dedup_arbiter` gains one line. It says
     Jev is a candidate to measure for `dedup_arbiter` when the arbiter is built (ADR-122)
@@ -83,11 +99,3 @@
   Measured 2026-10-05: 29 of the 48 still have no item in `canon_v5`, `whackdoor/31577`
   among them; between `canon_v3` and `canon_v5` 33 posts stopped producing items and 30
   started.
-
-
-- [phase 3] [owner] A failed second call is never tried again by a plain `canon run`. The post
-  is written with its first answer, so it has `news` rows and is out of scope; only
-  `--refresh` reaches it. In the `sail_research` run of 2026-10-04, 17 second calls failed
-  on a local DNS error (`getaddrinfo failed`) and their posts kept a null `fragment` until
-  a `--refresh` pass. Such a failure is also not in `skipped` or `failures` of the report;
-  it is only a `canon_second_call_failed` log line and an `llm_calls` error row.

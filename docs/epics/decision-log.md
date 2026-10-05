@@ -661,6 +661,10 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 **Short:** Decided by the model (Jev 0.78): nothing changes now; the query parser is phase 8 work and has no stage or prompt yet, so this decision records Jev as a candidate to measure when the parser is built. Rejected: fixing Jev as the parser's model now (no queries to measure it on).
 
+### ADR-124 — `canon run` counts the second calls that failed · accepted
+
+**Short:** `canon run` counts the second calls that failed in a new number of its report and prints one more line in the pass output when the number is above 0, as ADR-120 does for old items; the post is still written with its first answer and only `--refresh` tries it again; the owner's choice, 2026-10-05. Rejected: putting such posts back in scope of a plain `canon run` (it needs a stored mark on the post, a schema change, or would call again every post whose second answer honestly lost).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
