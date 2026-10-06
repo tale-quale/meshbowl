@@ -3,7 +3,8 @@
 Phase 3 rework. Where a news item gets its subjects.
 
 **Status, 2026-10-06:** confirmed by the owner after a design review. Step 1 is built, and
-the corpus run `canon_v6` passed its stop rules. Steps 2 and 3 are not built. The
+the corpus run `canon_v6` passed its stop rules. Step 2, `keywords build`, is built and has
+not run on `canon_v6` yet. Step 3 is not built. The
 decisions are ADR-125 to ADR-133 in `decision-log.md`. This file is the design.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). The
@@ -426,6 +427,50 @@ groups: 31 at cut 0.80, 402 of 517 head keywords inside, 688 more joined, 1 name
 items: 1560 with keywords; with a group 96.0% ok; largest main group 17.2% ok; 31 groups ok
 model calls: 4 for $0.0001, 27 names from the cache
 ```
+
+### As built, 2026-10-06
+
+The code is `src/meshbowl/pipeline/keywords.py`. These points are not said above, or are
+said more exactly here.
+
+- **The cut is a cosine distance.** Two clusters merge while their average distance is
+  under `cut`. So `cut: 0.80` joins keywords whose average similarity is over 0.20, and a
+  larger cut gives fewer and larger clusters. `attach` is a similarity.
+- **The order of the keywords is fixed.** A build reads the keywords in code-point order
+  of their text, and numbers the groups by their first keyword in that order.
+- **"Head keywords inside"** counts the head keywords whose own cluster became a group. A
+  head keyword of a too-small cluster can still join another group's centre in step 6. It
+  is then counted under "more joined", and its `from_head` is false.
+- **One area alone does not group.** The mean of the keywords is then that area, and the
+  centring removes it. A small database of one subject gets no group for this reason too.
+- **The instruction is put in front of the keyword as it is.** The text the model reads is
+  the instruction and then the keyword, with nothing between them.
+- **`--sweep` before the first build** embeds the keywords in memory, for that run only,
+  and stores no vector. Each line of it gives the numbers a build at that cut would give,
+  the joined keywords included:
+
+  ```
+  cut 0.80: 31 groups, 402 of 517 head keywords inside, 688 more joined, items with a group 96.0%, largest main group 17.2%  <- most groups
+  ```
+- **Three more lines of the report**, each only when it applies: `1 group has no name: its
+  naming call failed`; `stopped: the dollar ceiling for this run is spent — raise --max-usd
+  to finish. 1 group was not asked for a name`; and, when a vector was unusable, `stopped:
+  …; nothing of that batch was written, and no group was built`. With no keyword to embed
+  the first line ends with `0 embedded`, and no model is loaded.
+- **An empty name is a failed name.** An answer whose `label_ru` is blank counts like a
+  failed call.
+- **The naming calls run one at a time.** Each gets an `llm_calls` row with
+  `ref_table='keyword_groups'` and the id of the group.
+- **`max_per_item`** is in `configs/keywords.yaml`, and the canon run reads its cap from
+  `MAX_KEYWORDS_PER_ITEM` in code. A test holds the two numbers together.
+- **`numpy`** is named in the dependencies beside `scikit-learn` in the `embed` extra: the
+  module imports both. `numpy` was installed already, through `pgvector`.
+- **The tests of the build need `scikit-learn`.** Without the `embed` extra the test module
+  is skipped, and the skip names the command that installs it.
+
+Measured with the real model on 20 keywords of four areas, 2026-10-06: with the instruction
+and the centring, two keywords of one area have a median similarity of 0.19, and two of
+different areas −0.13. Without the centring the two medians are 0.53 and 0.34.
 
 ### Size and time
 

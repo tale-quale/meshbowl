@@ -130,7 +130,9 @@ class Embedder(Protocol):
     @property
     def device(self) -> str: ...
 
-    def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
+    def embed(self, texts: Sequence[str], instruction: str | None = None) -> list[list[float]]:
+        """One unit vector per text. With an ``instruction`` the model reads it, then the text."""
+        ...
 
 
 class SentenceTransformerEmbedder:
@@ -194,10 +196,17 @@ class SentenceTransformerEmbedder:
     def device(self) -> str:
         return self._device
 
-    def embed(self, texts: Sequence[str]) -> list[list[float]]:
-        """One unit vector per text, in order. Synchronous: it blocks until it is done."""
+    def embed(self, texts: Sequence[str], instruction: str | None = None) -> list[list[float]]:
+        """One unit vector per text, in order. Synchronous: it blocks until it is done.
+
+        ``embed run`` passes no instruction, so a sentence goes in alone (ADR-102).
+        ``keywords build`` passes one, and it is put in front of each text as it is: the
+        model reads the instruction and then the keyword (ADR-129). The caller keeps the
+        instruction in the label of the vector, because it changes the vector.
+        """
+        sentences = list(texts) if instruction is None else [instruction + text for text in texts]
         rows: Any = self._model.encode(
-            list(texts),
+            sentences,
             batch_size=self._config.batch_size,
             normalize_embeddings=True,
             convert_to_numpy=True,

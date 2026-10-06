@@ -46,7 +46,10 @@ The canonical sentence, and nothing else (ADR-016). Not the raw post, not the fr
   those items is a phase 5 question, and leaving them out here would decide it early.
 - **No instruction text.** The model accepts an optional task hint in front of the text.
   It is not used (ADR-102). Phase 5 may measure a hint; the label rule below keeps that
-  safe.
+  safe. Since ADR-129 `Embedder.embed` takes an optional instruction, and `embed run`
+  passes none, so its vectors did not change. Only `keywords build` passes one, for
+  keyword vectors, and it keeps a hash of the text in their label
+  (`keywords-and-groups.md`).
 - The vector is always L2-normalized, 1,024 numbers, float32.
 
 Measured on `canon_v4`: 1,593 sentences, 123 characters on average, 390 at most, none

@@ -500,6 +500,42 @@ class NewsKeyword(Base):
     __table_args__ = (Index("ix_news_keywords_keyword", "keyword_id"),)
 
 
+class KeywordGroup(Base):
+    """A set of keywords near in meaning. Computed by ``keywords build``, never by hand.
+
+    Every build replaces every row, so an id is new at every build and nothing may hold
+    one: a phase 6 topic is tied to keywords (ADR-129). ``label_ru`` is null while the
+    naming call of the group has failed; the next build asks again.
+    """
+
+    __tablename__ = "keyword_groups"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    label_ru: Mapped[str | None] = mapped_column(Text)
+    keyword_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    item_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class KeywordGroupMember(Base):
+    """The group of a keyword. The key is the keyword, so a keyword is in one group or none.
+
+    ``from_head`` is false for a keyword that joined the group's centre after the head was
+    clustered. Nothing is stored per item: an item's groups are read by a join through
+    this table, so an old item follows every build with no paid call (ADR-125).
+    """
+
+    __tablename__ = "keyword_group_members"
+
+    keyword_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("keywords.id", ondelete="CASCADE"), primary_key=True
+    )
+    group_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("keyword_groups.id", ondelete="CASCADE"), nullable=False
+    )
+    from_head: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
 # --------------------------------------------------------------------------- clustering
 
 

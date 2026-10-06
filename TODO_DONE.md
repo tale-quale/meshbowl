@@ -1337,3 +1337,25 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass, the `canon_v6` numbers are in
   `CHANGELOG.md` and in the epic, and no stop rule fired.
 
+- [x] **[phase 3]** Build `keywords build` (ADR-129). Only after the first item. Design:
+  `docs/epics/keywords-and-groups.md`, "Step 2 — groups", "Tables", "Settings" and "Errors
+  and edge cases".
+  - `src/meshbowl/pipeline/keywords.py`: the nine steps of "What a build does", the three
+    checks, the function of "An item's groups", and `--sweep`. The parts that compute take
+    arrays and need no database
+  - `cli.py`: `keywords build [--schema NAME] [--max-usd X] [--sweep]`, wired like
+    `embed run`, with the report of "The report" and the exit codes of "The checks"
+  - tables `keyword_groups` and `keyword_group_members` in `db/models.py` and a new
+    migration `0007`
+  - `configs/keywords.yaml` as in "Settings"; the stage `group_namer` in
+    `configs/models.yaml`; `scikit-learn` named in the `embed` extra of `pyproject.toml`
+  - `Embedder.embed` gains an optional instruction. `embed run` passes none, and its
+    vectors do not change
+  - the naming call goes through the cached provider, gets an `llm_calls` row and counts
+    against `--max-usd`
+  - tests: the list under "Testing", "Step 2", and the one real-model test behind the
+    marker `model`
+  - `alembic upgrade head` on `public`. No `keywords build` on `public` in this item
+  **Done when:** the four checks of `CLAUDE.md` pass, `uv run pytest -m model` passes,
+  `public` is at `0007`, and `CHANGELOG.md` has the entry with the test count.
+

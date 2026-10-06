@@ -67,6 +67,13 @@ from meshbowl.pipeline.embedder import (
     embed_totals,
 )
 from meshbowl.pipeline.facets import Vocabulary, seed_facets
+from meshbowl.pipeline.keywords import (
+    Build,
+    BuildReport,
+    CutSweep,
+    CutSweepReport,
+    KeywordsConfig,
+)
 from meshbowl.pipeline.probe import Probe, ProbeReport, probe_path, snapshot_window, write_probe
 from meshbowl.sources.throttle import (
     CircuitBreaker,
@@ -555,6 +562,136 @@ def _print_embed(report: EmbedReport, totals: EmbedTotals) -> None:
         )
 
 
+# ---------------------------------------------------------------------------- keywords
+
+
+async def cmd_keywords_build(schema: str | None, max_usd: Decimal | None, sweep: bool) -> int:
+    """Build the groups of keywords, or show what each cut would give (ADR-129).
+
+    A build reads no post and changes no item. The local model is loaded only when a
+    keyword needs a vector. With ``--sweep`` nothing is written and no model is asked for
+    a name, so no provider is built at all.
+    """
+    config = KeywordsConfig.load()
+    embedder_config = EmbedderConfig.load()
+
+    def load() -> Embedder:
+        # Called only when a keyword needs a vector. The first load is a long, silent
+        # download, so the line goes out before it starts.
+        print(f"loading {embedder_config.label} (the first run downloads about 1.2 GB)", flush=True)
+        return load_embedder(embedder_config)
+
+    if sweep:
+        try:
+            async with session_scope() as session:
+                if schema:
+                    await prepare_schema(session, schema)
+                swept = await CutSweep(session, config, embedder_config, load).run()
+        except (EmbedderUnavailable, EmbedderLoadFailed) as exc:
+            print(exc)
+            return 1
+        _print_sweep_cuts(swept)
+        return 0 if swept.ok else 1
+
+    routing = Routing.load()
+    provider, transport = build_llm_provider(routing, DEFAULT_CONCURRENCY)
+    try:
+        async with session_scope() as session:
+            if schema:
+                await prepare_schema(session, schema)
+            report = await Build(
+                session, provider, config, embedder_config, load, routing=routing, max_usd=max_usd
+            ).run()
+    except (EmbedderUnavailable, EmbedderLoadFailed) as exc:
+        # An expected answer, not a fault: one line, no traceback. What the build had
+        # committed before it needed the model stays committed.
+        print(exc)
+        return 1
+    finally:
+        await transport.aclose()
+    _print_keywords(report)
+    return 0 if report.ok else 1
+
+
+def _embedded_note(count: int, device: str | None, duration_s: float, note: str = "") -> str:
+    """``97 embedded on cpu, 41s``, or ``0 embedded`` when no model was loaded."""
+    if device is None:
+        return f"{count} embedded"
+    return f"{count} embedded on {device}{note}, {duration_s:.0f}s"
+
+
+def _print_keywords(report: BuildReport) -> None:
+    embedded = _embedded_note(report.embedded, report.device, report.embed_duration_s)
+    print(f"keywords: {report.in_use} in use, {report.deleted} deleted, {embedded}")
+    if report.bad_reason is not None:
+        print(
+            f"stopped: {report.bad_reason}; nothing of that batch was written, "
+            "and no group was built"
+        )
+        return
+    repeated = report.names_repeated
+    print(
+        f"groups: {report.groups} at cut {report.cut:.2f}, "
+        f"{report.head_inside} of {report.head} head keywords inside, "
+        f"{report.joined} more joined, "
+        f"{repeated} name{'' if repeated == 1 else 's'} used twice"
+    )
+    measures, checks = report.measures, report.checks
+
+    def mark(passed: bool) -> str:
+        return "ok" if passed else "FAILED"
+
+    print(
+        f"items: {measures.items} with keywords; "
+        f"with a group {measures.with_group_share:.1%} {mark(measures.enough_with_group(checks))}; "
+        f"largest main group {measures.main_group_share:.1%} "
+        f"{mark(measures.no_group_too_large(checks))}; "
+        f"{measures.groups} groups {mark(measures.enough_groups(checks))}"
+    )
+    print(
+        f"model calls: {report.calls} for ${report.cost_usd:.4f}, "
+        f"{report.names_from_cache} names from the cache"
+    )
+    failed = report.names_failed
+    if failed:
+        # The group is written with no name, and the next build asks again.
+        print(
+            "1 group has no name: its naming call failed"
+            if failed == 1
+            else f"{failed} groups have no name: their naming calls failed"
+        )
+    if report.budget_exceeded:
+        left = report.names_not_asked
+        print(
+            "stopped: the dollar ceiling for this run is spent — raise --max-usd to finish. "
+            f"{left} group{' was' if left == 1 else 's were'} not asked for a name"
+        )
+
+
+def _print_sweep_cuts(report: CutSweepReport) -> None:
+    embedded = _embedded_note(
+        report.embedded,
+        report.device,
+        report.embed_duration_s,
+        note=" for this sweep and not stored",
+    )
+    print(f"keywords: {report.in_use} in use, {embedded}")
+    if report.bad_reason is not None:
+        print(f"stopped: {report.bad_reason}")
+        return
+    best = report.best
+    for line in report.lines:
+        grouping, measures = line.grouping, line.measures
+        marker = "  <- most groups" if line.cut == best else ""
+        print(
+            f"cut {line.cut:.2f}: {grouping.groups} groups, "
+            f"{grouping.head_inside} of {grouping.head} head keywords inside, "
+            f"{grouping.joined} more joined, "
+            f"items with a group {measures.with_group_share:.1%}, "
+            f"largest main group {measures.main_group_share:.1%}{marker}"
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshbowl")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -726,6 +863,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="embed items that already have a vector on the configured model",
     )
+
+    keywords = commands.add_parser("keywords", help="keywords and their groups (phase 3)")
+    keywords_commands = keywords.add_subparsers(dest="keywords_command", required=True)
+    keywords_build = keywords_commands.add_parser(
+        "build", help="compute the groups of keywords from nothing; reads no post"
+    )
+    keywords_build.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="run against this scratch schema instead of the configured database (ADR-039)",
+    )
+    keywords_build.add_argument(
+        "--max-usd",
+        type=Decimal,
+        metavar="X",
+        help="stop naming once this much has been spent (default: budget.max_usd_per_run)",
+    )
+    keywords_build.add_argument(
+        "--sweep",
+        action="store_true",
+        help="print what each cut from 0.50 to 0.95 would give; writes nothing, asks nothing",
+    )
     return parser
 
 
@@ -761,6 +920,8 @@ def main(argv: list[str] | None = None) -> int:
                 return await cmd_canon_export(args.schema, args.out)
             if args.command == "embed":
                 return await cmd_embed_run(args.schema, args.channels, args.limit, args.refresh)
+            if args.command == "keywords":
+                return await cmd_keywords_build(args.schema, args.max_usd, args.sweep)
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:
             await dispose_engine()

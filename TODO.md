@@ -2,28 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** Build `keywords build` (ADR-129). Only after the first item. Design:
-  `docs/epics/keywords-and-groups.md`, "Step 2 — groups", "Tables", "Settings" and "Errors
-  and edge cases".
-  - `src/meshbowl/pipeline/keywords.py`: the nine steps of "What a build does", the three
-    checks, the function of "An item's groups", and `--sweep`. The parts that compute take
-    arrays and need no database
-  - `cli.py`: `keywords build [--schema NAME] [--max-usd X] [--sweep]`, wired like
-    `embed run`, with the report of "The report" and the exit codes of "The checks"
-  - tables `keyword_groups` and `keyword_group_members` in `db/models.py` and a new
-    migration `0007`
-  - `configs/keywords.yaml` as in "Settings"; the stage `group_namer` in
-    `configs/models.yaml`; `scikit-learn` named in the `embed` extra of `pyproject.toml`
-  - `Embedder.embed` gains an optional instruction. `embed run` passes none, and its
-    vectors do not change
-  - the naming call goes through the cached provider, gets an `llm_calls` row and counts
-    against `--max-usd`
-  - tests: the list under "Testing", "Step 2", and the one real-model test behind the
-    marker `model`
-  - `alembic upgrade head` on `public`. No `keywords build` on `public` in this item
-  **Done when:** the four checks of `CLAUDE.md` pass, `uv run pytest -m model` passes,
-  `public` is at `0007`, and `CHANGELOG.md` has the entry with the test count.
-
 - [ ] **[phase 3]** The groups of `canon_v6` are measured and shown to the owner (ADR-129,
   ADR-130). Only after the two items above are closed with no stop rule fired. Design:
   `docs/epics/keywords-and-groups.md`, "The owner's look".
@@ -138,3 +116,15 @@
   `keywords_over_cap`) live in `CanonReport.counters` for the length of one run and are
   stored nowhere. The `canon_v6` item records "each drop count", and one stop rule needs
   the share of keywords dropped as names. Seen 2026-10-06.
+
+
+- [phase 3] The cap of 15 keywords per item is in two places. `configs/keywords.yaml` holds
+  `max_per_item: 15`, as "Settings" of the epic shows it, and the canon run reads
+  `MAX_KEYWORDS_PER_ITEM = 15` in `pipeline/canonicalizer.py`. Nothing but a test reads the
+  line of the file, so a change there fails that test and changes no run. Seen 2026-10-06.
+
+
+- [phase 3] The tests of `keywords build` need `scikit-learn`, which is in the `embed` extra.
+  Without the extra `tests/test_keywords.py` is skipped as a whole, 63 tests, and
+  `uv run pytest` still passes. On this machine the extra is installed and they run.
+  Seen 2026-10-06.

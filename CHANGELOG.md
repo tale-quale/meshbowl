@@ -1,5 +1,119 @@
 # Changelog
 
+## 2026-10-06 — `keywords build` computes the groups of keywords
+
+ADR-129. Design in `docs/epics/keywords-and-groups.md`, "Step 2 — groups". This is the
+command and its tests. It has not run on `canon_v6` or on `public` yet: that is the next
+item.
+
+```
+meshbowl keywords build [--schema NAME] [--max-usd X] [--sweep]
+```
+
+### What changed
+
+- **`src/meshbowl/pipeline/keywords.py`, new.** The nine steps of a build: clean, embed,
+  centre, head, cluster, join, write, name, check. The parts that compute take arrays and
+  need no database: `centred`, `cluster`, `group_points`, `groups_of_item`, `measure`,
+  `sweep_cuts`, `best_cut`.
+- **An item's groups.** `item_groups(session)` returns, for each item with a keyword, its
+  groups with the two counts, and the main group with the tie rule. It is a join; nothing
+  is stored per item.
+- **The three checks.** At least 85% of the items with a keyword have a group, the largest
+  main group holds at most 40% of them, and there are at least 8 groups. The report prints
+  each as `ok` or `FAILED`.
+- **`--sweep`.** One line per cut from 0.50 to 0.95, and a mark on the cut with the most
+  groups, the larger cut on a tie. It writes no row and builds no provider. Before the
+  first build it embeds the keywords in memory and stores no vector.
+- **The exit code** is 1 when a check fails, a naming call failed, the dollar ceiling
+  stopped the build, a vector was unusable or the `embed` extra is missing. The work done
+  is committed in every case.
+- **The tables.** `keyword_groups` and `keyword_group_members` in `db/models.py`, and
+  migration `0007`. Every build replaces every row of both.
+- **`configs/keywords.yaml`, new,** as in "Settings" of the epic. The cut is 0.80 from the
+  trial; the sweep on `canon_v6` replaces it.
+- **`configs/models.yaml`:** the stage `group_namer`. It has the canonicalizer's model and
+  endpoint, temperature 0, reasoning off, structured outputs, 100 output tokens and 60
+  seconds.
+- **`Embedder.embed` takes an optional instruction.** `embed run` passes none, so its
+  vectors do not change. `keywords build` passes the text of the config, and the real
+  embedder puts it in front of each keyword as it is.
+- **The label of a keyword vector** is the embedder's label, then `|kw:`, then the first 12
+  hex characters of the sha256 of the instruction.
+- **The naming call** goes through the cached provider, gets an `llm_calls` row with
+  `ref_table='keyword_groups'`, and counts against `--max-usd`. A failed call leaves the
+  name empty, and the next build asks again.
+- **`pyproject.toml`:** `scikit-learn` is named in the `embed` extra and `numpy` in the
+  dependencies. Both were installed already; the code now imports them. `uv.lock` follows.
+- **`cli.py`:** `cmd_keywords_build`, wired like `embed run`, and the two printers.
+
+The report of a build, with numbers that show the format only:
+
+```
+keywords: 3412 in use, 12 deleted, 97 embedded on cpu, 41s
+groups: 31 at cut 0.80, 402 of 517 head keywords inside, 688 more joined, 1 name used twice
+items: 1560 with keywords; with a group 96.0% ok; largest main group 17.2% ok; 31 groups ok
+model calls: 4 for $0.0001, 27 names from the cache
+```
+
+### Three points the design left open, and how they are built
+
+- **The cut is read as a cosine distance.** The design says "average linkage, cosine
+  distance, cut at `cut`". So `cut: 0.80` joins keywords whose average similarity is over
+  0.20. The real model agrees with this reading: two keywords of one area have a median
+  similarity of 0.19 after the centring, so a cut read as a similarity of 0.80 would join
+  nothing.
+- **The sweep embeds in memory.** It "writes nothing", and it runs before the first build,
+  when no keyword has a vector.
+- **`max_per_item` is in two places.** The file names 15, and the canon run reads 15 from
+  `MAX_KEYWORDS_PER_ITEM` in code. A test holds them together. `## Discovered` has it.
+
+### The live database
+
+`alembic upgrade head` ran on `public`, which is now at `0007`. `uv run alembic check` exits
+0. The two new tables are empty: no `keywords build` was made on `public`. The downgrade to
+`0006` and the upgrade back were run on the test copy `meshbowl_migrations`.
+
+### The tests
+
+`tests/test_keywords.py`, new: the list under "Testing", "Step 2" of the epic. Every vector
+is set by hand through `FakeEmbedder`, which now takes a table of vectors and records the
+instruction it was given.
+
+- A keyword with no item is deleted.
+- Only keywords with no vector under the label are embedded, with the instruction passed
+  on. The stored vector is the model's own and has length 1; it is not centred.
+- Head keywords with near vectors form a group, and a cluster of two forms none.
+- A rare keyword near a centre joins it, a far one stays out, and five shuffles of the
+  keywords give the same groups. The centre is weighted by item count.
+- A second build of the same data gives the same groups, asks the model nothing, loads no
+  embedding model, and writes new group ids.
+- A changed instruction embeds every keyword again.
+- A name is asked with the 15 most used keywords, ties in code-point order, and once per
+  list.
+- A failed naming call leaves the name empty and the report not ok. The next build asks
+  only for that name.
+- Each check fails where it should, alone and through a build, and the groups are written
+  all the same.
+- `item_groups` returns the two counts and the main group, with the tie rule.
+- `--sweep` writes no row, asks nothing, and loads no model after a build.
+- The dollar ceiling, an unusable vector, one head keyword alone, a missing extra.
+- The command: the four report lines word for word, the `FAILED` marks, the exit codes, the
+  sweep lines and the parser. Importing the command imports neither `scikit-learn` nor
+  `torch`.
+
+Two tests join `tests/test_embedder.py`: the real embedder puts an instruction in front of
+each text, and `embed run` passes none.
+
+The real-model test, `uv run pytest -m model`: on 20 keywords of four areas, with the
+instruction and the centring, the median similarity inside one area is at least 0.15 above
+the median between two areas. Measured: 0.19 against −0.13. Without the centring the two
+medians are 0.53 and 0.34.
+
+664 tests pass, up from 599, and 2 are deselected. `uv run pytest -m model` gives 2 passed.
+`test_migrations_match_models` ran and passed. `mypy src/meshbowl` exits 0 and both ruff
+commands exit 0.
+
 ## 2026-10-06 — The corpus has keywords: `canon_v6`, and no stop rule fired
 
 ADR-127, ADR-128. Design in `docs/epics/keywords-and-groups.md`, section "The corpus run,

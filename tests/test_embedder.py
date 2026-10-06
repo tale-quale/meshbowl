@@ -724,6 +724,28 @@ def test_the_real_embedder_always_normalizes_and_returns_plain_floats() -> None:
     assert "prompt" not in options and "prompt_name" not in options
 
 
+def test_the_real_embedder_puts_an_instruction_in_front_of_each_text() -> None:
+    """`keywords build` passes one: the model reads it, then the keyword (ADR-129)."""
+    model = StubModel()
+    embedder = SentenceTransformerEmbedder(EmbedderConfig.load(), model, "cpu")
+
+    embedder.embed(("a", "b"), instruction="Instruct: name the area\nQuery: ")
+
+    ((sentences, options),) = model.calls
+    assert sentences == ["Instruct: name the area\nQuery: a", "Instruct: name the area\nQuery: b"]
+    assert "prompt" not in options and "prompt_name" not in options
+
+
+async def test_embed_run_passes_no_instruction(items: AsyncSession) -> None:
+    """A sentence goes to the model alone, so the vectors of `embed run` do not change."""
+    fake = FakeEmbedder(CONFIG.label)
+
+    await stage(items, Loader(fake)).run()
+
+    assert len(fake.batches) == 5
+    assert fake.instructions == [None] * 5
+
+
 def test_importing_the_command_imports_neither_torch_nor_sentence_transformers() -> None:
     """In a fresh interpreter, so no other test's imports can hide a module-level one."""
     probe = (

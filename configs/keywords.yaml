@@ -1,0 +1,26 @@
+# Keywords and their groups (ADR-125 to ADR-129).
+# Design: docs/epics/keywords-and-groups.md, "Settings".
+#
+# Keywords are written by the canon run. `keywords build` computes the groups from
+# them, from nothing, at every build. Nobody keeps a list by hand.
+
+# The cap of the canon run: the first 15 keywords of an item are kept. The canon run
+# reads it from `MAX_KEYWORDS_PER_ITEM` in `pipeline/canonicalizer.py`, and a test holds
+# the two numbers together.
+max_per_item: 15
+
+# What the embedding model reads in front of a keyword. The first 12 hex characters of
+# the sha256 of this text are in the label of every keyword vector, so a change here
+# embeds every keyword again at the next build.
+vector_instruction: "Instruct: Given a topic keyword of a news item, retrieve keywords that name the same topic area\nQuery: "
+
+groups:
+  min_items: 3        # fixed
+  min_keywords: 3     # fixed
+  attach: 0.40        # fixed; from the trial of 2026-10-06
+  cut: 0.80           # from the trial of 2026-10-06; replaced by the sweep on canon_v6
+
+checks:
+  min_items_with_group: 0.85
+  max_main_group_share: 0.40
+  min_groups: 8

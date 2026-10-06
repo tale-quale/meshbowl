@@ -73,6 +73,19 @@ stages:
     max_output_tokens: 4000
     total_timeout_s: 120
 
+  group_namer:
+    # Names one group of keywords for `keywords build` (ADR-129): the canonicalizer's
+    # model and endpoint. The answer is one label of one to three words, so both
+    # bounds are small. Its names were not tried before the stage was built.
+    model: qwen/qwen3.7-flash
+    provider_order: [Alibaba]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.0
+    reasoning: false
+    max_output_tokens: 100
+    total_timeout_s: 60
+
   # The three arms of `canon probe` (ADR-072). They answer the canonicalizer's own
   # prompt for the posts it handled badly, and nothing they say is written to `news`.
   probe_qwen38:

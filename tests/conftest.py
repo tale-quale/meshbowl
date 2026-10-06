@@ -25,7 +25,7 @@ import gzip
 import json
 import math
 import random
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -272,15 +272,31 @@ def fake_vector(text: str) -> list[float]:
 class FakeEmbedder:
     """An ``Embedder`` that needs no model: one deterministic unit vector per text.
 
-    It records every batch it was asked for, so a test can assert what reached the
-    model and in which order.
+    It records every batch it was asked for, and the instruction that came with it, so a
+    test can assert what reached the model and in which order.
+
+    ``vectors`` sets the vector of a text by hand, so a test of the keyword groups can
+    choose its similarities. A text that is not in it gets its derived vector. The
+    instruction does not change a vector here: only the real model reads it.
     """
 
-    def __init__(self, label: str = FAKE_EMBEDDER_LABEL, *, device: str = "cpu") -> None:
+    def __init__(
+        self,
+        label: str = FAKE_EMBEDDER_LABEL,
+        *,
+        device: str = "cpu",
+        vectors: Mapping[str, Sequence[float]] | None = None,
+    ) -> None:
         self.label = label
         self.device = device
+        self.vectors = dict(vectors or {})
         self.batches: list[list[str]] = []
+        self.instructions: list[str | None] = []
 
-    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+    def embed(self, texts: Sequence[str], instruction: str | None = None) -> list[list[float]]:
         self.batches.append(list(texts))
-        return [fake_vector(text) for text in texts]
+        self.instructions.append(instruction)
+        return [
+            list(self.vectors[text]) if text in self.vectors else fake_vector(text)
+            for text in texts
+        ]

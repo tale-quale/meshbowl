@@ -16,6 +16,9 @@ dependencies = [
     "psycopg[binary]>=3.2",  # sync driver, used by alembic
     "alembic>=1.14",
     "pgvector>=0.3.6",
+    # The arrays of `keywords build` (ADR-129). `pgvector` brings it in already; it is
+    # named because the code imports it.
+    "numpy>=2.0",
     "redis>=5.2",
     # Scheduling / queue
     "arq>=0.26",
@@ -38,6 +41,9 @@ dependencies = [
 embed = [
     "sentence-transformers>=3.3",
     "torch>=2.5",
+    # The clustering of `keywords build` (ADR-129). `sentence-transformers` brings it
+    # in already; it is named because the code imports it.
+    "scikit-learn>=1.4",
 ]
 # Russian morphology for the validator's entity/number matching.
 nlp = [
