@@ -1,5 +1,164 @@
 # Changelog
 
+## 2026-10-06 — The groups of `canon_v6`: 100 groups, and the file for the owner
+
+ADR-129, ADR-130. Design in `docs/epics/keywords-and-groups.md`, "The owner's look". The
+sweep chose the cut, the build ran at that cut, and no stop rule fired. The file
+`eval/groups/canon_v6_2026-10-06.md` now waits for the owner's yes or no. Nothing was
+deleted.
+
+### The sweep
+
+`keywords build --schema canon_v6 --sweep`. It embedded the 2,888 keywords in memory in
+438 s and stored nothing. The whole command took 461 s.
+
+| Cut | Groups | Head keywords inside, of 702 | More joined | Items with a group | Largest main group |
+|---|---|---|---|---|---|
+| 0.50 | 70 | 267 | 835 | 98.3% | 16.9% |
+| 0.55 | 84 | 321 | 949 | 99.2% | 16.6% |
+| 0.60 | 94 | 394 | 1,004 | 99.3% | 16.0% |
+| **0.65** | **100** | 468 | 1,054 | 99.5% | 14.4% |
+| 0.70 | 99 | 520 | 1,067 | 99.7% | 15.8% |
+| 0.75 | 99 | 586 | 1,054 | 99.8% | 15.6% |
+| 0.80 | 89 | 641 | 1,042 | 99.9% | 15.4% |
+| 0.85 | 73 | 679 | 921 | 99.9% | 15.3% |
+| 0.90 | 50 | 697 | 687 | 99.9% | 21.0% |
+| 0.95 | 22 | 702 | 382 | 99.9% | 38.6% |
+
+The cut with the most groups is **0.65**. `configs/keywords.yaml` now holds `cut: 0.65` with
+the date. `min_items`, `min_keywords` and `attach` were not changed. Every cut of the sweep
+passes the three checks.
+
+### One step by hand
+
+`canon_v6` was created before migration `0007`, so it had no `keyword_groups` and no
+`keyword_group_members`. `prepare_schema` creates tables only for a schema with no `posts`
+table. A throwaway script, not committed, created exactly those two tables in `canon_v6`
+from the models, with the search path on `canon_v6`. It touched no other table and no
+other schema. `## Discovered` holds the general fact.
+
+### The build
+
+`keywords build --schema canon_v6`, exit code 0:
+
+```
+keywords: 2888 in use, 0 deleted, 2888 embedded on cpu, 353s
+groups: 100 at cut 0.65, 468 of 702 head keywords inside, 1054 more joined, 2 names used twice
+items: 1566 with keywords; with a group 99.5% ok; largest main group 14.4% ok; 100 groups ok
+model calls: 100 for $0.0006, 0 names from the cache
+```
+
+1,366 of the 2,888 keywords are in no group. The numbers are those of the sweep line at
+0.65.
+
+### The stop rules
+
+| Stop when | Measured | |
+|---|---|---|
+| a check fails: under 85% of items with a group | 99.5%, 1,558 of 1,566 | ok |
+| a check fails: the largest main group over 40% | 14.4%, 226 of 1,566 | ok |
+| a check fails: under 8 groups | 100 | ok |
+| under 70% of the posts that were `other` only have a group | 99.2%, 375 of 378 | ok |
+| more than 20% of the names failed | 0 of 100 | ok |
+
+`canon_v5` has 382 posts whose items carry `domain` `other` and no other `domain` value.
+378 of them have an item in `canon_v6`.
+
+### Recorded, with no bar
+
+**The old areas.** By post, over the 1,377 posts that have an item in both schemas. The
+best F1 against the posts of each old area:
+
+| Old area | Posts | One keyword | One group, through any keyword | One group, as main group |
+|---|---|---|---|---|
+| `ai` | 449 | 0.84 «искусственный интеллект» | 0.86 Искусственный интеллект | 0.64 Искусственный интеллект |
+| `software` | 484 | 0.40 «искусственный интеллект» | 0.47 Программное обеспечение | 0.26 Искусственный интеллект |
+| `hardware` | 198 | 0.40 «технологии» | 0.56 Мобильные устройства | 0.36 Мобильные устройства |
+| `telecom` | 91 | 0.40 «интернет» | 0.43 Международные связи | 0.25 Интернет и сети |
+| `media`, proposed | 161 | 0.53 «кино» | 0.72 Кинематограф | 0.63 Кинематограф |
+| `gaming`, proposed | 117 | 0.53 «видеоигры» | 0.64 Игровая индустрия | 0.61 Игровая индустрия |
+| `finance`, proposed | 38 | 0.32 «банки» | 0.46 Банковский сектор | 0.29 Банковский сектор |
+| `retail`, proposed | 30 | 0.31 «розничная торговля» | 0.30 Ресторанный бизнес | 0.28 Торговля и продажи |
+| Mean | | 0.47 | 0.56 | 0.41 |
+
+**Movement.** The 742 items of the posts of the first seven days, 2026-09-14 to 2026-09-20,
+carry 1,731 keywords, 376 of them in the head. Grouped alone at the same settings they give
+57 groups. **50 of the 57 are found again** in the groups of all fourteen days: more than
+half of the keywords of the group sit together in one of the 100 groups. Their own checks:
+98.9% of items with a group, largest main group 14.3%.
+
+**The minutes of each part.**
+
+| Part | Time |
+|---|---|
+| The sweep, whole command | 461 s, 438 s of it embedding |
+| The build, whole command | 554 s |
+| of it: embedding 2,888 keywords on `cpu` | 353 s |
+| of it: 100 naming calls, one at a time | 185 s by the call log |
+| The centring, the clustering and the joining, measured again in memory | 1.3 s |
+
+One naming call ran over its 60 seconds and one got HTTP 429. Each was retried once and
+then succeeded. The 100 calls cost $0.000593.
+
+**The names used twice.** «Игровая индустрия» and «Кибербезопасность» each name two groups.
+The build reports that and changes nothing.
+
+**The twelve topics.** Each topic found a head keyword with a group. Nine found their own
+word at a similarity of 1.00. The other three: «кино и сериалы» found «кино» (0.70), «налоги
+и финансы» found «налоги» (0.87), and «еда и рестораны» found «рестораны» (0.84).
+
+| Topic | Nearest head keyword | Its group | Items of the group |
+|---|---|---|---|
+| видеоигры | видеоигры | Игровая индустрия | 186 |
+| кино и сериалы | кино | Кинематограф | 130 |
+| искусственный интеллект | искусственный интеллект | Искусственный интеллект | 434 |
+| налоги и финансы | налоги | Налоги и пошлины | 31 |
+| смартфоны | смартфоны | Мобильные устройства | 158 |
+| кибербезопасность | кибербезопасность | Кибербезопасность | 193 |
+| космос | космос | Наука и космос | 38 |
+| медицина | медицина | Здоровье и медицина | 39 |
+| автомобили | автомобили | Автопром | 42 |
+| музыка | музыка | Музыка и звук | 47 |
+| еда и рестораны | рестораны | Ресторанный бизнес | 44 |
+| образование | образование | Образование | 63 |
+
+Whether the ten items under each topic are the right items is for the owner to read. No
+number here judges that.
+
+### The file, and how each part was computed
+
+`eval/groups/canon_v6_2026-10-06.md`, 1,414 lines. A throwaway script, not committed, wrote
+it once. It read the groups the build stored, through `item_groups`, `measure`, `centred`,
+`group_points` and `groups_of_item` of `meshbowl.pipeline.keywords`. It wrote no row and
+called no paid model. Grouped again in memory, the keywords gave the stored groups exactly.
+
+1. **One page.** The three checks from `measure` over `item_groups`. The `other` posts as
+   under "The stop rules". A failed name is a group with no `label_ru`.
+2. **The topic test.** The local model embedded each topic text with the instruction of the
+   config. The mean of the 2,888 keyword vectors was subtracted, and the vector scaled to
+   length 1, as `centred` does for a keyword. The nearest of the 702 head keywords by
+   cosine gives the group. The ten items are those with the highest share of their keywords
+   in that group; on a tie, more keywords in the group first, then channel and message id.
+3. **The `other` posts.** A post of `canon_v5` with an item, and no item that carries a
+   `domain` value other than `other`, matched by channel and message id. The main group of
+   each of their `canon_v6` items is counted. The twenty posts are the first twenty in the
+   order of the sha256 of `channel/msg_id`.
+4. **Every group,** by item count, largest first. Channels are the channels of the items
+   with a keyword in the group. The ten keywords are the most used in items. The three
+   sentences are the three items of part 2's order for that group.
+5. **Forty joined keywords:** the members with `from_head` false, the first forty in the
+   order of the sha256 of the keyword.
+6. **What is left out:** the thirty keywords with no group that most items carry. Only 8
+   items have no group, so the file shows all 8 and not twenty.
+
+For the old areas, the posts of `ai`, `software`, `hardware` and `telecom` are the posts
+with an item that carries that `domain` value in `canon_v5`. The posts of a proposed value
+are the posts with an item in `tag_candidate_items` for that `domain` candidate. F1 is
+`2·|both| / (|area| + |found|)`.
+
+664 tests pass, as before, and 2 are deselected. `mypy src/meshbowl` exits 0 and both ruff
+commands exit 0.
+
 ## 2026-10-06 — `keywords build` computes the groups of keywords
 
 ADR-129. Design in `docs/epics/keywords-and-groups.md`, "Step 2 — groups". This is the

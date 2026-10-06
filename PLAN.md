@@ -77,7 +77,8 @@ ADR-094 gives a post with an unverified quote a second try on DeepSeek V4.1 Flas
 Flash stays the model for every post (ADR-095). Shipped 2026-10-04, corpus re-run in
 `canon_v4`: 1,593 items, 99.9% verified, `domain=other` 37.5%, second calls $0.0358.
 ADR-125 to ADR-133 replace `domain` and `industry` by free keywords and computed groups
-(`docs/epics/keywords-and-groups.md`). Open: `canon_v6`, `keywords build`, the owner's look.
+(`docs/epics/keywords-and-groups.md`). Done 2026-10-06: `canon_v6`, 1,566 items, and
+`keywords build`, 100 groups. Open: the owner's look at `eval/groups/canon_v6_2026-10-06.md`.
 
 ## Phase 4 — Vertical slice · done
 

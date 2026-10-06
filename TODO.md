@@ -17,6 +17,8 @@
     file and said yes or no. The next item does not start before a yes
   **Done when:** the file is committed, the numbers are in `CHANGELOG.md`, no stop rule
   fired, and the owner has answered.
+  **Status, 2026-10-06:** the file is `eval/groups/canon_v6_2026-10-06.md`, the numbers are
+  in `CHANGELOG.md`, and no stop rule fired. It waits for the owner's yes or no.
 
 - [ ] **[phase 3]** After the owner's yes: the old axes are deleted, and `kod_ru` gets
   keywords and groups (ADR-131). Only after a yes on the item above. Design:
@@ -109,6 +111,9 @@
   `news_keywords` then resolves to `public.news_keywords`, while `news` resolves to the
   scratch schema. Read on 2026-10-06: 14 scratch schemas hold `posts` and no keyword
   table, `canon_v1` to `canon_v5` among them. No `canon run` was made against one.
+  Seen again 2026-10-06: `canon_v6` was created before migration `0007`, so it had no
+  `keyword_groups` and no `keyword_group_members`. The two tables were created in it by a
+  throwaway script before `keywords build --schema canon_v6` ran.
 
 
 - [phase 3] `canon run` prints no drop counter of the keywords. The five counters

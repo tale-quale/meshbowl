@@ -3,8 +3,10 @@
 Phase 3 rework. Where a news item gets its subjects.
 
 **Status, 2026-10-06:** confirmed by the owner after a design review. Step 1 is built, and
-the corpus run `canon_v6` passed its stop rules. Step 2, `keywords build`, is built and has
-not run on `canon_v6` yet. Step 3 is not built. The
+the corpus run `canon_v6` passed its stop rules. Step 2, `keywords build`, is built. It gave
+100 groups on `canon_v6`, and no stop rule fired. The file
+`eval/groups/canon_v6_2026-10-06.md` waits for the owner's yes or no. Step 3 is not built,
+and it does not start before a yes. The
 decisions are ADR-125 to ADR-133 in `decision-log.md`. This file is the design.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). The
@@ -534,6 +536,25 @@ writes it once, through the functions of the module. The script is not committed
    joined.
 6. **What is left out.** The thirty most used keywords with no group, and twenty items
    with no group.
+
+### Measured, 2026-10-06
+
+The sweep on `canon_v6` gave the most groups, 100, at a cut of 0.65, and
+`configs/keywords.yaml` holds that cut. The build at 0.65: 468 of the 702 head keywords
+formed the 100 groups, 1,054 more keywords joined, and 1,366 of the 2,888 are in no group.
+99.5% of the 1,566 items have a group, and the largest main group holds 14.4% of them.
+99.2% of the posts that were `other` only have a group, 375 of 378. All 100 names came
+back, and two names are used twice. So no stop rule fired.
+
+With no bar: the mean of the best F1 against the eight old areas is 0.47 for one keyword,
+0.56 for one group through any keyword and 0.41 for one group as main group. 50 of the 57
+groups of the first seven days are found again in the groups of all fourteen. Each of the
+twelve topics found a head keyword with a group. The build took 554 s, 353 s of it for
+embedding 2,888 keywords and 185 s for the 100 naming calls. The tables are in
+`CHANGELOG.md`.
+
+`canon_v6` was created before migration `0007`, so its two group tables were created by
+hand, from the models, before the build.
 
 ### What the answer means
 

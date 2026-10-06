@@ -18,7 +18,7 @@ groups:
   min_items: 3        # fixed
   min_keywords: 3     # fixed
   attach: 0.40        # fixed; from the trial of 2026-10-06
-  cut: 0.80           # from the trial of 2026-10-06; replaced by the sweep on canon_v6
+  cut: 0.65           # from the sweep on canon_v6, 2026-10-06: the cut with the most groups, 100
 
 checks:
   min_items_with_group: 0.85
