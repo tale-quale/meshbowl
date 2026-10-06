@@ -24,7 +24,7 @@ Status values: **accepted** (decided, may not be built yet), **superseded**.
 
 ### ADR-004 — A pipeline, not a multi-agent system · accepted
 
-**Short:** A deterministic pipeline with LLMs at four stages. Rejected: agentic loops, an orchestrator that decides.
+**Short:** A deterministic pipeline with LLMs at four stages. Rejected: agentic loops, an orchestrator that decides. Amended by ADR-129: one small stage joins, `group_namer`, which names a group of keywords.
 
 ### ADR-005 — Editor and Renderer are separate stages · accepted
 
@@ -93,15 +93,15 @@ ranker needs to know how far off it was.
 
 ### ADR-018 — Four facet axes · accepted
 
-**Short:** Four facet axes: `domain` (max 3), `industry`, `event_type` (single), `geo` (single); English slugs; the LLM assigns them inside the canonicalizer call. Rejected: a flat tag list; entity-level values such as "LLM" as facets.
+**Short:** Four facet axes: `domain` (max 3), `industry`, `event_type` (single), `geo` (single); English slugs; the LLM assigns them inside the canonicalizer call. Rejected: a flat tag list; entity-level values such as "LLM" as facets. Superseded in part by ADR-125: free keywords and computed groups replace `domain` and `industry`; `event_type` and `geo` stay.
 
 ### ADR-019 — Per-assignment confidence · accepted
 
-**Short:** Each facet assignment has a confidence; `topics.min_confidence` sets the bar per topic.
+**Short:** Each facet assignment has a confidence; `topics.min_confidence` sets the bar per topic. Superseded for subjects by ADR-125: the share of an item's keywords in a group takes its place; it stays for `event_type` and `geo`.
 
 ### ADR-020 — Vocabulary grows only through an admin decision · accepted
 
-**Short:** The vocabulary grows only by an admin decision, after ≥5 items from ≥3 channels in 14 days; the model only proposes, into `tag_candidates`.
+**Short:** The vocabulary grows only by an admin decision, after ≥5 items from ≥3 channels in 14 days; the model only proposes, into `tag_candidates`. Superseded for subjects by ADR-125: keywords and groups grow with no admin decision; the rule stays for `event_type` and `geo`.
 
 The model must choose from the live vocabulary. Anything else goes to
 `proposed_tags` with a justification and accumulates in `tag_candidates`.
@@ -114,11 +114,11 @@ replay cannot inflate the threshold. The queue, the decision and the backfill st
 
 ### ADR-021 — Near-duplicate check before promotion · accepted
 
-**Short:** Before promotion a candidate is compared with existing facet values; a near-duplicate becomes an alias; an accepted value gets a mandatory backfill.
+**Short:** Before promotion a candidate is compared with existing facet values; a near-duplicate becomes an alias; an accepted value gets a mandatory backfill. Superseded for subjects by ADR-125: nothing is promoted there, and the join replaces the backfill.
 
 ### ADR-064 — An unknown domain becomes `other`, never a dropped post · accepted
 
-**Short:** An unknown domain becomes `other`, with the model's proposal in `tag_candidates`; fallbacks: `event_type` → `other`, `geo` → `global`, `industry` → dropped. Rejected: dropping or filtering off-topic posts (loses information, hides filter mistakes); forcing a wrong domain.
+**Short:** An unknown domain becomes `other`, with the model's proposal in `tag_candidates`; fallbacks: `event_type` → `other`, `geo` → `global`, `industry` → dropped. Rejected: dropping or filtering off-topic posts (loses information, hides filter mistakes); forcing a wrong domain. Superseded in part by ADR-125: the `domain` and `industry` fallbacks end with those axes, and an item with no fitting subject has no group; no post is dropped, as before.
 
 `domain` gains a twelfth-plus-one value, `{slug: other, label_ru: "Другое"}`. When the
 canonicalizer wants a domain the live vocabulary does not have, the item is assigned
@@ -577,7 +577,7 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 ### ADR-110 — A translated sentence starts the second try · accepted
 
-**Short:** A sentence with no Cyrillic letter, on a post whose text has at least one, fails a language check in code; a failed sentence starts the one second call of ADR-094, and the second answer wins only when it also has no failed sentence; the sentence is stored as written and the report counts what is left; the owner's choice, 2026-10-05. Rejected: accepting the English sentences and setting `lang` from the sentence (phase 5 would cluster two languages, and English would reach the digest editor); the prompt rule alone (one post of 25 stayed English in the trial, and nothing would count the rest); "more Cyrillic than Latin letters" as the test of a Russian post (9 Russian posts of the corpus fail it and would go unchecked; review objection S5); a win rule that weighs a bad quote against a translated sentence (under one post a run; review objection S7).
+**Short:** A sentence with no Cyrillic letter, on a post whose text has at least one, fails a language check in code; a failed sentence starts the one second call of ADR-094, and the second answer wins only when it also has no failed sentence; the sentence is stored as written and the report counts what is left; the owner's choice, 2026-10-05. Rejected: accepting the English sentences and setting `lang` from the sentence (phase 5 would cluster two languages, and English would reach the digest editor); the prompt rule alone (one post of 25 stayed English in the trial, and nothing would count the rest); "more Cyrillic than Latin letters" as the test of a Russian post (9 Russian posts of the corpus fail it and would go unchecked; review objection S5); a win rule that weighs a bad quote against a translated sentence (under one post a run; review objection S7). Amended by ADR-128: an item whose keywords are all Latin also starts the second call.
 
 ### ADR-111 — Rule 3 names Russian · accepted
 
@@ -634,6 +634,127 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 ### ADR-124 — `canon run` counts the second calls that failed · accepted
 
 **Short:** `canon run` counts the second calls that failed in a new number of its report and prints one more line in the pass output when the number is above 0, as ADR-120 does for old items; the post is still written with its first answer and only `--refresh` tries it again; the owner's choice, 2026-10-05. Rejected: putting such posts back in scope of a plain `canon run` (it needs a stored mark on the post, a schema change, or would call again every post whose second answer honestly lost).
+
+### ADR-125 — Subjects are free keywords written by the main model, with computed groups above them · accepted
+
+**Short:** An item's subjects are free Russian keywords that the main model writes in the canonicalizer call, and groups computed from those keywords by a local command; nobody keeps a subject vocabulary by hand, and an item's groups are read by a join, so old items follow every change of the groups with no paid call; the owner's choice, 2026-10-06. Supersedes for subjects: the `domain` and `industry` axes of ADR-018, the per-value confidence of ADR-019, the admin decision of ADR-020, the promotion check and backfill of ADR-021, and the `domain` fallback of ADR-064; `event_type` and `geo` stay fixed lists under those decisions. Rejected: a wide fixed list of about 25 values kept by hand, and one merged subject axis (the owner rejected hand work on the vocabulary); groups set once by the owner with keywords attached to them (still a list kept by hand); names as the keywords (Apple sits on 45 items of `canon_v5` under six `domain` values); keywords written by the embedding model (its best "keywords" were pieces of the sentence); groups for an item from its sentence vector (48.5% agreement with the main model on 1,183 items); a model run over old posts when the groups change (about $0.10 per 1,000 posts).
+
+Design in `docs/epics/keywords-and-groups.md`. Built with ADR-126 to ADR-131; ADR-132 and
+ADR-133 record two parts that were dropped.
+
+**The fact that forced it.** On `canon_v5`, 579 of 1,571 items (36.9%) carry `domain`
+`other`, and 405 carry nothing else. On 370 items the model wrote an `industry` value into
+`domain`, code stored `other` for it, and only 12 of them got any `industry` value. 43
+proposals for new `domain` values wait for an admin queue that is phase 8 work. Measured
+2026-10-05.
+
+**Understanding.**
+
+- What: free keywords per item from the main model, and groups computed above them by a
+  local command.
+- Why: the fixed axes cannot hold the corpus, and the model cannot keep the two apart.
+- Who for: users who ask for a digest on any subject; the owner, who keeps no vocabulary.
+- Constraints: the main model writes keywords with the post in view; the embedding model
+  only groups; a run costs cents; one person builds and runs it.
+- Success: `canon_v6` passes its stop rules, the groups pass their checks, the posts that
+  were `other` get groups, and the owner says yes after the topic test.
+- Not a goal: a topic catalogue, a query parser, admin tools for groups, a schedule,
+  groups inside groups.
+
+**Assumptions.**
+
+- The product covers every subject the channels write about. The channel list is not
+  changed.
+- Keywords are Russian. `event_type` and `geo` stay fixed lists.
+- Code keeps at most 15 keywords of an item; the prompt names no such limit.
+- `min_items` 3, `min_keywords` 3 and `attach` 0.40 are fixed. One number, the cut, is
+  fitted on `canon_v6`.
+- The second try of ADR-094 is the repair for Latin-only keywords. There is still one
+  second call per post.
+- The stage `group_namer` uses the canonicalizer's model. Its names were not tried.
+- The live database gets keywords and groups in the last step, for `kod_ru` only (ADR-099).
+- Nothing reads a group before phase 6. Phase 6 ties a topic to keywords, never to a group
+  number, and sets the share of keywords an item needs.
+- A change of the keyword rule is not free for old items: they keep keywords of the old
+  style until their posts are run again.
+- This is phase 3 work and runs before phase 5 starts.
+- Six trials, 2026-10-05 and 2026-10-06, on 100 to 400 posts of `canon_v5`, with the raw
+  provider, cost $0.14 and stored nothing.
+
+**Risks.**
+
+- Every number behind this design comes from 100 to 400 posts. The corpus run and the
+  owner's look are the real test.
+- About 5% of keywords are not supported by the text, by a second model's opinion, and a
+  one-line item is filled up to five.
+- Keywords change with the prompt: the same posts share half of their keyword texts under
+  two prompts, and a quarter under two wordings of the rule. Groups absorb most of it, but
+  a quarter to a third of posts change their main group.
+- The second model handles the rule badly: up to 19 keywords with names among them, and 3
+  of 10 trial calls died at the token cap.
+
+**Review, 2026-10-05 and 2026-10-06.** One Skeptic helper read the epic; the designer
+played the Constraint Guardian and the User Advocate, and ran the trials the objections
+asked for. Verdict: REVISE, accepted by the owner.
+
+| # | objection | outcome |
+|---|---|---|
+| S1 | one keyword alone reaches the group score, so the bar of 0.50 has no floor | accepted: ADR-130; measured 0.51 against 0.50 |
+| S2 | nothing measures the `other` items, the reason for the work | accepted: their own stop rule, ADR-130 |
+| S3 | builds that add to the last one are never tested and can grow one blob | accepted: every build starts from nothing, ADR-129 |
+| S4 | coverage and the largest group follow one wide word | accepted: the largest group is counted by main group, ADR-129 |
+| S5 | wrong and missed merges cannot be seen | accepted: no merge, ADR-132 |
+| S6 | the owner's look would happen under another prompt than the final one | accepted: one prompt change and one corpus run, ADR-127 |
+| S7 | nothing tests the purpose, and going back is not free | accepted in part: the topic test (ADR-130) and the price of going back (ADR-131); rejected: keeping the old axes until phase 6 |
+| S8 | the cap cuts the wide words, an empty keyword loses a post, bars are missing | accepted: wide words first (ADR-126), no limit in the schema (ADR-127), seven stop rules |
+| S9 | "a second build changes nothing" is false | accepted: ADR-129 |
+| S10 | "strong" was measured on 43 labels, not on real keywords | accepted: measured on 25 known pairs, ADR-132 |
+| S11 | a change of the keyword rule is not cheap for old items | accepted as a written limit; the wording was fixed by trial first |
+| S12 | the identity rule is unclear, and nothing reads a group number | accepted: numbers are not kept, ADR-129 |
+| S13 | a second group has no reader, and the fixed settings are never measured | accepted: one group per keyword; the fixed settings are looked at again at ten times the corpus |
+| S14 | the Names part can merge different things and has no reader | accepted: ADR-133 |
+| G1 | too many parts for one person | accepted: three steps, one corpus run, one fitted number, one new model stage |
+| G2 | time was never measured | accepted: each step records its minutes |
+| G3 | memory grows with the square of the head | accepted as a written limit |
+| U1 | "many keywords, no fixed count" cannot be met as said: the model writes the number the rule names | the owner chose the wording of ADR-126 after four wordings were tried |
+| U2 | it was unclear what "no" means at the look | accepted: ADR-130 |
+| U3 | a group brings items that only touch its topic | accepted as a recorded fact; phase 6 sets the share |
+| U4 | group names can repeat, and nobody can fix one by hand | rejected: no hand tools is the owner's choice; the build reports repeats |
+
+*(Accepted 2026-10-06, from the brainstorming of the `[phase 3]` queue entry on `industry`
+values written into `domain`.)*
+
+### ADR-126 — Rule 10 asks for keywords: the wide area first, "usually five or more", no name and no event · accepted
+
+**Short:** The canonicalizer prompt gains rule 10 in the wording of `docs/epics/keywords-and-groups.md`: Russian words in Cyrillic letters, dictionary form, one to three words each, the wide area first, "List every subject the item really has: usually five or more. Never add a keyword only to reach a number; a short item may have fewer. Never leave out a subject because the list is already long", a subject and never what happened, never a name; the owner's choice, 2026-10-06, on a trial of 200 posts: 6.1 keywords per item, 62% of items over five, none under five, and 5% of keywords marked unsupported by a second model. Rejected: "at least five" (86% of items got exactly five, and 7% of keywords were unsupported); no number at all (3.3 per item, which is not many); a range from "two or three" to "five to ten" (5.2 per item, 7% unsupported); the narrow subject first (the cap of ADR-128 would cut the wide words; review objection S8); a list of known keywords in the prompt (the prompt must be the same bytes for every post).
+
+### ADR-127 — `entities` and `keywords` are required, and the old axes leave the prompt in the same change · accepted
+
+**Short:** One prompt change adds `keywords`, puts `entities` and `keywords` into the schema's `required` list, and takes `domain` and `industry` out of the vocabulary block, the schema and the proposals; the corpus is canonicalized once, into `canon_v6`, behind seven stop rules, and the rows of the old axes stay in the databases until ADR-131. Rejected: `entities` left optional (with `keywords` required, 0 of 425 trial items carried `entities`, against 2.46 names per item in `canon_v5`); the old axes and keywords together in the prompt until the owner's look (2 of 100 trial calls died at the token cap and 5 answers broke, against none of 600 without the axes; and the keywords would change again when the axes left, since the same posts share only half of their keyword texts under the two prompts; review objection S6); a second corpus run after the look (one prompt, one run); `maxItems`, `minItems` or `minLength` on keywords (an answer that breaks the schema loses the whole post; review objection S8).
+
+### ADR-128 — Code limits keywords, and Latin-only keywords start the second try · accepted
+
+**Short:** `parse_items` puts each keyword into a normal form (NFKC, casefold, `ё` to `е`, edge punctuation stripped, `+` and `#` at the end kept), drops repeats, drops a keyword over 64 characters, drops a keyword equal to a `company`, `product` or `person` name of the same item, keeps the first 15, and counts every drop; an item whose keywords hold no Cyrillic letter, on a post that has one, fails a check that starts the one second call of ADR-094, and the second answer wins only when it has no such item either; extends ADR-110. Measured on trials: 4.8% of keywords equal a name of their item; 10 of 200 posts got Latin-only keywords, mostly by chance, and the second model repaired 7 of them. Rejected: counting Latin-only items with no second try (about 5% of items would have no usable keyword); dropping a keyword equal to a name of kind `other` (the model files words like «ИИ» there); a dictionary-form library in code (a phrase reduced word by word stops agreeing); stripping every sign from the ends (`c#` would become `c`; review objection S14).
+
+### ADR-129 — Groups are clusters of keyword vectors, built from nothing by `keywords build` · accepted
+
+**Short:** `keywords build` embeds each keyword with an instruction text in front, removes the mean vector in memory, clusters the keywords carried by at least three items by average linkage at one cut, lets each other keyword join the nearest group centre at a similarity of 0.40 or more, replaces the group tables, asks the main model for each group's name, and checks the result — at least 85% of items with a group, no main group over 40% of items, at least 8 groups — with exit code 1 on a failure; a keyword is in one group or in none; every build starts from nothing, and group numbers are not kept. Measured on a trial of 215 items: 13 groups at the cut with the most groups, 90% of items with a group, largest main group 17%. Rejected: plain vectors (unrelated words score 0.5, so the clusters jump from many tiny groups to one that touches 45% of items); builds that add to the last one, and groups that keep their number (a group that only grows can swallow the rest, the result depends on its past, and nothing reads a group number before phase 6; review objections S3, S9, S12); a second group for one keyword (no reader, and it swells every group; review objection S13); an approximate index for the nearest centre (it can answer differently on another day); a cut fitted to the old axes (ADR-130).
+
+### ADR-130 — The owner accepts the groups on `canon_v6`, behind bars that need no old axis · accepted
+
+**Short:** On `canon_v6` the cut is the one that gives the most groups, and the work stops and reports when a check of ADR-129 fails, when under 70% of the posts that were `other` only in `canon_v5` have a group, or when more than 20% of the names failed; then the owner reads one committed file — the bars in words, a topic test of twelve topics asked the way the bot will ask, the `other` posts, every group, forty joined keywords, what is left out — and says yes or no; "no" deletes nothing. The comparison with the old areas and the movement of the groups between seven and fourteen days are recorded with no bar. Rejected: a bar on F1 against the old areas (one keyword alone reaches the mean F1 of a group, 0.51 against 0.50 on the trial; review objection S1); no number on the `other` items (review objection S2); the largest group counted by any keyword (one wide word sits on 26% of items; review objection S4); keeping the old axes until phase 6 reads a group (two systems in every prompt; the rejected part of review objection S7).
+
+### ADR-131 — The old axes are deleted after the owner's yes, and going back has a price · accepted
+
+**Short:** After the owner's yes a migration deletes the axes `domain` and `industry` with their values, aliases, item assignments and proposals, and narrows the axis check to `event_type` and `geo`; then the live channel `kod_ru` is canonicalized again, embedded and built. Going back is free for a post canonicalized before the prompt change, whose old answer is in the cache, and about $0.10 per 1,000 posts for a later one; `canon_v5` is never touched. Rejected: deleting the rows together with the prompt change (nothing would be left to go back to before the owner's look); keeping the rows for good (dead data that no prompt fills).
+
+### ADR-132 — Keywords with one meaning are not merged · dropped
+
+**Short:** No merge step: `keywords` holds every distinct text as written. Measured on 25 known Russian pairs: two forms of one word score 0.94 to 0.98, but real synonyms and short forms do not («ии» and «искусственный интеллект» 0.69, «гейминг» and «видеоигры» 0.52, inside the range of unrelated pairs, 0.49 to 0.59), so a threshold finds forms and not synonyms; and nothing reads a merged keyword, because two forms of a word sit in one group. Rejected: two thresholds with the model deciding the band between them (the model would judge its own merges with no label to check it, and one pair in twenty over the upper threshold would merge against the model's own "no"; review objections S5 and S10).
+
+### ADR-133 — Names stored under two kinds are not merged; a topic by name matches the normalized name · dropped
+
+**Short:** `entities` keeps its key of kind and normalized name; a phase 6 topic that selects by name matches the normalized name whatever the kind, which needs no merge. Measured on `canon_v5`: 64 names are stored under two or three kinds and 30 more are split by spacing or quotes, 96 rows of 2,033. Rejected: one row per name whatever its kind (it can join two different things under one name, it changes what phase 5 reads, and nothing reads it before phase 6; review objection S14).
 
 ## Evaluation
 

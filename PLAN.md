@@ -39,7 +39,7 @@ taste, so it comes before the first LLM stage — not after.
 
 **Done when:** `eval/corpus/<id>/` replays to identical normalized posts twice.
 
-## Phase 3 — Canonicalizer and the LLM layer · done
+## Phase 3 — Canonicalizer and the LLM layer · done; keywords rework open
 
 Designs in `docs/epics/llm-layer.md` and `docs/epics/canonicalizer.md`.
 
@@ -76,6 +76,8 @@ ADR-078 drops the channel's own promotion links from the prompt and adds rule 9.
 ADR-094 gives a post with an unverified quote a second try on DeepSeek V4.1 Flash; Qwen3.7
 Flash stays the model for every post (ADR-095). Shipped 2026-10-04, corpus re-run in
 `canon_v4`: 1,593 items, 99.9% verified, `domain=other` 37.5%, second calls $0.0358.
+ADR-125 to ADR-133 replace `domain` and `industry` by free keywords and computed groups
+(`docs/epics/keywords-and-groups.md`). Open: `canon_v6`, `keywords build`, the owner's look.
 
 ## Phase 4 — Vertical slice · done
 
@@ -141,9 +143,6 @@ personalization, Telethon, Go.
   signal near 40 (ADR-013).
 - Monthly digests are deferred until a month of corpus exists (ADR-027).
 - Batch endpoints are skipped in v1 but the interface stays batch-capable (ADR-034).
-- Much of the corpus is not tech news, so the `domain=other` share that phase 3
-  measures decides two things phase 5 and phase 9 have to settle: whether clustering
-  excludes `other`, and whether the vocabulary needs an entertainment axis value or the
-  channel list needs pruning (ADR-064).
-- Vocabulary promotion is an admin decision today (ADR-020). Automating it once enough
-  candidates exist would amend that ADR, not extend it.
+- Phase 5 still decides whether clustering leaves out items with no group (ADR-125).
+- Group numbers change at every build, so a phase 6 topic is tied to keywords, not to a
+  group number (ADR-129).
