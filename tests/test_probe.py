@@ -189,7 +189,11 @@ async def test_a_line_carries_the_arm_answer_and_the_stage_baseline(
     assert line["raw"] == TWO_ITEMS
     assert [item["fragment_verified"] for item in line["items"]] == [False, False]
     assert [item["event_type"] for item in line["items"]] == ["release", "regulation"]
-    assert line["items"][0]["facets"][0] == {"axis": "domain", "slug": "ai", "confidence": 0.95}
+    assert line["items"][0]["facets"][0] == {
+        "axis": "event_type",
+        "slug": "release",
+        "confidence": 0.9,
+    }
     assert line["items"][0]["entities"][0]["name"] == "OpenAI"
     assert set(line["usage"]) == {"input_tokens", "output_tokens", "cached_tokens"}
     assert line["cost_usd"] > 0

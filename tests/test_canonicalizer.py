@@ -5,9 +5,9 @@ a hand-built vocabulary snapshot, which is the whole reason the stage was writte
 pure functions: the gate, the fallbacks and the entity rules are where the bugs live,
 and none of them need Postgres to show up.
 
-The vocabulary below mirrors the shape of `configs/facets.yaml`, not its size. Four
-known domains are deliberate — the trim rule needs more than three to have anything
-to trim.
+The vocabulary below mirrors the shape of `configs/facets.yaml`, not its size: the two
+axes that are left, `event_type` and `geo`. An item's subjects are keywords, and their
+rules are tested at the end of this file (ADR-125 to ADR-128).
 """
 
 from __future__ import annotations
@@ -54,34 +54,6 @@ def values(*rows: tuple[int, str, str, str]) -> tuple[VocabularyValue, ...]:
 VOCABULARY = VocabularySnapshot(
     axes=(
         VocabularyAxis(
-            id=1,
-            key="domain",
-            label_ru="Область",
-            is_multi=True,
-            is_required=True,
-            max_values=3,
-            values=values(
-                (11, "ai", "ИИ", "AI"),
-                (12, "software", "ПО и разработка", "Software and development"),
-                (13, "robotics", "Робототехника", "Robotics"),
-                (14, "crypto", "Крипто и блокчейн", "Crypto and blockchain"),
-                (15, "other", "Другое", "Other"),
-            ),
-            aliases={"нейросети": "ai"},
-        ),
-        VocabularyAxis(
-            id=2,
-            key="industry",
-            label_ru="Отрасль применения",
-            is_multi=True,
-            is_required=False,
-            max_values=2,
-            values=values(
-                (21, "media", "Медиа и развлечения", "Media and entertainment"),
-                (22, "finance", "Финансы", "Finance"),
-            ),
-        ),
-        VocabularyAxis(
             id=3,
             key="event_type",
             label_ru="Тип события",
@@ -91,6 +63,7 @@ VOCABULARY = VocabularySnapshot(
                 (32, "update", "Обновление", "Update"),
                 (33, "other", "Другое", "Other"),
             ),
+            aliases={"запуск": "release"},
         ),
         VocabularyAxis(
             id=4,
@@ -111,11 +84,10 @@ def item(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "canonical_sentence": "Сбер представил ИИ-агента ГигаАгента.",
         "fragment": "Яндекс обновил Алису",
-        "domain": [{"slug": "ai", "confidence": 0.95}],
-        "industry": [],
         "event_type": {"slug": "release", "confidence": 0.9},
         "geo": {"slug": "ru", "confidence": 0.95},
         "entities": [],
+        "keywords": ["технологии", "искусственный интеллект"],
         "proposed_tags": [],
     }
     base.update(overrides)
@@ -178,8 +150,8 @@ def test_the_prompt_carries_the_vocabulary_the_date_and_the_links_but_no_channel
     """The channel name would invite channel branding into a neutral sentence."""
     request = build_prompt(VOCABULARY, POST)
 
-    assert "- ai: AI" in request.system
-    assert "- robotics: Robotics" in request.system
+    assert "- release: Release or launch" in request.system
+    assert "- ru: Russia" in request.system
     assert "2026-09-21" in request.user
     assert "https://sber.ru/gigaagent" in request.user
     assert "exploitex" not in request.system
@@ -210,7 +182,7 @@ def test_rule_3_names_russian_and_the_system_prompt_still_contains_no_cyrillic()
 
 
 def test_the_system_prompt_ends_with_the_schema_text_and_the_request_keeps_the_schema() -> None:
-    """`strict` allows an empty `domain`; only the text copy stopped it (ADR-074)."""
+    """`strict` allowed an empty array for an axis; only the text copy stopped it (ADR-074)."""
     request = build_prompt(VOCABULARY, POST)
     schema_text = canonical_json(canon.NEWS_SCHEMA)
 
@@ -223,9 +195,21 @@ def test_the_system_prompt_ends_with_the_schema_text_and_the_request_keeps_the_s
 def test_an_axis_header_is_built_from_the_key_and_the_flags() -> None:
     system = build_prompt(VOCABULARY, POST).system
 
-    assert "domain: required, 1 to 3 values:" in system
-    assert "industry: optional, 0 to 2 values:" in system
     assert "event_type: required, exactly one value:" in system
+    assert "geo: required, exactly one value:" in system
+
+
+def test_the_vocabulary_block_shows_the_two_axes_and_no_other() -> None:
+    """`domain` and `industry` left the prompt in the change that brought keywords (ADR-127)."""
+    system = build_prompt(VOCABULARY, POST).system
+
+    block = system[system.index("Facet vocabulary:") : system.index("Response schema:")]
+    headers = [line for line in block.splitlines() if line.endswith(":") and line[0] != "-"]
+    assert headers == [
+        "Facet vocabulary:",
+        "event_type: required, exactly one value:",
+        "geo: required, exactly one value:",
+    ]
 
 
 def test_a_value_renders_with_its_english_label_and_a_null_one_as_its_slug() -> None:
@@ -386,7 +370,41 @@ def test_the_system_prompt_carries_rule_9_after_rule_8_and_keeps_the_first_eight
     assert rule_8 < rule_9 < system.index("\nAnswer with JSON only")
     assert "Do not name the\n   publishing channel as the actor" in system
     assert "in the first person about its own organisation, name that organisation." in system
-    assert "\n10. " not in system
+
+
+RULE_10 = (
+    "10. keywords: the subjects this news item is about, as Russian words in Cyrillic "
+    "letters, lowercase, in dictionary form. Each keyword is one to three words long. "
+    "Start with the wide area, the way a news site names its sections, then name the "
+    "narrower subjects. List every subject the item really has: usually five or more. "
+    "Never add a keyword only to reach a number; a short item may have fewer. Never "
+    "leave out a subject because the list is already long. A keyword is a subject, never "
+    'what happened: words like "release", "update", "research" or "announcement" are not '
+    "keywords. Never a name of a company, a product or a person: every name goes to "
+    "entities and not here. Keep Latin letters only for a term that has no Russian form."
+)
+"""Rule 10 as `docs/epics/keywords-and-groups.md` writes it. Only the line breaks are free."""
+
+
+def test_the_system_prompt_holds_rule_10_word_for_word_after_rule_9() -> None:
+    """The wording is the one that was tried, so a changed word is a changed measurement."""
+    system = build_prompt(VOCABULARY, POST).system
+
+    # The rules are wrapped, so the rule is read with the line breaks folded.
+    rules = canon.normalize_whitespace(system)
+    assert f"name that organisation. {RULE_10} Answer with JSON only" in rules
+    rule_9 = system.index("\n9. A subscribe footer")
+    assert rule_9 < system.index("\n10. keywords:") < system.index("\nAnswer with JSON only")
+    assert "\n11. " not in system
+
+
+def test_the_system_prompt_with_rule_10_holds_no_cyrillic_and_names_no_old_axis() -> None:
+    """The rule asks for Russian keywords in English words (ADR-073, ADR-126)."""
+    system = build_prompt(VOCABULARY, POST).system
+
+    assert re.search("[Ѐ-ӿ]", system) is None
+    assert "domain" not in system
+    assert "industry" not in system
 
 
 # ------------------------------------------------------------------------------- items
@@ -416,14 +434,14 @@ def test_a_two_item_answer_parses_to_two_items_with_facets_and_entities() -> Non
 
     assert [entry.idx for entry in parsed.items] == [0, 1]
     first, second = parsed.items
-    assert slugs(first, "domain") == ["ai"]
     assert (first.event_type, first.geo) == ("release", "ru")
     assert (second.event_type, second.geo) == ("update", "ru")
     assert [entity.name for entity in first.entities] == ["Сбер", "ГигаАгент"]
     assert [entity.kind for entity in first.entities] == ["company", "product"]
     assert first.fragment == "Сбер показал ГигаАгента"
     # The facet id, not just the slug: it is what writes `news_facets`.
-    assert [facet.value_id for facet in first.facets] == [11, 31, 41]
+    assert [facet.value_id for facet in first.facets] == [31, 41]
+    assert first.keywords == ("технологии", "искусственный интеллект")
     assert parsed.proposals == ()
     assert parsed.counters == canon.CanonCounters()
 
@@ -456,21 +474,22 @@ def test_an_empty_items_array_is_accepted() -> None:
 # --------------------------------------------------------------- the gate and proposals
 
 
-def test_an_unknown_domain_becomes_other_plus_one_proposal() -> None:
+def test_an_unknown_event_type_becomes_other_plus_one_proposal() -> None:
     """ADR-064. The post is kept, marked and countable — never dropped for a facet."""
     parsed = parse_items(
-        answer(item(domain=[{"slug": "entertainment", "confidence": 0.7}])),
+        answer(item(event_type={"slug": "rumour", "confidence": 0.7})),
         VOCABULARY,
         POST,
     )
 
     (entry,) = parsed.items
-    assert slugs(entry, "domain") == ["other"]
+    assert entry.event_type == "other"
+    assert slugs(entry, "event_type") == ["other"]
     # The model's own confidence survives the fallback: `other` at 0.7 is honest,
     # `other` at 1.0 would claim a certainty nobody has.
-    assert [facet.confidence for facet in entry.facets if facet.axis == "domain"] == [0.7]
+    assert [facet.confidence for facet in entry.facets if facet.axis == "event_type"] == [0.7]
     (proposal,) = parsed.proposals
-    assert (proposal.axis, proposal.slug, proposal.facet_id) == ("domain", "entertainment", 1)
+    assert (proposal.axis, proposal.slug, proposal.facet_id) == ("event_type", "rumour", 3)
     assert proposal.item_indexes == (0,)
 
 
@@ -478,8 +497,8 @@ def test_the_same_unknown_value_named_twice_is_one_proposal_with_two_items() -> 
     """`tag_candidates` is keyed on `(facet_id, proposed_slug)`; the evidence is per item."""
     parsed = parse_items(
         answer(
-            item(domain=[{"slug": "entertainment", "confidence": 0.7}]),
-            item(domain=[{"slug": "entertainment", "confidence": 0.5}]),
+            item(event_type={"slug": "rumour", "confidence": 0.7}),
+            item(event_type={"slug": "rumour", "confidence": 0.5}),
         ),
         VOCABULARY,
         POST,
@@ -494,13 +513,13 @@ def test_an_axis_miss_and_a_proposed_tag_for_it_collapse_into_one_proposal() -> 
     parsed = parse_items(
         answer(
             item(
-                domain=[{"slug": "entertainment", "confidence": 0.7}],
+                event_type={"slug": "rumour", "confidence": 0.7},
                 proposed_tags=[
                     {
-                        "axis": "domain",
-                        "slug": "Entertainment",
-                        "label_ru": "Развлечения",
-                        "justification_ru": "Телевизионная премия",
+                        "axis": "event_type",
+                        "slug": "Rumour",
+                        "label_ru": "Слух",
+                        "justification_ru": "Неподтверждённое сообщение",
                     }
                 ],
             )
@@ -510,27 +529,29 @@ def test_an_axis_miss_and_a_proposed_tag_for_it_collapse_into_one_proposal() -> 
     )
 
     (proposal,) = parsed.proposals
-    assert (proposal.slug, proposal.label_ru) == ("entertainment", "Развлечения")
-    assert proposal.justification_ru == "Телевизионная премия"
+    assert (proposal.slug, proposal.label_ru) == ("rumour", "Слух")
+    assert proposal.justification_ru == "Неподтверждённое сообщение"
 
 
 def test_an_alias_resolves_before_the_lookup_and_proposes_nothing() -> None:
     """Aliases run first (ADR-020), or every Russian synonym becomes a candidate."""
     parsed = parse_items(
-        answer(item(domain=[{"slug": "нейросети", "confidence": 0.9}])),
+        answer(item(event_type={"slug": "запуск", "confidence": 0.9})),
         VOCABULARY,
         POST,
     )
 
     (entry,) = parsed.items
-    assert slugs(entry, "domain") == ["ai"]
+    assert entry.event_type == "release"
     assert parsed.proposals == ()
 
 
 def test_a_proposal_naming_a_value_the_vocabulary_already_has_is_not_queued() -> None:
     """Asking an admin to promote a live value is noise, not evidence."""
     parsed = parse_items(
-        answer(item(proposed_tags=[{"axis": "domain", "slug": "ai", "label_ru": "ИИ"}])),
+        answer(
+            item(proposed_tags=[{"axis": "event_type", "slug": "update", "label_ru": "Обновление"}])
+        ),
         VOCABULARY,
         POST,
     )
@@ -543,8 +564,8 @@ def test_a_proposed_slug_with_no_ascii_left_is_dropped_and_counted() -> None:
     parsed = parse_items(
         answer(
             item(
-                domain=[{"slug": "развлечения", "confidence": 0.6}],
-                proposed_tags=[{"axis": "domain", "slug": "развлечения"}],
+                event_type={"slug": "слух", "confidence": 0.6},
+                proposed_tags=[{"axis": "event_type", "slug": "слух"}],
             )
         ),
         VOCABULARY,
@@ -552,9 +573,22 @@ def test_a_proposed_slug_with_no_ascii_left_is_dropped_and_counted() -> None:
     )
 
     (entry,) = parsed.items
-    assert slugs(entry, "domain") == ["other"]
+    assert entry.event_type == "other"
     assert parsed.proposals == ()
     assert parsed.counters.dropped_proposals == 2
+
+
+def test_a_proposal_for_an_axis_that_left_the_prompt_is_dropped_and_counted() -> None:
+    """The schema rejects such an answer first; the parser does not queue it either."""
+    parsed = parse_items(
+        answer(item(proposed_tags=[{"axis": "domain", "slug": "entertainment"}])),
+        VOCABULARY,
+        POST,
+    )
+
+    assert len(parsed.items) == 1
+    assert parsed.proposals == ()
+    assert parsed.counters.dropped_proposals == 1
 
 
 # ---------------------------------------------------------------------- axis fallbacks
@@ -569,77 +603,28 @@ def test_an_unknown_geo_becomes_global() -> None:
     assert [proposal.slug for proposal in parsed.proposals] == ["brazil"]
 
 
-def test_an_unknown_event_type_becomes_other() -> None:
-    parsed = parse_items(
-        answer(item(event_type={"slug": "rumour", "confidence": 0.4})), VOCABULARY, POST
-    )
+@pytest.mark.parametrize("claim", [None, {"slug": "  ", "confidence": 0.4}], ids=["null", "blank"])
+def test_a_required_axis_the_model_left_empty_falls_back_too(claim: Any) -> None:
+    """Required means required. An empty `event_type` would write an item with no axis."""
+    parsed = parse_items(answer(item(event_type=claim)), VOCABULARY, POST)
 
     (entry,) = parsed.items
     assert entry.event_type == "other"
-    assert [proposal.slug for proposal in parsed.proposals] == ["rumour"]
-
-
-def test_an_unknown_industry_is_dropped_because_the_axis_may_be_empty() -> None:
-    """`industry` is the one axis with no fallback: most news has no industry at all."""
-    parsed = parse_items(
-        answer(item(industry=[{"slug": "logistics", "confidence": 0.5}])), VOCABULARY, POST
-    )
-
-    (entry,) = parsed.items
-    assert slugs(entry, "industry") == []
-    assert [proposal.slug for proposal in parsed.proposals] == ["logistics"]
-
-
-def test_a_required_axis_the_model_left_empty_falls_back_too() -> None:
-    """Required means required. An empty `domain` would write an item with no axis."""
-    parsed = parse_items(answer(item(domain=[])), VOCABULARY, POST)
-
-    (entry,) = parsed.items
-    assert slugs(entry, "domain") == ["other"]
-    assert [facet.confidence for facet in entry.facets if facet.axis == "domain"] == [1.0]
+    assert [facet.confidence for facet in entry.facets if facet.axis == "event_type"] == [1.0]
     assert parsed.proposals == ()
 
 
-def test_four_domains_are_trimmed_to_the_three_highest_confidences() -> None:
-    """Not an error — the trim is the rule (`max_values` = 3)."""
+def test_an_array_on_an_axis_is_not_read_as_claims() -> None:
+    """Both axes hold one object. The arrays of `domain` and `industry` left with them."""
     parsed = parse_items(
-        answer(
-            item(
-                domain=[
-                    {"slug": "crypto", "confidence": 0.2},
-                    {"slug": "ai", "confidence": 0.9},
-                    {"slug": "software", "confidence": 0.4},
-                    {"slug": "robotics", "confidence": 0.6},
-                ]
-            )
-        ),
+        answer(item(geo=[{"slug": "ru", "confidence": 0.9}])),
         VOCABULARY,
         POST,
     )
 
     (entry,) = parsed.items
-    assert slugs(entry, "domain") == ["ai", "robotics", "software"]
-
-
-def test_two_unknown_domains_collapse_onto_one_other_and_keep_both_proposals() -> None:
-    """`news_facets` is keyed on `(news, facet_value)`, so `other` cannot appear twice."""
-    parsed = parse_items(
-        answer(
-            item(
-                domain=[
-                    {"slug": "entertainment", "confidence": 0.4},
-                    {"slug": "sports", "confidence": 0.8},
-                ]
-            )
-        ),
-        VOCABULARY,
-        POST,
-    )
-
-    (entry,) = parsed.items
-    assert slugs(entry, "domain") == ["other"]
-    assert [facet.confidence for facet in entry.facets if facet.axis == "domain"] == [0.8]
-    assert [proposal.slug for proposal in parsed.proposals] == ["entertainment", "sports"]
+    assert entry.geo == "global"
+    assert [facet.confidence for facet in entry.facets if facet.axis == "geo"] == [1.0]
 
 
 # ------------------------------------------------------------------------- the fragment
@@ -665,7 +650,7 @@ def test_a_quote_the_post_does_not_contain_leaves_the_fragment_null_and_counts_i
     assert entry.fragment is None
     assert parsed.counters.fragment_mismatches == 1
     assert entry.canonical_sentence == "Сбер представил ИИ-агента ГигаАгента."
-    assert slugs(entry, "domain") == ["ai"]
+    assert entry.keywords == ("технологии", "искусственный интеллект")
     assert (entry.event_type, entry.geo) == ("release", "ru")
 
 
@@ -943,3 +928,303 @@ def test_a_sentence_broken_across_lines_is_collapsed_to_one() -> None:
 
     (entry,) = parsed.items
     assert entry.canonical_sentence == "Сбер представил ГигаАгента."
+
+
+# -------------------------------------------------- the keywords (ADR-126 to ADR-128)
+
+#: The curly double quotes, by code point: the edge table of a keyword adds them.
+LEFT_QUOTE, RIGHT_QUOTE = chr(0x201C), chr(0x201D)
+
+
+def keywords_of(
+    *keywords: Any, entities: tuple[dict[str, str], ...] = (), post: CanonPost = POST
+) -> tuple[tuple[str, ...], canon.CanonCounters]:
+    """The stored keywords of a one-item answer, and what the answer counted."""
+    parsed = parse_items(
+        answer(item(keywords=list(keywords), entities=list(entities))), VOCABULARY, post
+    )
+    (entry,) = parsed.items
+    return entry.keywords, parsed.counters
+
+
+@pytest.mark.parametrize(
+    ("written", "stored"),
+    [
+        pytest.param("C++", "c++", id="a plus at the end stays"),
+        pytest.param(" C# ", "c#", id="a hash at the end stays"),
+        pytest.param("#ИИ", "ии", id="a hash in front goes"),
+        pytest.param("Искусственный \n  Интеллект", "искусственный интеллект", id="one space"),
+        pytest.param("Ёлочные игрушки", "елочные игрушки", id="yo becomes ye"),
+        pytest.param("«кино»", "кино", id="guillemets on both ends"),
+        pytest.param(f"{LEFT_QUOTE}сериалы{RIGHT_QUOTE}.", "сериалы", id="curly quotes"),
+        pytest.param("(смартфоны)!", "смартфоны", id="brackets and a mark"),
+        pytest.param(chr(0xFF29) + chr(0xFF34), "it", id="NFKC, then casefold"),
+        pytest.param("интернет-торговля", "интернет-торговля", id="a hyphen inside stays"),
+    ],
+)
+def test_a_keyword_is_put_into_its_normal_form(written: str, stored: str) -> None:
+    assert canon.normalize_keyword(written) == stored
+    # The same text reaches the item.
+    assert keywords_of(written)[0] == (stored,)
+
+
+def test_keywords_keep_the_order_the_model_wrote_them_in() -> None:
+    """The wide area comes first by rule 10, and the cap keeps the front of the list."""
+    keywords, counters = keywords_of("технологии", "смартфоны", "мобильные процессоры")
+
+    assert keywords == ("технологии", "смартфоны", "мобильные процессоры")
+    assert counters == canon.CanonCounters()
+
+
+def test_an_empty_keyword_is_dropped_and_counted() -> None:
+    keywords, counters = keywords_of("технологии", "  ", "...", "#", 7)
+
+    assert keywords == ("технологии",)
+    assert counters.keywords_empty == 4
+
+
+def test_a_keyword_over_64_characters_is_dropped_and_counted() -> None:
+    fits, too_long = "я" * canon.MAX_KEYWORD_CHARS, "я" * (canon.MAX_KEYWORD_CHARS + 1)
+
+    keywords, counters = keywords_of(too_long, fits)
+
+    assert keywords == (fits,)
+    assert counters.keywords_too_long == 1
+
+
+def test_a_repeated_keyword_is_dropped_and_the_first_place_wins() -> None:
+    keywords, counters = keywords_of("Игры", "технологии", "игры", "#ИГРЫ.")
+
+    assert keywords == ("игры", "технологии")
+    assert counters.keywords_repeated == 2
+
+
+def test_a_keyword_equal_to_a_company_a_product_or_a_person_is_dropped_and_counted() -> None:
+    """Both sides are compared in the normal form of a keyword, not of an entity name."""
+    keywords, counters = keywords_of(
+        "финансы",
+        "сбер",
+        "«ГигаАгент»",
+        "илон маск",
+        "елка",
+        "банки",
+        entities=(
+            {"name": "Сбер", "kind": "company", "role": "subject"},
+            {"name": "ГигаАгент", "kind": "product", "role": "subject"},
+            {"name": "Илон  Маск", "kind": "person", "role": "mentioned"},
+            {"name": "«Ёлка»", "kind": "company", "role": "mentioned"},
+        ),
+    )
+
+    assert keywords == ("финансы", "банки")
+    assert counters.keywords_named == 4
+    assert counters.items_without_keywords == 0
+
+
+def test_a_keyword_equal_to_a_name_of_kind_other_survives() -> None:
+    """The model files words like «ИИ» under `other`, and they are subjects."""
+    keywords, counters = keywords_of(
+        "ии", "технологии", entities=({"name": "ИИ", "kind": "other", "role": "mentioned"},)
+    )
+
+    assert keywords == ("ии", "технологии")
+    assert counters.keywords_named == 0
+
+
+def test_the_cap_keeps_the_first_15_keywords_and_counts_the_rest() -> None:
+    written = [f"тема {number}" for number in range(40)]
+
+    keywords, counters = keywords_of(*written)
+
+    assert keywords == tuple(written[: canon.MAX_KEYWORDS_PER_ITEM])
+    assert len(keywords) == 15
+    assert counters.keywords_over_cap == 25
+
+
+def test_the_cap_counts_what_is_left_after_the_other_drops() -> None:
+    """A name, a repeat and an empty keyword take no place under the cap."""
+    written = ["сбер", "тема 0", "", *(f"тема {number}" for number in range(15))]
+
+    keywords, counters = keywords_of(
+        *written, entities=({"name": "Сбер", "kind": "company", "role": "subject"},)
+    )
+
+    assert keywords == tuple(f"тема {number}" for number in range(15))
+    assert (counters.keywords_named, counters.keywords_repeated, counters.keywords_empty) == (
+        1,
+        1,
+        1,
+    )
+    assert counters.keywords_over_cap == 0
+
+
+@pytest.mark.parametrize(
+    ("written", "named"),
+    [((), 0), (("  ",), 0), (("сбер",), 1)],
+    ids=["none written", "only an empty one", "only a name"],
+)
+def test_an_item_with_no_keyword_left_is_kept_and_counted(
+    written: tuple[str, ...], named: int
+) -> None:
+    keywords, counters = keywords_of(
+        *written, entities=({"name": "Сбер", "kind": "company", "role": "subject"},)
+    )
+
+    assert keywords == ()
+    assert counters.items_without_keywords == 1
+    assert counters.keywords_named == named
+    # No keyword is not Latin keywords: such an item starts no second call.
+    assert counters.items_latin_keywords == 0
+    assert counters.dropped_items == 0
+
+
+def test_an_item_without_the_keywords_field_is_kept_with_none() -> None:
+    """Only a direct call reaches the parser like this: the schema requires the field."""
+    bare = item()
+    del bare["keywords"]
+
+    parsed = parse_items(answer(bare), VOCABULARY, POST)
+
+    (entry,) = parsed.items
+    assert entry.keywords == ()
+    assert parsed.counters.items_without_keywords == 1
+
+
+def test_merging_counters_adds_every_keyword_counter() -> None:
+    total = canon.CanonCounters(keywords_named=1, items_latin_keywords=1)
+    total.merge(
+        canon.CanonCounters(
+            keywords_empty=1,
+            keywords_too_long=2,
+            keywords_repeated=3,
+            keywords_named=4,
+            keywords_over_cap=5,
+            items_without_keywords=6,
+            items_latin_keywords=7,
+        )
+    )
+
+    assert total == canon.CanonCounters(
+        keywords_empty=1,
+        keywords_too_long=2,
+        keywords_repeated=3,
+        keywords_named=5,
+        keywords_over_cap=5,
+        items_without_keywords=6,
+        items_latin_keywords=8,
+    )
+
+
+# --------------------------------------------------------- the keyword check (ADR-128)
+
+LATIN_KEYWORDS = ("sboi", "dostupnost", "internet")
+
+ENGLISH_POST = CanonPost(
+    id=6,
+    permalink="https://t.me/exploitex/105",
+    published_at=datetime(2026, 9, 21, 12, 0, tzinfo=UTC),
+    text="Sber showed GigaAgent, an autonomous AI agent.",
+)
+
+
+def test_latin_only_keywords_on_a_russian_post_are_counted_and_kept() -> None:
+    """Only the counter moves: the keywords are stored as the model wrote them."""
+    keywords, counters = keywords_of(*LATIN_KEYWORDS)
+
+    assert keywords == LATIN_KEYWORDS
+    assert counters.items_latin_keywords == 1
+    # The twin check on the sentence is its own counter.
+    assert counters.sentences_not_russian == 0
+
+
+def test_one_cyrillic_keyword_among_latin_terms_passes() -> None:
+    """Rule 10 keeps Latin letters for a term that has no Russian form."""
+    keywords, counters = keywords_of("api", "open source", "разработка")
+
+    assert keywords == ("api", "open source", "разработка")
+    assert counters.items_latin_keywords == 0
+
+
+def test_latin_keywords_on_a_post_with_no_cyrillic_letter_are_not_checked() -> None:
+    parsed = parse_items(
+        answer(
+            item(
+                canonical_sentence="Sber presented the GigaAgent AI agent.",
+                fragment="Sber showed GigaAgent",
+                keywords=list(LATIN_KEYWORDS),
+            )
+        ),
+        VOCABULARY,
+        ENGLISH_POST,
+    )
+
+    assert parsed.counters == canon.CanonCounters()
+
+
+def test_each_item_with_latin_only_keywords_is_counted() -> None:
+    parsed = parse_items(
+        answer(
+            item(canonical_sentence="Первое событие.", keywords=list(LATIN_KEYWORDS)),
+            item(canonical_sentence="Второе событие."),
+            item(canonical_sentence="Третье событие.", keywords=["ai"]),
+        ),
+        VOCABULARY,
+        POST,
+    )
+
+    assert len(parsed.items) == 3
+    assert parsed.counters.items_latin_keywords == 2
+
+
+# ------------------------------------------------- the schema and the keywords (ADR-127)
+
+
+def checked(*items: dict[str, Any]) -> str | None:
+    """The error `parse_answer` gives the answer, or `None` when the schema accepts it."""
+    return parse_answer(json.dumps(answer(*items), ensure_ascii=False), canon.NEWS_SCHEMA).error
+
+
+def test_the_default_answer_item_passes_the_schema() -> None:
+    assert checked(item()) is None
+
+
+@pytest.mark.parametrize("field", ["entities", "keywords"])
+def test_the_schema_requires_entities_and_keywords(field: str) -> None:
+    """With `keywords` required and `entities` optional, the names vanished (ADR-127)."""
+    without = item()
+    del without[field]
+
+    error = checked(without)
+
+    assert error is not None
+    assert field in error
+    required = canon.NEWS_SCHEMA["properties"]["items"]["items"]["required"]
+    assert {"entities", "keywords"} <= set(required)
+
+
+def test_the_schema_sets_no_limit_on_entities_and_keywords() -> None:
+    """One keyword too many would lose a whole post, so the limits live in code."""
+    properties = canon.NEWS_SCHEMA["properties"]["items"]["items"]["properties"]
+
+    assert properties["keywords"] == {"type": "array", "items": {"type": "string"}}
+    assert set(properties["entities"]) == {"type", "items"}
+    # An item with no name and no keyword, 40 keywords, and an empty one all pass.
+    assert checked(item(entities=[], keywords=[])) is None
+    assert checked(item(keywords=[f"тема {number}" for number in range(40)])) is None
+    assert checked(item(keywords=["", "я" * 200])) is None
+
+
+@pytest.mark.parametrize("axis", ["domain", "industry"])
+def test_the_schema_rejects_an_answer_that_names_an_old_axis(axis: str) -> None:
+    error = checked(item(**{axis: [{"slug": "ai", "confidence": 0.9}]}))
+
+    assert error is not None
+    assert axis in error
+    properties = canon.NEWS_SCHEMA["properties"]["items"]["items"]["properties"]
+    assert axis not in properties
+
+
+@pytest.mark.parametrize("axis", ["domain", "industry"])
+def test_the_schema_rejects_a_proposal_for_an_old_axis(axis: str) -> None:
+    assert checked(item(proposed_tags=[{"axis": axis, "slug": "entertainment"}])) is not None
+    assert checked(item(proposed_tags=[{"axis": "geo", "slug": "brazil"}])) is None

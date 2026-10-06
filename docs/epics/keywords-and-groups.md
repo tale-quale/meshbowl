@@ -2,7 +2,8 @@
 
 Phase 3 rework. Where a news item gets its subjects.
 
-**Status, 2026-10-06:** confirmed by the owner after a design review. Not built. The
+**Status, 2026-10-06:** confirmed by the owner after a design review. Step 1 is built in
+code, and the corpus run `canon_v6` has not run yet. Steps 2 and 3 are not built. The
 decisions are ADR-125 to ADR-133 in `decision-log.md`. This file is the design.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). The
@@ -254,6 +255,22 @@ of ADR-110.
 - `configs/facets.yaml` loses the two axes and the `domain` aliases.
 - The rows of the old axes stay in every database for now. Nothing new is written to
   them. Step 3 deletes them.
+
+**Built, 2026-10-06.** The pass output of `canon run`, with numbers that show the format
+only:
+
+```
+1836 post(s): 1836 called, 0 cached, 1571 items (0.86 per post)
+keywords: 6.11 per item, 3 items with none; fragment mismatches: 2 (99.9% verified); dropped entities: 0
+second try: 107 posts (3 for language, 5 for keywords), 104 accepted; 1 sentence still not Russian, 2 items left with Latin keywords only
+schema total: 1571 items, 100.0% verified, 6.08 keywords per item
+```
+
+- "Keywords per item" counts the keywords as stored, after the drops.
+- Every drop rule has its own counter in the report of the run: empty, over 64 characters,
+  repeat, name, past the first 15. The counters are not printed. The keywords the model
+  wrote are the stored ones plus the five counters.
+- Migration `0006` creates the two tables in the live database.
 
 ### The corpus run, `canon_v6`
 

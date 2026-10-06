@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
@@ -34,8 +34,12 @@ from meshbowl.db.models import (
     ChannelAlias,
     Entity,
     Facet,
+    FacetValue,
+    Keyword,
     LLMCall,
     News,
+    NewsFacet,
+    NewsKeyword,
     Post,
     TagCandidate,
 )
@@ -57,7 +61,7 @@ from meshbowl.pipeline.canon import (
 from meshbowl.pipeline.canonicalizer import RETRY_STAGE, STAGE, CanonCounters
 from meshbowl.pipeline.corpus import CORPUS_ROOT, Snapshot, load_snapshot
 from meshbowl.pipeline.facets import Vocabulary, seed_facets
-from tests.conftest import FakeAnswer, FakeProvider
+from tests.conftest import FAKE_EMBEDDER_LABEL, FakeAnswer, FakeProvider, fake_vector
 
 FIXTURE_SNAPSHOT = "fixture_2026-09-21_2026-09-24"
 FIXTURE_POSTS = 19
@@ -77,14 +81,18 @@ def facet(slug: str, confidence: float = 0.9) -> dict[str, Any]:
     return {"slug": slug, "confidence": confidence}
 
 
+#: What an item carries when its test is not about keywords: Russian, so the keyword
+#: check of ADR-128 starts no second call.
+KEYWORDS = ("технологии", "искусственный интеллект")
+
+
 def news_item(
     sentence: str,
     *,
-    domain: Sequence[dict[str, Any]] | None = None,
-    industry: Sequence[dict[str, Any]] = (),
     event_type: str = "release",
     geo: str = "ru",
     entities: Sequence[dict[str, str]] = (),
+    keywords: Sequence[str] = KEYWORDS,
     proposed: Sequence[dict[str, Any]] = (),
     fragment: str = QUOTE_IN_EVERY_POST,
 ) -> dict[str, Any]:
@@ -92,11 +100,10 @@ def news_item(
     return {
         "canonical_sentence": sentence,
         "fragment": fragment,
-        "domain": list(domain) if domain is not None else [facet("ai", 0.95)],
-        "industry": list(industry),
         "event_type": facet(event_type),
         "geo": facet(geo),
         "entities": list(entities),
+        "keywords": list(keywords),
         "proposed_tags": list(proposed),
     }
 
@@ -138,12 +145,12 @@ TWO_UNVERIFIED = answer(
 WITH_PROPOSAL = answer(
     news_item(
         "Телеканал вручил премию.",
-        domain=[facet("entertainment", 0.8)],
+        event_type="award",
         proposed=[
             {
-                "axis": "domain",
-                "slug": "entertainment",
-                "label_ru": "Развлечения",
+                "axis": "event_type",
+                "slug": "award",
+                "label_ru": "Награда",
                 "justification_ru": "Телевизионная премия",
             }
         ],
@@ -306,6 +313,8 @@ async def test_a_refresh_replays_from_the_cache_and_never_reaches_the_provider(
     assert fake.calls == calls_after_first
     assert second.cost_usd == Decimal(0)
     assert after == before
+    # The keywords are in the bytes that were compared (ADR-128).
+    assert '"keywords":["технологии","искусственный интеллект"]'.encode() in before
 
 
 async def test_a_post_with_no_text_is_skipped_without_a_call(
@@ -1184,13 +1193,152 @@ async def test_a_translated_first_answer_at_the_ceiling_is_written_and_counted(
     assert second_try_counts(report) == (0, 0, 0, 1)
 
 
+# --------------------------------------------------------- the keyword check (ADR-128)
+
+LATIN_KEYWORDS = ("sboi", "dostupnost", "internet")
+
+#: A first answer whose quote verifies, whose sentence is Russian and whose keywords
+#: hold no Cyrillic letter.
+LATIN_FIRST = answer(news_item(FIRST_SENTENCE, keywords=LATIN_KEYWORDS))
+
+
+def keyword_try_counts(report: CanonReport) -> tuple[int, int, int, int]:
+    """Posts tried again, those for keywords, answers accepted, items left with Latin only."""
+    return (
+        report.second_tries,
+        report.second_tries_for_keywords,
+        report.second_accepted,
+        report.counters.items_latin_keywords,
+    )
+
+
+async def stored_keywords(session: AsyncSession) -> list[list[str]]:
+    """The keywords of every item that has one, by post and item, each in stored order."""
+    rows = await session.execute(
+        select(News.id, Keyword.text)
+        .join(NewsKeyword, NewsKeyword.news_id == News.id)
+        .join(Keyword, Keyword.id == NewsKeyword.keyword_id)
+        .order_by(News.post_id, News.idx, NewsKeyword.idx)
+    )
+    out: dict[int, list[str]] = {}
+    for news_id, keyword in rows.all():
+        out.setdefault(news_id, []).append(keyword)
+    return list(out.values())
+
+
+async def test_latin_only_keywords_start_one_second_call_and_its_russian_answer_is_written(
+    loaded: AsyncSession,
+) -> None:
+    fake = StagedProvider(FakeAnswer(content=LATIN_FIRST), FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=3)
+
+    # The quote verified and the sentence is Russian, so the keywords alone started the
+    # call. Exactly one per post.
+    assert fake.stages() == [STAGE, RETRY_STAGE] * 3
+    assert await stored_items(loaded) == [(SECOND_SENTENCE, QUOTE_IN_EVERY_POST)] * 3
+    assert await stored_keywords(loaded) == [list(KEYWORDS)] * 3
+    assert keyword_try_counts(report) == (3, 3, 3, 0)
+    # Not counted among the language ones, and nothing else was wrong.
+    assert second_try_counts(report) == (3, 0, 3, 0)
+    assert report.counters.fragment_mismatches == 0
+    assert list((await calls_by_post(loaded)).values()) == [[STAGE, RETRY_STAGE]] * 3
+
+
+async def test_a_second_answer_with_latin_only_keywords_does_not_win(
+    loaded: AsyncSession,
+) -> None:
+    second = answer(news_item(SECOND_SENTENCE, keywords=("ai", "tech")))
+    fake = StagedProvider(FakeAnswer(content=LATIN_FIRST), FakeAnswer(content=second))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    # The first answer as the model wrote it, Latin keywords included.
+    assert await stored_items(loaded) == [(FIRST_SENTENCE, QUOTE_IN_EVERY_POST)]
+    assert await stored_keywords(loaded) == [list(LATIN_KEYWORDS)]
+    assert keyword_try_counts(report) == (1, 1, 0, 1)
+    # Never a third call.
+    assert fake.stages() == [STAGE, RETRY_STAGE]
+
+
+async def test_latin_keywords_on_a_post_with_no_cyrillic_letter_start_no_second_call(
+    loaded: AsyncSession,
+) -> None:
+    await rewrite_first_post(loaded, "OpenAI released a new model today.")
+    first = answer(
+        news_item(ENGLISH_SENTENCE, fragment="released a new model", keywords=LATIN_KEYWORDS)
+    )
+    fake = StagedProvider(FakeAnswer(content=first), FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    assert fake.stages() == [STAGE]
+    assert await stored_keywords(loaded) == [list(LATIN_KEYWORDS)]
+    assert keyword_try_counts(report) == (0, 0, 0, 0)
+
+
+async def test_an_item_with_no_keyword_starts_no_second_call_and_is_counted(
+    loaded: AsyncSession,
+) -> None:
+    first = answer(news_item(FIRST_SENTENCE, keywords=()))
+    fake = StagedProvider(FakeAnswer(content=first), FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    assert fake.stages() == [STAGE]
+    assert await stored_items(loaded) == [(FIRST_SENTENCE, QUOTE_IN_EVERY_POST)]
+    assert await stored_keywords(loaded) == []
+    assert report.counters.items_without_keywords == 1
+    assert (report.items, report.keywords) == (1, 0)
+    assert keyword_try_counts(report) == (0, 0, 0, 0)
+
+
+async def test_three_reasons_on_one_post_still_start_one_call(loaded: AsyncSession) -> None:
+    """A bad quote, a translated sentence and Latin keywords: one post, one second call."""
+    first = answer(news_item(ENGLISH_SENTENCE, fragment=QUOTE_IN_NO_POST, keywords=LATIN_KEYWORDS))
+    fake = StagedProvider(FakeAnswer(content=first), FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    assert fake.stages() == [STAGE, RETRY_STAGE]
+    assert report.second_tries == 1
+    assert (report.second_tries_for_language, report.second_tries_for_keywords) == (1, 1)
+    assert report.second_accepted == 1
+    assert await stored_items(loaded) == [(SECOND_SENTENCE, QUOTE_IN_EVERY_POST)]
+    assert list((await calls_by_post(loaded)).values()) == [[STAGE, RETRY_STAGE]]
+
+
+async def test_a_first_answer_with_a_bad_quote_stays_when_the_second_has_latin_keywords(
+    loaded: AsyncSession,
+) -> None:
+    """The second answer verifies, and still loses: its keywords fail the check."""
+    second = answer(news_item(SECOND_SENTENCE, keywords=LATIN_KEYWORDS))
+    fake = StagedProvider(FakeAnswer(content=UNVERIFIED_FIRST), FakeAnswer(content=second))
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+
+    assert await stored_items(loaded) == [(FIRST_SENTENCE, None)]
+    assert await stored_keywords(loaded) == [list(KEYWORDS)]
+    # Tried again for the quote, not for keywords, and nothing written has Latin keywords.
+    assert keyword_try_counts(report) == (1, 0, 0, 0)
+    assert report.counters.fragment_mismatches == 1
+
+
+async def test_latin_keywords_at_the_ceiling_are_written_and_counted(
+    loaded: AsyncSession,
+) -> None:
+    """The ceiling case of ADR-094 is not changed: no second call, the first answer stays."""
+    expensive = FakeAnswer(content=LATIN_FIRST, usage=EXPENSIVE_USAGE)
+    fake = StagedProvider(expensive, FakeAnswer(content=VERIFIED_SECOND))
+    report = await canonicalizer(loaded, fake, max_usd=Decimal("1.00"), concurrency=1).run()
+
+    assert report.budget_exceeded
+    assert fake.stages() == [STAGE]
+    assert await stored_keywords(loaded) == [list(LATIN_KEYWORDS)]
+    assert keyword_try_counts(report) == (0, 0, 0, 1)
+
+
 # ---------------------------------------------------------------------- the vocabulary
 
 
 async def test_a_run_against_an_empty_vocabulary_refuses_and_names_the_seed_command(
     committing_session: AsyncSession, tmp_path: Path
 ) -> None:
-    """A run with no vocabulary would propose all 38 values. The CLI turns this into exit 1."""
+    """A run with no vocabulary would propose all 16 values. The CLI turns this into exit 1."""
     await load_snapshot(committing_session, fixture_snapshot())
     fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
 
@@ -1207,35 +1355,70 @@ async def test_the_vocabulary_snapshot_carries_the_axes_in_prompt_order(
     """Order comes from AXIS_KEYS, not from facets.id, so the prompt is database-independent."""
     vocabulary = await load_vocabulary(loaded)
 
-    assert [axis.key for axis in vocabulary.axes] == ["domain", "industry", "event_type", "geo"]
-    domain = vocabulary.axis("domain")
-    assert domain is not None
-    assert domain.values[-1].slug == "other"
+    assert [axis.key for axis in vocabulary.axes] == ["event_type", "geo"]
+    event_type = vocabulary.axis("event_type")
+    assert event_type is not None
+    assert event_type.values[-1].slug == "other"
     # What the prompt shows beside the slug comes from the database too (ADR-073).
-    assert (domain.values[0].slug, domain.values[0].label_en) == ("ai", "AI")
-    assert domain.resolve("нейросети") is not None
-    assert domain.resolve("нейросети") == domain.resolve("ai")
+    first = event_type.values[0]
+    assert (first.slug, first.label_en) == ("release", "Release or launch")
+    assert event_type.resolve("запуск") is not None
+    assert event_type.resolve("запуск") == event_type.resolve("release")
+
+
+async def test_the_rows_of_an_old_axis_reach_no_prompt_and_no_item(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """`domain` and `industry` stay in a database until ADR-131, and nothing reads them."""
+    now = datetime.now(UTC)
+    domain = Facet(key="domain", label_ru="Область", is_multi=True, is_required=True, max_values=3)
+    loaded.add(domain)
+    await loaded.flush()
+    loaded.add(
+        FacetValue(
+            facet_id=domain.id,
+            slug="ai",
+            label_ru="ИИ",
+            label_en="AI",
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    await loaded.flush()
+
+    vocabulary = await load_vocabulary(loaded)
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    await canonicalizer(loaded, cached(fake, tmp_path)).run(limit=1)
+
+    assert [axis.key for axis in vocabulary.axes] == ["event_type", "geo"]
+    assert "domain" not in fake.requests[0].system
+    assert "- ai: AI" not in fake.requests[0].system
+    written = await loaded.execute(
+        select(func.count())
+        .select_from(NewsFacet)
+        .join(FacetValue, FacetValue.id == NewsFacet.facet_value_id)
+        .where(FacetValue.facet_id == domain.id)
+    )
+    assert written.scalar_one() == 0
 
 
 async def test_an_inactive_value_misses_the_lookup_and_becomes_a_proposal(
     loaded: AsyncSession, tmp_path: Path
 ) -> None:
     """Deactivating a value is an admin decision, and a run has to honour it."""
-    from meshbowl.db.models import FacetValue
-
     value = (
-        await loaded.execute(select(FacetValue).where(FacetValue.slug == "crypto"))
+        await loaded.execute(select(FacetValue).where(FacetValue.slug == "benchmark"))
     ).scalar_one()
     value.is_active = False
     await loaded.flush()
 
     fake = FakeProvider(
-        FakeAnswer(content=answer(news_item("Что-то про крипту.", domain=[facet("crypto", 0.9)])))
+        FakeAnswer(content=answer(news_item("Модель обошла другую.", event_type="benchmark")))
     )
     await canonicalizer(loaded, cached(fake, tmp_path)).run()
 
     candidates = (await loaded.execute(select(TagCandidate.proposed_slug))).scalars().all()
-    assert "crypto" in candidates
+    assert "benchmark" in candidates
 
 
 # ------------------------------------------------------------------- the tag candidates
@@ -1260,7 +1443,7 @@ async def test_running_twice_leaves_the_candidate_counts_where_they_were(
         )
     ).all()
 
-    assert first == [("entertainment", FIXTURE_POSTS, 2)]
+    assert first == [("award", FIXTURE_POSTS, 2)]
     assert second == first
 
 
@@ -1271,9 +1454,7 @@ async def test_a_proposal_that_disappears_removes_its_pending_candidate(
     await canonicalizer(
         loaded, cached(FakeProvider(FakeAnswer(content=WITH_PROPOSAL)), tmp_path / "a")
     ).run()
-    assert (await loaded.execute(select(TagCandidate.proposed_slug))).scalars().all() == [
-        "entertainment"
-    ]
+    assert (await loaded.execute(select(TagCandidate.proposed_slug))).scalars().all() == ["award"]
 
     report = await canonicalizer(
         loaded, cached(FakeProvider(FakeAnswer(content=TWO_ITEMS)), tmp_path / "b")
@@ -1302,16 +1483,16 @@ async def test_a_decided_candidate_survives_a_re_run(loaded: AsyncSession, tmp_p
     assert (survivor.item_count, survivor.channel_count) == (0, 0)
 
 
-def proposing_gaming(label: str | None, justification: str | None) -> str:
-    """One post's answer: an unknown `domain` value and the proposal that goes with it."""
+def proposing_lawsuit(label: str | None, justification: str | None) -> str:
+    """One post's answer: an unknown `event_type` value and the proposal that goes with it."""
     return answer(
         news_item(
-            "Студия выпустила новую игру.",
-            domain=[facet("gaming", 0.8)],
+            "Истец подал иск к компании.",
+            event_type="lawsuit",
             proposed=[
                 {
-                    "axis": "domain",
-                    "slug": "gaming",
+                    "axis": "event_type",
+                    "slug": "lawsuit",
                     "label_ru": label,
                     "justification_ru": justification,
                 }
@@ -1320,14 +1501,14 @@ def proposing_gaming(label: str | None, justification: str | None) -> str:
     )
 
 
-async def gaming_text_after(session: AsyncSession, answers: list[str]) -> tuple[str | None, ...]:
+async def lawsuit_text_after(session: AsyncSession, answers: list[str]) -> tuple[str | None, ...]:
     """Write one post per answer, in that order, and read the candidate's two texts."""
     fake = FakeProvider([FakeAnswer(content=content) for content in answers])
     await canonicalizer(session, fake, concurrency=1).run(limit=len(answers))
     row = (
         await session.execute(
             select(TagCandidate.proposed_label_ru, TagCandidate.justification_ru).where(
-                TagCandidate.proposed_slug == "gaming"
+                TagCandidate.proposed_slug == "lawsuit"
             )
         )
     ).one()
@@ -1340,13 +1521,13 @@ async def test_a_candidates_text_is_the_one_that_sorts_first(
 ) -> None:
     """Posts are written in finish order, so "first seen" was not a rule (ADR-077)."""
     answers = [
-        proposing_gaming("Игры", "Пост про видеоигры"),
-        proposing_gaming("Гейминг", "Анонс игры"),
+        proposing_lawsuit("Суд", "Пост про суд"),
+        proposing_lawsuit("Иск", "Истец подал иск"),
     ]
 
-    text = await gaming_text_after(loaded, answers[::-1] if reverse else answers)
+    text = await lawsuit_text_after(loaded, answers[::-1] if reverse else answers)
 
-    assert text == ("Гейминг", "Анонс игры")
+    assert text == ("Иск", "Истец подал иск")
 
 
 @pytest.mark.parametrize("reverse", [False, True], ids=["a then b", "b then a"])
@@ -1355,13 +1536,13 @@ async def test_a_candidates_label_and_justification_are_picked_separately(
 ) -> None:
     """The row's two texts can come from two different posts."""
     answers = [
-        proposing_gaming("Гейминг", "Пост про видеоигры"),
-        proposing_gaming("Игры", "Анонс игры"),
+        proposing_lawsuit("Иск", "Пост про суд"),
+        proposing_lawsuit("Суд", "Истец подал иск"),
     ]
 
-    text = await gaming_text_after(loaded, answers[::-1] if reverse else answers)
+    text = await lawsuit_text_after(loaded, answers[::-1] if reverse else answers)
 
-    assert text == ("Гейминг", "Анонс игры")
+    assert text == ("Иск", "Истец подал иск")
 
 
 @pytest.mark.parametrize("reverse", [False, True], ids=["empty first", "empty last"])
@@ -1369,22 +1550,24 @@ async def test_a_proposal_with_no_text_never_erases_text(
     loaded: AsyncSession, reverse: bool
 ) -> None:
     """`LEAST` skips nulls, so a missing label is not the smallest one."""
-    answers = [proposing_gaming(None, None), proposing_gaming("Игры", "Пост про видеоигры")]
+    answers = [proposing_lawsuit(None, None), proposing_lawsuit("Суд", "Пост про суд")]
 
-    text = await gaming_text_after(loaded, answers[::-1] if reverse else answers)
+    text = await lawsuit_text_after(loaded, answers[::-1] if reverse else answers)
 
-    assert text == ("Игры", "Пост про видеоигры")
+    assert text == ("Суд", "Пост про суд")
 
 
 async def test_a_decided_candidate_keeps_its_text(loaded: AsyncSession) -> None:
     """What the admin read when they decided is history, like the row itself."""
     long_ago = datetime(2026, 1, 1, tzinfo=UTC)
-    domain_id = (await loaded.execute(select(Facet.id).where(Facet.key == "domain"))).scalar_one()
+    event_type_id = (
+        await loaded.execute(select(Facet.id).where(Facet.key == "event_type"))
+    ).scalar_one()
     stored = TagCandidate(
-        facet_id=domain_id,
-        proposed_slug="gaming",
-        proposed_label_ru="Игры",
-        justification_ru="Пост про видеоигры",
+        facet_id=event_type_id,
+        proposed_slug="lawsuit",
+        proposed_label_ru="Суд",
+        justification_ru="Пост про суд",
         status="rejected",
         first_seen_at=long_ago,
         last_seen_at=long_ago,
@@ -1394,12 +1577,12 @@ async def test_a_decided_candidate_keeps_its_text(loaded: AsyncSession) -> None:
     loaded.add(stored)
     await loaded.flush()
 
-    fake = FakeProvider(FakeAnswer(content=proposing_gaming("Гейминг", "Анонс игры")))
+    fake = FakeProvider(FakeAnswer(content=proposing_lawsuit("Иск", "Истец подал иск")))
     await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
     await loaded.refresh(stored)
 
     assert stored.status == "rejected"
-    assert (stored.proposed_label_ru, stored.justification_ru) == ("Игры", "Пост про видеоигры")
+    assert (stored.proposed_label_ru, stored.justification_ru) == ("Суд", "Пост про суд")
     assert stored.first_seen_at == long_ago
     assert stored.last_seen_at > long_ago
 
@@ -1473,9 +1656,10 @@ async def test_the_export_carries_the_permalink_and_omits_ids_and_timestamps(
         "content_sha256",
         "facets",
         "entities",
+        "keywords",
     }
+    assert first["keywords"] == list(KEYWORDS)
     assert first["facets"] == [
-        {"axis": "domain", "slug": "ai", "confidence": pytest.approx(0.95)},
         {"axis": "event_type", "slug": "release", "confidence": pytest.approx(0.9)},
         {"axis": "geo", "slug": "ru", "confidence": pytest.approx(0.9)},
     ]
@@ -1501,12 +1685,145 @@ def test_write_export_creates_the_directory_it_needs(tmp_path: Path) -> None:
     assert target.read_bytes() == b"one\n"
 
 
+# ----------------------------------------------- keywords in the tables (ADR-125, ADR-128)
+
+FIRST_KEYWORDS = ["технологии", "языковые модели", "абрикосы"]
+SECOND_KEYWORDS = ["телевидение", "технологии"]
+
+#: Neither list is in alphabetical order, and both items carry «технологии».
+SHARED_KEYWORD = answer(
+    news_item("Компания выпустила новую модель.", keywords=FIRST_KEYWORDS),
+    news_item("Телеканал вручил премию.", keywords=SECOND_KEYWORDS),
+)
+
+
+async def keyword_texts(session: AsyncSession) -> list[str]:
+    return sorted((await session.execute(select(Keyword.text))).scalars().all())
+
+
+async def keyword_links(session: AsyncSession) -> int:
+    return (await session.execute(select(func.count()).select_from(NewsKeyword))).scalar_one()
+
+
+async def test_a_run_writes_each_keyword_once_and_links_every_item_in_order(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=SHARED_KEYWORD))
+    report = await canonicalizer(loaded, cached(fake, tmp_path)).run()
+
+    # 19 posts and 38 items name four texts between them: four rows, none with a vector.
+    assert await keyword_texts(loaded) == sorted({*FIRST_KEYWORDS, *SECOND_KEYWORDS})
+    vectors = await loaded.execute(select(func.count(Keyword.embedding_model)))
+    assert vectors.scalar_one() == 0
+    assert await keyword_links(loaded) == FIXTURE_POSTS * 5
+    assert await stored_keywords(loaded) == [FIRST_KEYWORDS, SECOND_KEYWORDS] * FIXTURE_POSTS
+    places = await loaded.execute(
+        select(NewsKeyword.idx)
+        .join(Keyword, Keyword.id == NewsKeyword.keyword_id)
+        .where(Keyword.text == "технологии")
+        .distinct()
+    )
+    assert sorted(places.scalars().all()) == [0, 1]
+    # The pass counts what it stored.
+    assert (report.items, report.keywords) == (FIXTURE_POSTS * 2, FIXTURE_POSTS * 5)
+    assert report.keywords_per_item == pytest.approx(2.5)
+    assert report.counters == CanonCounters()
+
+
+async def test_a_re_run_replaces_the_links_and_keeps_a_keyword_no_item_uses(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """The links go with the item. The keyword row stays until `keywords build` deletes it."""
+    first = FakeProvider(FakeAnswer(content=SHARED_KEYWORD))
+    await canonicalizer(loaded, cached(first, tmp_path / "a")).run()
+
+    replaced = answer(news_item("Компания выпустила новую модель.", keywords=["космос"]))
+    second = FakeProvider(FakeAnswer(content=replaced))
+    await canonicalizer(loaded, cached(second, tmp_path / "b")).run(refresh=True)
+
+    assert await stored_keywords(loaded) == [["космос"]] * FIXTURE_POSTS
+    assert await keyword_links(loaded) == FIXTURE_POSTS
+    orphans = await loaded.execute(
+        select(func.count())
+        .select_from(NewsKeyword)
+        .where(NewsKeyword.news_id.not_in(select(News.id)))
+    )
+    assert orphans.scalar_one() == 0
+    assert await keyword_texts(loaded) == sorted({*FIRST_KEYWORDS, *SECOND_KEYWORDS, "космос"})
+
+
+async def test_deleting_an_item_deletes_its_keyword_links(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=SHARED_KEYWORD))
+    await canonicalizer(loaded, cached(fake, tmp_path)).run(limit=1)
+    assert await keyword_links(loaded) == 5
+
+    await loaded.execute(delete(News).where(News.idx == 0))
+
+    assert await stored_keywords(loaded) == [SECOND_KEYWORDS]
+    assert await keyword_links(loaded) == 2
+
+
+async def test_a_keyword_that_is_already_stored_keeps_its_row_and_its_vector(
+    loaded: AsyncSession,
+) -> None:
+    """A run writes the text and nothing else, so a build's vector survives it (ADR-129)."""
+    long_ago = datetime(2026, 1, 1, tzinfo=UTC)
+    label = f"{FAKE_EMBEDDER_LABEL}|kw:0123456789ab"
+    stored = Keyword(
+        text="технологии",
+        embedding=fake_vector("технологии"),
+        embedding_model=label,
+        created_at=long_ago,
+    )
+    loaded.add(stored)
+    await loaded.flush()
+
+    fake = FakeProvider(FakeAnswer(content=SHARED_KEYWORD))
+    await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+    await loaded.refresh(stored)
+
+    assert (stored.embedding_model, stored.created_at) == (label, long_ago)
+    assert stored.embedding is not None
+    assert (await keyword_texts(loaded)).count("технологии") == 1
+    linked = await loaded.execute(
+        select(func.count()).select_from(NewsKeyword).where(NewsKeyword.keyword_id == stored.id)
+    )
+    assert linked.scalar_one() == 2
+
+
+async def test_the_export_carries_the_keywords_in_the_stored_order(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """The order the model wrote them in, not the order of the text (ADR-126)."""
+    answers = [
+        FakeAnswer(content=SHARED_KEYWORD),
+        FakeAnswer(content=answer(news_item("Компания выпустила новую модель.", keywords=()))),
+    ]
+    await canonicalizer(loaded, FakeProvider(answers), concurrency=1).run(limit=2)
+
+    rows = [json.loads(line) for line in (await export_news(loaded)).decode("utf-8").splitlines()]
+
+    assert [row["keywords"] for row in rows] == [FIRST_KEYWORDS, SECOND_KEYWORDS, []]
+    assert sorted(FIRST_KEYWORDS) != FIRST_KEYWORDS
+    assert await export_news(loaded) == await export_news(loaded)
+
+
 # ------------------------------------------------- totals of the whole schema (ADR-090)
 
-#: One item the vocabulary places and one it cannot: half of every answer is `other`.
-ONE_PLACED_ONE_OTHER = answer(
-    news_item("Компания выпустила новую модель."),
-    news_item("Телеканал вручил премию.", domain=[facet("other", 0.8)]),
+#: One item with three keywords and one with one: two per item over any number of posts.
+THREE_AND_ONE = answer(
+    news_item(
+        "Компания выпустила новую модель.",
+        keywords=("технологии", "искусственный интеллект", "языковые модели"),
+    ),
+    news_item("Телеканал вручил премию.", keywords=("телевидение",)),
+)
+
+NO_SECOND_TRY_LINE = (
+    "second try: 0 posts (0 for language, 0 for keywords), 0 accepted; "
+    "0 sentences still not Russian, 0 items left with Latin keywords only"
 )
 
 
@@ -1556,7 +1873,7 @@ async def test_a_replayed_pass_prints_the_same_schema_totals_as_the_first(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    fake = FakeProvider(FakeAnswer(content=ONE_PLACED_ONE_OTHER))
+    fake = FakeProvider(FakeAnswer(content=THREE_AND_ONE))
     run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
 
     first = await canon_run(capsys)
@@ -1565,22 +1882,13 @@ async def test_a_replayed_pass_prints_the_same_schema_totals_as_the_first(
 
     assert fake.calls == calls_after_first
     assert f"{FIXTURE_POSTS} cached" in second[0]
-    assert totals_line(first) == "schema total: 38 items, 100.0% verified, domain=other 50.0%"
-    assert (
-        "second try: 0 posts (0 for language), 0 accepted; 0 sentences still not Russian" in first
-    )
+    assert totals_line(first) == "schema total: 38 items, 100.0% verified, 2.00 keywords per item"
+    assert NO_SECOND_TRY_LINE in first
     assert totals_line(second) == totals_line(first)
-    # The line is the schema, so it has to agree with a plain count over `news`.
+    # The line is the schema, so it has to agree with a plain count over the tables.
     stored = (await loaded.execute(text("SELECT count(*), count(fragment) FROM news"))).one()
-    other = await loaded.execute(
-        text(
-            "SELECT count(DISTINCT nf.news_id) FROM news_facets nf "
-            "JOIN facet_values fv ON fv.id = nf.facet_value_id "
-            "JOIN facets f ON f.id = fv.facet_id "
-            "WHERE f.key = 'domain' AND fv.slug = 'other'"
-        )
-    )
-    assert (*stored, other.scalar_one()) == (38, 38, 19)
+    keywords = await loaded.execute(text("SELECT count(*) FROM news_keywords"))
+    assert (*stored, keywords.scalar_one()) == (38, 38, 76)
 
 
 async def test_a_channel_run_prints_the_totals_of_every_channel(
@@ -1589,7 +1897,7 @@ async def test_a_channel_run_prints_the_totals_of_every_channel(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    fake = FakeProvider(FakeAnswer(content=ONE_PLACED_ONE_OTHER))
+    fake = FakeProvider(FakeAnswer(content=THREE_AND_ONE))
     run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
     await canon_run(capsys)
 
@@ -1597,7 +1905,7 @@ async def test_a_channel_run_prints_the_totals_of_every_channel(
 
     # The pass is one channel of 7 posts and 14 items; the schema still holds both.
     assert lines[0].startswith("7 post(s): 0 called, 7 cached, 14 items")
-    assert totals_line(lines) == "schema total: 38 items, 100.0% verified, domain=other 50.0%"
+    assert totals_line(lines) == "schema total: 38 items, 100.0% verified, 2.00 keywords per item"
 
 
 async def test_a_dry_run_prints_no_schema_totals(
@@ -1606,7 +1914,7 @@ async def test_a_dry_run_prints_no_schema_totals(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    fake = FakeProvider(FakeAnswer(content=ONE_PLACED_ONE_OTHER))
+    fake = FakeProvider(FakeAnswer(content=THREE_AND_ONE))
     run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
 
     lines = await canon_run(capsys, dry_run=True)
@@ -1626,14 +1934,15 @@ async def test_an_empty_schema_prints_zeros(
 
     lines = await canon_run(capsys)
 
-    assert totals_line(lines) == "schema total: 0 items, 0.0% verified, domain=other 0.0%"
+    assert totals_line(lines) == "schema total: 0 items, 0.0% verified, 0.00 keywords per item"
+    assert lines[1].startswith("keywords: 0.00 per item, 0 items with none; ")
 
 
 async def test_schema_totals_count_a_stored_quote_as_verified(
     loaded: AsyncSession, tmp_path: Path
 ) -> None:
     """Verified is a non-null `fragment`, the meaning `fragment_verified_share` has."""
-    fake = FakeProvider(FakeAnswer(content=ONE_PLACED_ONE_OTHER))
+    fake = FakeProvider(FakeAnswer(content=THREE_AND_ONE))
     await canonicalizer(loaded, cached(fake, tmp_path)).run()
     first = (await loaded.execute(select(News).order_by(News.id).limit(1))).scalar_one()
     first.fragment = None
@@ -1641,9 +1950,9 @@ async def test_schema_totals_count_a_stored_quote_as_verified(
 
     totals = await schema_totals(loaded)
 
-    assert (totals.items, totals.verified_items, totals.domain_other_items) == (38, 37, 19)
+    assert (totals.items, totals.verified_items, totals.keywords) == (38, 37, 76)
     assert totals.verified_share == pytest.approx(37 / 38)
-    assert totals.domain_other_share == pytest.approx(0.5)
+    assert totals.keywords_per_item == pytest.approx(2.0)
 
 
 async def test_the_pass_lines_print_the_second_tries_and_the_accepted_answers(
@@ -1659,8 +1968,9 @@ async def test_the_pass_lines_print_the_second_tries_and_the_accepted_answers(
 
     assert lines[0].startswith(f"{FIXTURE_POSTS} post(s): {FIXTURE_POSTS * 2} called, 0 cached")
     assert (
-        f"second try: {FIXTURE_POSTS} posts (0 for language), {FIXTURE_POSTS} accepted; "
-        "0 sentences still not Russian"
+        f"second try: {FIXTURE_POSTS} posts (0 for language, 0 for keywords), "
+        f"{FIXTURE_POSTS} accepted; "
+        "0 sentences still not Russian, 0 items left with Latin keywords only"
     ) in lines
     assert totals_line(lines).startswith(f"schema total: {FIXTURE_POSTS} items, 100.0% verified")
 
@@ -1677,26 +1987,89 @@ async def test_the_pass_line_counts_the_posts_tried_again_for_language(
     lines = await canon_run(capsys)
 
     assert (
-        f"second try: {FIXTURE_POSTS} posts ({FIXTURE_POSTS} for language), "
-        f"{FIXTURE_POSTS} accepted; 0 sentences still not Russian"
+        f"second try: {FIXTURE_POSTS} posts ({FIXTURE_POSTS} for language, 0 for keywords), "
+        f"{FIXTURE_POSTS} accepted; "
+        "0 sentences still not Russian, 0 items left with Latin keywords only"
     ) in lines
 
 
 def test_the_pass_line_reads_as_the_design_writes_it(capsys: pytest.CaptureFixture[str]) -> None:
-    """The line of the epic, word for word, with one sentence in the singular."""
+    """The line of the epic, word for word, with one sentence and one item in the singular."""
     report = CanonReport(
         second_tries=107,
         second_tries_for_language=3,
+        second_tries_for_keywords=5,
         second_accepted=104,
-        counters=CanonCounters(sentences_not_russian=1),
+        counters=CanonCounters(sentences_not_russian=1, items_latin_keywords=1),
     )
 
     _print_canon(report, dry_run=False)
 
     assert (
-        "second try: 107 posts (3 for language), 104 accepted; 1 sentence still not Russian"
+        "second try: 107 posts (3 for language, 5 for keywords), 104 accepted; "
+        "1 sentence still not Russian, 1 item left with Latin keywords only"
         in capsys.readouterr().out.splitlines()
     )
+
+
+def test_the_keywords_line_prints_the_mean_and_the_items_with_none(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The line that held `domain=other` (ADR-127). Its second half did not change."""
+    report = CanonReport(
+        items=215,
+        keywords=1314,
+        counters=CanonCounters(items_without_keywords=1, fragment_mismatches=2),
+    )
+
+    _print_canon(report, dry_run=False)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == (
+        "keywords: 6.11 per item, 1 item with none; "
+        "fragment mismatches: 2 (99.1% verified); dropped entities: 0"
+    )
+    assert "domain" not in "\n".join(lines)
+
+
+async def test_the_pass_lines_print_the_keyword_numbers_of_the_run(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Every post is tried again for keywords, and no second answer wins."""
+    second = answer(news_item(SECOND_SENTENCE, keywords=("ai",)))
+    fake = StagedProvider(FakeAnswer(content=LATIN_FIRST), FakeAnswer(content=second))
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+
+    lines = await canon_run(capsys)
+
+    assert lines[1].startswith("keywords: 3.00 per item, 0 items with none; ")
+    assert lines[2] == (
+        f"second try: {FIXTURE_POSTS} posts (0 for language, {FIXTURE_POSTS} for keywords), "
+        "0 accepted; 0 sentences still not Russian, "
+        f"{FIXTURE_POSTS} items left with Latin keywords only"
+    )
+    assert totals_line(lines) == (
+        f"schema total: {FIXTURE_POSTS} items, 100.0% verified, 3.00 keywords per item"
+    )
+
+
+async def test_the_pass_line_counts_the_items_with_no_keyword(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    one_bare = answer(news_item(FIRST_SENTENCE, keywords=()), news_item(SECOND_SENTENCE))
+    fake = FakeProvider(FakeAnswer(content=one_bare))
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+
+    lines = await canon_run(capsys)
+
+    assert lines[1].startswith(f"keywords: 1.00 per item, {FIXTURE_POSTS} items with none; ")
+    assert NO_SECOND_TRY_LINE in lines
 
 
 # ------------------------------------------------- items of an earlier run (ADR-120)

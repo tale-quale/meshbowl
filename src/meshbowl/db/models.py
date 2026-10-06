@@ -467,6 +467,39 @@ class NewsEntity(Base):
     )
 
 
+class Keyword(Base):
+    """One subject, as the main model wrote it and code normalized it (ADR-125, ADR-128).
+
+    Nobody keeps this list by hand. A row is written by the canon run and stays until a
+    ``keywords build`` finds that no item uses it. The vector is kept under its label, as
+    ``news`` keeps its own (ADR-101).
+    """
+
+    __tablename__ = "keywords"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    text: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM))
+    embedding_model: Mapped[str | None] = mapped_column(String(96))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class NewsKeyword(Base):
+    """A keyword of one item. ``idx`` is its place in the item: the wide area comes first."""
+
+    __tablename__ = "news_keywords"
+
+    news_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("news.id", ondelete="CASCADE"), primary_key=True
+    )
+    keyword_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("keywords.id", ondelete="CASCADE"), primary_key=True
+    )
+    idx: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (Index("ix_news_keywords_keyword", "keyword_id"),)
+
+
 # --------------------------------------------------------------------------- clustering
 
 

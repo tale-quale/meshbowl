@@ -2,60 +2,22 @@
 #
 # Slugs are English and are the stable database key. `label_en` is what the model
 # sees in the prompt; `label_ru` is what people see, in the admin panel and the
-# digest (ADR-073). The whole vocabulary is sized to fit the cacheable prompt
-# prefix (~600 tokens).
+# digest (ADR-073).
 #
 # The model must choose from these values. Anything it wants that is not here goes
 # to `proposed_tags` with a justification and accumulates in `tag_candidates`;
 # nothing enters this file without an admin decision (ADR-020).
 #
-# Deliberately absent: "нейросети", "LLM", "агенты", "стартапы". Those are
-# entity-level or query-level, not axes. Over-faceting is how this schema dies.
+# Two axes are left. The subjects of an item are free keywords that the model writes,
+# with computed groups above them. Nobody keeps that list by hand, and it is not in
+# this file (ADR-125, `docs/epics/keywords-and-groups.md`). The axes `domain` and
+# `industry` left this file with that change. Seeding never deletes, so their rows
+# stay in a database until ADR-131 removes them.
 
 version: 1
 lang: ru
 
 facets:
-  - key: domain
-    label_ru: "Область"
-    is_multi: true
-    is_required: true
-    max_values: 3
-    values:
-      - {slug: ai,        label_ru: "ИИ", label_en: "AI"}
-      - {slug: software,  label_ru: "ПО и разработка", label_en: "Software and development"}
-      - {slug: hardware,  label_ru: "Железо и устройства", label_en: "Hardware and devices"}
-      - {slug: chips,     label_ru: "Чипы и полупроводники", label_en: "Chips and semiconductors"}
-      - {slug: telecom,   label_ru: "Связь и интернет", label_en: "Telecom and internet"}
-      - {slug: crypto,    label_ru: "Крипто и блокчейн", label_en: "Crypto and blockchain"}
-      - {slug: robotics,  label_ru: "Робототехника", label_en: "Robotics"}
-      - {slug: biotech,   label_ru: "Биотех", label_en: "Biotech"}
-      - {slug: space,     label_ru: "Космос", label_en: "Space"}
-      - {slug: energy,    label_ru: "Энергетика", label_en: "Energy"}
-      - {slug: transport, label_ru: "Транспорт", label_en: "Transport"}
-      - {slug: science,   label_ru: "Наука", label_en: "Science"}
-      # `domain` is required, so an item whose subject fits none of the tech
-      # domains above has nowhere to go. It gets the same escape hatch
-      # `event_type` has had from the start: kept, marked, countable (ADR-064).
-      - {slug: other,     label_ru: "Другое", label_en: "Other"}
-
-  - key: industry
-    label_ru: "Отрасль применения"
-    is_multi: true
-    is_required: false        # most AI news has no industry; empty is the norm
-    max_values: 2
-    values:
-      - {slug: medicine,      label_ru: "Медицина", label_en: "Medicine"}
-      - {slug: finance,       label_ru: "Финансы", label_en: "Finance"}
-      - {slug: education,     label_ru: "Образование", label_en: "Education"}
-      - {slug: defense,       label_ru: "Оборона", label_en: "Defense"}
-      - {slug: manufacturing, label_ru: "Промышленность", label_en: "Manufacturing"}
-      - {slug: retail,        label_ru: "Ритейл и e-commerce", label_en: "Retail and e-commerce"}
-      - {slug: media,         label_ru: "Медиа и развлечения", label_en: "Media and entertainment"}
-      - {slug: gaming,        label_ru: "Игры", label_en: "Gaming"}
-      - {slug: government,    label_ru: "Госсектор", label_en: "Public sector"}
-      - {slug: agriculture,   label_ru: "Сельское хозяйство", label_en: "Agriculture"}
-
   - key: event_type
     label_ru: "Тип события"
     is_multi: false
@@ -87,16 +49,6 @@ facets:
 # Aliases the model output is normalized through before writing (ADR-020).
 # Seeded with the collisions we already expect; the list grows from real output.
 aliases:
-  domain:
-    "искусственный интеллект": ai
-    "нейросети": ai
-    "машинное обучение": ai
-    "llm": ai
-    "полупроводники": chips
-    "процессоры": chips
-    "гаджеты": hardware
-    "блокчейн": crypto
-    "роботы": robotics
   event_type:
     "анонс": release
     "запуск": release

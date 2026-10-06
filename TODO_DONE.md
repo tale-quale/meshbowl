@@ -1290,3 +1290,35 @@ Search it by keyword and read only the matching item. Never read it whole.
   - no model, provider or other value of the file changes
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 3]** Keywords in the canon run, and the old axes leave the prompt (ADR-125,
+  ADR-126, ADR-127, ADR-128). Design: `docs/epics/keywords-and-groups.md`, "Step 1 —
+  keywords in the canon run", without its part "The corpus run, `canon_v6`".
+  - `_INSTRUCTIONS` in `pipeline/canonicalizer.py` gains rule 10 in the wording of the
+    epic, word for word; rules 1 to 9 stay as they are
+  - `NEWS_SCHEMA`: `domain` and `industry` leave the properties, the `required` list and
+    the axis list of `proposed_tags`; `keywords`, an array of strings with no limit, joins;
+    `entities` and `keywords` join `required`
+  - `AXIS_KEYS` is `event_type` and `geo`. The constants, fields and report lines that
+    serve only the two old axes go: `NewsItem.domains`, `domain_other_share` in
+    `CanonReport` and `SchemaTotals`, their text in `_print_canon`
+  - `parse_items`: the five steps of "What code does with the keywords of one item", each
+    drop with its own counter in `CanonCounters`
+  - the keyword check and its place in the second try, in `_owed_second_try` and
+    `_accepted` of `pipeline/canon.py`, as in "The keyword check and the second try"
+  - tables `keywords` and `news_keywords` in `db/models.py` and a new migration `0006`, as
+    in "Tables"; `replace_news` writes them with one insert and one select per post
+  - `canon export` gains `keywords` per item, in stored order
+  - the pass output of `canon run`, as in "Storage, export, report"
+  - `configs/facets.yaml` loses `domain`, `industry` and the `domain` aliases. `FACET_KEYS`
+    and the check `ck_facets_key` do not change in this item
+  - `alembic upgrade head` on `public`. No `canon run` on `public` in this item
+  - tests: the list under "Testing", "Step 1". The tests and fixtures that name the old
+    axes are rewritten for `event_type` and `geo`
+  - `docs/epics/canonicalizer.md`: the sections "The prompt", "The output schema", "Facets:
+    the gate and the fallbacks", "Errors and edge cases" and "Testing" say what is built
+    now, and point to the new epic for keywords
+  - no line in `PLAN.md`
+  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
+  live, `uv run alembic check` exits 0, `public` is at `0006`, and `CHANGELOG.md` has the
+  entry with the test count.
+

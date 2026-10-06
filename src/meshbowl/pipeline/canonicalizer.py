@@ -1,7 +1,8 @@
 """A post becomes news items. The stage, with no database in it.
 
 Design in ``docs/epics/canonicalizer.md``; the decisions are ADR-003, ADR-014,
-ADR-016, ADR-018 to ADR-021, ADR-063, ADR-064, ADR-073, ADR-078 and ADR-110. The provider,
+ADR-016, ADR-018 to ADR-021, ADR-063, ADR-064, ADR-073, ADR-078 and ADR-110. Keywords are
+designed in ``docs/epics/keywords-and-groups.md`` (ADR-125 to ADR-128). The provider,
 cache and cost accounting this runs on live in ``meshbowl.llm``.
 
 This module imports nothing from :mod:`meshbowl.db`. It is pure functions over a
@@ -14,8 +15,8 @@ worse than the loud one.
 
 **No post is dropped for lack of a facet.** An unknown value becomes the axis
 fallback plus a queued proposal (ADR-064). Much of this corpus is not tech news, and
-dropping it would lose it permanently, while forcing it into a wrong domain would
-poison every topic that selects that domain.
+dropping it would lose it permanently. An item's subjects are free keywords, so no
+subject needs a place in a list (ADR-125).
 
 **The fragment is checked, not trusted.** The model returns a quote; code verifies it
 appears in the post. The whole point of the field is to make a hallucinated sentence
@@ -51,23 +52,17 @@ LANG = "ru"
 #: The letters that make a text Russian for the language check (ADR-110).
 _CYRILLIC = re.compile("[А-Яа-яЁё]")
 
-DOMAIN = "domain"
-INDUSTRY = "industry"
 EVENT_TYPE = "event_type"
 GEO = "geo"
 
-#: The four axes, in prompt order. Mirrors the ``ck_facets_key`` CHECK constraint: a
-#: fifth axis is a migration, not a config line.
-AXIS_KEYS = (DOMAIN, INDUSTRY, EVENT_TYPE, GEO)
-
-MULTI_AXES = (DOMAIN, INDUSTRY)
-SINGLE_AXES = (EVENT_TYPE, GEO)
+#: The two axes, in prompt order, each with one value per item. ``domain`` and
+#: ``industry`` left the prompt for keywords (ADR-125, ADR-127). Their rows stay in the
+#: database, and ``ck_facets_key`` still allows them, until ADR-131.
+AXIS_KEYS = (EVENT_TYPE, GEO)
 
 #: What an unknown value becomes, per axis. ``None`` drops the value, which only an
 #: optional axis can afford (ADR-064).
 AXIS_FALLBACK: Mapping[str, str | None] = {
-    DOMAIN: "other",
-    INDUSTRY: None,
     EVENT_TYPE: "other",
     GEO: "global",
 }
@@ -92,6 +87,20 @@ MAX_SLUG_CHARS = 96
 _TRAILING_PUNCTUATION = " \t.,;:!?\"'`()[]{}<>*_-\u2026\u00ab\u00bb\u2013\u2014"
 # The tail is escaped on purpose: an ellipsis, both guillemets and both long
 # dashes are easier to trust as code points than as glyphs in a punctuation table.
+
+#: Stripped from both ends of a keyword: the entity table plus the curly double quotes.
+#: ``+`` and ``#`` are in neither, so ``c++`` and ``c#`` keep their ends (ADR-128).
+_KEYWORD_EDGE_PUNCTUATION = _TRAILING_PUNCTUATION + "\u201c\u201d\u201e\u201f"
+
+#: ``keywords.text`` is ``String(64)``. A longer keyword is dropped and counted.
+MAX_KEYWORD_CHARS = 64
+
+MAX_KEYWORDS_PER_ITEM = 15
+"""A guard against a broken answer, not a rule: the prompt names no such limit (ADR-128)."""
+
+#: A keyword equal to a name of one of these kinds is dropped. Not ``other``: the model
+#: files short words for a whole field there, and those are subjects (ADR-128).
+_NAME_KINDS = ("company", "product", "person")
 
 
 # ------------------------------------------------------------------------------ schema
@@ -125,14 +134,19 @@ NEWS_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["canonical_sentence", "fragment", DOMAIN, EVENT_TYPE, GEO],
+                "required": [
+                    "canonical_sentence",
+                    "fragment",
+                    EVENT_TYPE,
+                    GEO,
+                    "entities",
+                    "keywords",
+                ],
                 "properties": {
                     "canonical_sentence": {"type": "string", "minLength": 1},
                     # Required and never null (ADR-071). No ``maxLength``: a verbatim quote
                     # past 200 characters is a valid answer, not a failed call.
                     "fragment": {"type": "string", "minLength": 1},
-                    DOMAIN: {"type": "array", "items": _facet_value_schema()},
-                    INDUSTRY: {"type": "array", "items": _facet_value_schema()},
                     EVENT_TYPE: _facet_value_schema(),
                     GEO: _facet_value_schema(),
                     "entities": {
@@ -148,6 +162,10 @@ NEWS_SCHEMA: dict[str, Any] = {
                             },
                         },
                     },
+                    # No ``maxItems``, ``minItems`` or ``minLength``: an answer that breaks
+                    # the schema is rejected whole and the post is lost, so the limits live
+                    # in ``parse_items`` (ADR-127, ADR-128).
+                    "keywords": {"type": "array", "items": {"type": "string"}},
                     "proposed_tags": {
                         "type": "array",
                         "items": {
@@ -171,6 +189,10 @@ NEWS_SCHEMA: dict[str, Any] = {
 
 ``items`` may be empty: some posts really are not news. A post with no text gets no
 call at all, so an empty answer is the model's judgement and not a missing one.
+
+``entities`` and ``keywords`` are both required: with ``keywords`` required and
+``entities`` optional, 0 of 425 trial items carried a name (ADR-127). An item with no
+name writes ``[]``.
 """
 
 
@@ -260,7 +282,7 @@ class VocabularySnapshot:
     def is_empty(self) -> bool:
         """True when no axis has a single active value.
 
-        A run against an empty vocabulary would propose all 38 values, so the command
+        A run against an empty vocabulary would propose all 16 values, so the command
         refuses to start and names ``facets seed``.
         """
         return not any(axis.values for axis in self.axes)
@@ -333,10 +355,8 @@ class NewsItem:
     geo: str | None = None
     facets: tuple[ItemFacet, ...] = ()
     entities: tuple[ItemEntity, ...] = ()
-
-    @property
-    def domains(self) -> tuple[str, ...]:
-        return tuple(facet.slug for facet in self.facets if facet.axis == DOMAIN)
+    #: In the normal form, in the order the model wrote them, after the drops (ADR-128).
+    keywords: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,6 +390,16 @@ class CanonCounters:
     dropped_entities: int = 0
     dropped_items: int = 0
     dropped_proposals: int = 0
+    #: Keywords dropped, one counter per rule, in the order the rules run (ADR-128).
+    keywords_empty: int = 0
+    keywords_too_long: int = 0
+    keywords_repeated: int = 0
+    keywords_named: int = 0
+    keywords_over_cap: int = 0
+    #: Items kept with no keyword left.
+    items_without_keywords: int = 0
+    #: Items whose keywords hold no Cyrillic letter, for a post that has one (ADR-128).
+    items_latin_keywords: int = 0
 
     def merge(self, other: CanonCounters) -> None:
         self.fragment_mismatches += other.fragment_mismatches
@@ -377,6 +407,13 @@ class CanonCounters:
         self.dropped_entities += other.dropped_entities
         self.dropped_items += other.dropped_items
         self.dropped_proposals += other.dropped_proposals
+        self.keywords_empty += other.keywords_empty
+        self.keywords_too_long += other.keywords_too_long
+        self.keywords_repeated += other.keywords_repeated
+        self.keywords_named += other.keywords_named
+        self.keywords_over_cap += other.keywords_over_cap
+        self.items_without_keywords += other.items_without_keywords
+        self.items_latin_keywords += other.items_latin_keywords
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,12 +455,21 @@ Rules:
 9. A subscribe footer or a channel signature is not part of the news. Do not name the
    publishing channel as the actor because it published the post. When the post speaks
    in the first person about its own organisation, name that organisation.
+10. keywords: the subjects this news item is about, as Russian words in Cyrillic
+    letters, lowercase, in dictionary form. Each keyword is one to three words long.
+    Start with the wide area, the way a news site names its sections, then name the
+    narrower subjects. List every subject the item really has: usually five or more.
+    Never add a keyword only to reach a number; a short item may have fewer. Never
+    leave out a subject because the list is already long. A keyword is a subject, never
+    what happened: words like "release", "update", "research" or "announcement" are not
+    keywords. Never a name of a company, a product or a person: every name goes to
+    entities and not here. Keep Latin letters only for a term that has no Russian form.
 
 Answer with JSON only, no explanations and no markdown.\
 """
 # Every instruction is English; only the post keeps its language (ADR-073). Rule 3 names
 # Russian all the same: a wording that names no language left 10 of 25 trial posts
-# translated (ADR-111).
+# translated (ADR-111). Rule 10 is the wording that was tried, word for word (ADR-126).
 
 
 def _render_axis(axis: VocabularyAxis) -> str:
@@ -449,7 +495,8 @@ def build_system_prompt(vocabulary: VocabularySnapshot) -> str:
     Byte-identical for every post in a run, which is what lets the provider serve it
     from its own prompt cache. The schema also travels as ``response_format`` with
     ``strict``, and is repeated here anyway: without the text the model returned an
-    empty ``domain`` on 11 of 15 fixture items, which the schema allows (ADR-074).
+    empty array for a required axis on 11 of 15 fixture items, which the schema of that
+    day allowed (ADR-074).
     """
     axes = "\n\n".join(_render_axis(axis) for axis in vocabulary.axes)
     schema = canonical_json(NEWS_SCHEMA)
@@ -555,6 +602,18 @@ def normalize_entity_name(name: str) -> str:
     """
     text = unicodedata.normalize("NFKC", name).casefold()
     return normalize_whitespace(text).rstrip(_TRAILING_PUNCTUATION)
+
+
+def normalize_keyword(keyword: str) -> str:
+    """The normal form of a keyword, which is the text ``keywords`` is keyed on (ADR-128).
+
+    NFKC, casefold, ``ё`` to ``е``, one space between words, a ``#`` in front removed,
+    then the edge punctuation stripped from both ends. It merges two spellings of one
+    word and nothing beyond that. No dictionary form is computed: a phrase reduced word
+    by word stops agreeing.
+    """
+    text = unicodedata.normalize("NFKC", keyword).casefold().replace("ё", "е")
+    return normalize_whitespace(text).removeprefix("#").strip(_KEYWORD_EDGE_PUNCTUATION)
 
 
 def normalize_proposed_slug(slug: str) -> str:
@@ -680,6 +739,9 @@ def parse_items(raw: Any, vocabulary: VocabularySnapshot, post: CanonPost) -> Pa
                 label_ru=_as_optional_text(row.get("label_ru")),
                 justification_ru=_as_optional_text(row.get("justification_ru")),
             )
+        entities = _parse_entities(item.get("entities"), counters)
+        keywords = _parse_keywords(item.get("keywords"), entities, counters)
+        _check_keywords(keywords, post_is_russian, counters)
         items.append(
             NewsItem(
                 idx=idx,
@@ -690,7 +752,8 @@ def parse_items(raw: Any, vocabulary: VocabularySnapshot, post: CanonPost) -> Pa
                 event_type=_single_slug(facets, EVENT_TYPE),
                 geo=_single_slug(facets, GEO),
                 facets=facets,
-                entities=_parse_entities(item.get("entities"), counters),
+                entities=entities,
+                keywords=keywords,
             )
         )
 
@@ -709,7 +772,7 @@ def _parse_facets(
         axis = vocabulary.axis(key)
         if axis is None:
             continue
-        claims = _claims_for(item.get(key), multi=key in MULTI_AXES)
+        claims = _claims_for(item.get(key))
         facets.extend(_gate_axis(axis, claims, idx, proposals))
     return tuple(facets)
 
@@ -756,8 +819,9 @@ def _gate_axis(
     return kept[: axis.limit]
 
 
-def _claims_for(raw: Any, *, multi: bool) -> list[_Claim]:
-    entries = _as_sequence(raw) if multi else ([raw] if isinstance(raw, Mapping) else ())
+def _claims_for(raw: Any) -> list[_Claim]:
+    """What the model claimed for one axis: both axes of ``NEWS_SCHEMA`` hold one object."""
+    entries = [raw] if isinstance(raw, Mapping) else ()
     claims: list[_Claim] = []
     for entry in entries:
         row = _as_mapping(entry)
@@ -835,6 +899,57 @@ def _parse_entities(raw: Any, counters: CanonCounters) -> tuple[ItemEntity, ...]
             )
         )
     return tuple(entities)
+
+
+def _parse_keywords(
+    raw: Any, entities: Sequence[ItemEntity], counters: CanonCounters
+) -> tuple[str, ...]:
+    """The keywords of one item, limited here because the schema limits nothing (ADR-128).
+
+    Five steps in a fixed order, and every drop has its own counter: the normal form; an
+    empty keyword and one over ``MAX_KEYWORD_CHARS`` go; a repeat goes, the first place
+    wins; a keyword equal to a company, a product or a person of the same item goes; the
+    first ``MAX_KEYWORDS_PER_ITEM`` stay. An item with no keyword left is kept and
+    counted.
+    """
+    kept: list[str] = []
+    seen: set[str] = set()
+    for entry in _as_sequence(raw):
+        keyword = normalize_keyword(_as_text(entry))
+        if not keyword:
+            counters.keywords_empty += 1
+        elif len(keyword) > MAX_KEYWORD_CHARS:
+            counters.keywords_too_long += 1
+        elif keyword in seen:
+            counters.keywords_repeated += 1
+        else:
+            seen.add(keyword)
+            kept.append(keyword)
+    # Both sides are compared in the normal form of a keyword, not of an entity name.
+    names = {normalize_keyword(entity.name) for entity in entities if entity.kind in _NAME_KINDS}
+    unnamed = [keyword for keyword in kept if keyword not in names]
+    counters.keywords_named += len(kept) - len(unnamed)
+    counters.keywords_over_cap += max(0, len(unnamed) - MAX_KEYWORDS_PER_ITEM)
+    if not unnamed:
+        counters.items_without_keywords += 1
+    return tuple(unnamed[:MAX_KEYWORDS_PER_ITEM])
+
+
+def _check_keywords(
+    keywords: Sequence[str], post_is_russian: bool, counters: CanonCounters
+) -> None:
+    """Count an item whose keywords are all Latin: the twin of the sentence check (ADR-128).
+
+    An item fails when it has at least one keyword, none of them holds a Cyrillic letter
+    and the post holds one. An item with no keyword does not fail, and one Russian
+    keyword among Latin terms is enough to pass.
+
+    Only the counter moves. The keywords are stored as they are.
+    """
+    if not keywords or not post_is_russian:
+        return
+    if not any(_CYRILLIC.search(keyword) for keyword in keywords):
+        counters.items_latin_keywords += 1
 
 
 # ---------------------------------------------------------------------------- coercion

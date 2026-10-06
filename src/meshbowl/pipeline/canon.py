@@ -2,7 +2,7 @@
 
 Design in ``docs/epics/canonicalizer.md``, sections "Commands", "Re-running" and
 "Errors and edge cases"; the decisions are ADR-020, ADR-038, ADR-063, ADR-066,
-ADR-094 and ADR-110. The
+ADR-094, ADR-110 and ADR-128. The
 stage itself — the prompt, the gate, the fallbacks — is :mod:`meshbowl.pipeline.canonicalizer`,
 which touches no database at all. This module is the half that does.
 
@@ -10,8 +10,8 @@ Four rules govern the writes, and each one is here because a replay has to be sa
 
 **One transaction per post.** Not per run. A ``--channel`` run must not wipe the other
 thirteen channels, and a run killed at minute eleven of twelve has to leave what it
-finished. The delete cascades to ``news_facets``, ``news_entities`` and
-``tag_candidate_items``, so no orphan survives it. Row ids are renumbered, which is
+finished. The delete cascades to ``news_facets``, ``news_entities``, ``news_keywords``
+and ``tag_candidate_items``, so no orphan survives it. Row ids are renumbered, which is
 expected: ADR-038 keyed gold labels to ``content_sha256`` for exactly this reason.
 
 **Counts are recomputed, never incremented.** ``tag_candidates.item_count`` and
@@ -55,9 +55,11 @@ from meshbowl.db.models import (
     Entity,
     Facet,
     FacetValue,
+    Keyword,
     News,
     NewsEntity,
     NewsFacet,
+    NewsKeyword,
     Post,
     TagAlias,
     TagCandidate,
@@ -74,9 +76,7 @@ from meshbowl.llm.base import (
 from meshbowl.llm.log import record_calls
 from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
 from meshbowl.pipeline.canonicalizer import (
-    AXIS_FALLBACK,
     AXIS_KEYS,
-    DOMAIN,
     NEWS_SCHEMA,
     RETRY_STAGE,
     STAGE,
@@ -112,10 +112,6 @@ CHARS_PER_TOKEN = 2.4
 #: Measured 2026-10-03.
 ESTIMATED_OUTPUT_TOKENS_PER_POST = 270
 
-#: The slug an unplaceable item lands on. Its share is the honest measure of how
-#: much of this corpus is not tech news at all (ADR-064).
-_DOMAIN_OTHER = AXIS_FALLBACK[DOMAIN]
-
 SKIP_NO_TEXT = "no_text"
 SKIP_BAD_ANSWER = "bad_answer"
 SKIP_CALL_FAILED = "call_failed"
@@ -135,7 +131,9 @@ async def load_vocabulary(session: AsyncSession) -> VocabularySnapshot:
     """Read the live vocabulary: active values only, plus every alias.
 
     Axes come back in ``AXIS_KEYS`` order rather than in ``facets.id`` order, so the
-    prompt does not depend on which database seeded first. Values keep their id order,
+    prompt does not depend on which database seeded first. An axis that is not in
+    ``AXIS_KEYS`` is not read: the rows of ``domain`` and ``industry`` stay in the
+    database until ADR-131 and reach no prompt. Values keep their id order,
     which is the order ``configs/facets.yaml`` lists them in — that is how ``other``
     ends up last, where it reads as the escape hatch it is.
 
@@ -277,6 +275,7 @@ async def replace_news(
     await session.execute(delete(News).where(News.post_id == post.id))
     news_ids = [await _insert_item(session, post, item, now=now) for item in parsed.items]
     await _write_entities(session, parsed.items, news_ids, now=now)
+    await _write_keywords(session, parsed.items, news_ids, now=now)
     await _write_proposals(session, parsed.proposals, news_ids, now=now)
     await session.execute(update(Post).where(Post.id == post.id).values(canonicalized_at=now))
     return news_ids
@@ -373,6 +372,44 @@ async def _write_entities(
     if links:
         session.add_all(links)
         await session.flush()
+
+
+async def _write_keywords(
+    session: AsyncSession,
+    items: Sequence[NewsItem],
+    news_ids: Sequence[int],
+    *,
+    now: datetime,
+) -> None:
+    """Insert the keywords of the post that are new, then link each item to its own.
+
+    One insert and one select for the whole post, as for entities. A keyword row holds
+    its text and nothing a later post could change, so a conflict writes nothing: a
+    vector that ``keywords build`` stored stays (ADR-129). ``idx`` is the place of the
+    keyword in its item, which the export keeps.
+    """
+    wanted = sorted({keyword for item in items for keyword in item.keywords})
+    if not wanted:
+        return
+
+    await session.execute(
+        insert(Keyword)
+        .values([{"text": keyword, "created_at": now} for keyword in wanted])
+        .on_conflict_do_nothing(index_elements=[Keyword.text])
+    )
+    found = (
+        await session.execute(select(Keyword.text, Keyword.id).where(Keyword.text.in_(wanted)))
+    ).all()
+    ids = {keyword: keyword_id for keyword, keyword_id in found}
+
+    session.add_all(
+        [
+            NewsKeyword(news_id=news_id, keyword_id=ids[keyword], idx=idx)
+            for item, news_id in zip(items, news_ids, strict=True)
+            for idx, keyword in enumerate(item.keywords)
+        ]
+    )
+    await session.flush()
 
 
 async def _write_proposals(
@@ -514,13 +551,17 @@ class CanonReport:
     called: int = 0
     cache_hits: int = 0
     items: int = 0
-    domain_other_items: int = 0
+    #: Keywords stored with those items, after the drops of ``parse_items`` (ADR-128).
+    keywords: int = 0
     failures: int = 0
-    #: Posts whose first answer held an unverified quote (ADR-094) or a translated
-    #: sentence (ADR-110) and got a second call. One post is one, whatever the reason.
+    #: Posts whose first answer held an unverified quote (ADR-094), a translated sentence
+    #: (ADR-110) or an item with Latin keywords only (ADR-128), and got a second call. One
+    #: post is one, whatever the reason.
     second_tries: int = 0
     #: Those of them whose first answer held a translated sentence.
     second_tries_for_language: int = 0
+    #: Those of them whose first answer held an item with Latin keywords only.
+    second_tries_for_keywords: int = 0
     #: Second answers written in place of the first.
     second_accepted: int = 0
     #: Second calls that failed (ADR-124). Such a post is written with its first answer.
@@ -552,9 +593,9 @@ class CanonReport:
         return self.items / self.canonicalized if self.canonicalized else 0.0
 
     @property
-    def domain_other_share(self) -> float:
-        """How much of this corpus is not tech news at all (ADR-064)."""
-        return self.domain_other_items / self.items if self.items else 0.0
+    def keywords_per_item(self) -> float:
+        """Keywords as stored. Rule 10 asks for "usually five or more" (ADR-126)."""
+        return self.keywords / self.items if self.items else 0.0
 
     @property
     def fragment_verified_share(self) -> float:
@@ -587,7 +628,7 @@ class SchemaTotals:
 
     items: int = 0
     verified_items: int = 0
-    domain_other_items: int = 0
+    keywords: int = 0
 
     @property
     def verified_share(self) -> float:
@@ -595,29 +636,23 @@ class SchemaTotals:
         return self.verified_items / self.items if self.items else 0.0
 
     @property
-    def domain_other_share(self) -> float:
-        return self.domain_other_items / self.items if self.items else 0.0
+    def keywords_per_item(self) -> float:
+        """The meaning ``CanonReport.keywords_per_item`` has, over every item."""
+        return self.keywords / self.items if self.items else 0.0
 
 
 async def schema_totals(session: AsyncSession) -> SchemaTotals:
     """Count every ``news`` row of the schema the session points at.
 
     Verified is a non-null ``fragment``: a quote that failed the check is stored as
-    null (ADR-071). ``domain=other`` is an item carrying the fallback value on the
-    domain axis, which is what ``domain_other_items`` counts for one pass.
+    null (ADR-071). Keywords are the rows of ``news_keywords``, so an item written before
+    keywords existed counts as an item with none.
     """
     items, verified = (
         await session.execute(select(func.count(News.id), func.count(News.fragment)))
     ).one()
-    other = (
-        await session.execute(
-            select(func.count(func.distinct(NewsFacet.news_id)))
-            .join(FacetValue, FacetValue.id == NewsFacet.facet_value_id)
-            .join(Facet, Facet.id == FacetValue.facet_id)
-            .where(Facet.key == DOMAIN, FacetValue.slug == _DOMAIN_OTHER)
-        )
-    ).scalar_one()
-    return SchemaTotals(items=items, verified_items=verified, domain_other_items=other)
+    keywords = (await session.execute(select(func.count()).select_from(NewsKeyword))).scalar_one()
+    return SchemaTotals(items=items, verified_items=verified, keywords=keywords)
 
 
 # --------------------------------------------------------------------------------- run
@@ -647,10 +682,10 @@ class Canonicalize:
     export sorts its own output, the cache is keyed per post, and an entity's display
     name follows a rule that ignores which post is written first.
 
-    A post whose first answer holds a quote the post does not contain, or a translated
-    sentence, gets one second call, on ``RETRY_STAGE``, in the slot its first call just
-    left. The post is written once, after that call is absorbed, with the answer that won
-    (ADR-094, ADR-110).
+    A post whose first answer holds a quote the post does not contain, a translated
+    sentence or an item with Latin keywords only gets one second call, on ``RETRY_STAGE``,
+    in the slot its first call just left. The post is written once, after that call is
+    absorbed, with the answer that won (ADR-094, ADR-110, ADR-128).
     """
 
     def __init__(
@@ -752,6 +787,8 @@ class Canonicalize:
                             report.second_tries += 1
                             if held.counters.sentences_not_russian:
                                 report.second_tries_for_language += 1
+                            if held.counters.items_latin_keywords:
+                                report.second_tries_for_keywords += 1
                     if not within_budget:
                         unabsorbed = [later for later, _task in finished[position + 1 :]]
                         await self._discard(open_calls, unabsorbed, report)
@@ -813,9 +850,7 @@ class Canonicalize:
         await self._session.commit()
 
         report.items += len(parsed.items)
-        report.domain_other_items += sum(
-            1 for item in parsed.items if _DOMAIN_OTHER in item.domains
-        )
+        report.keywords += sum(len(item.keywords) for item in parsed.items)
         report.counters.merge(parsed.counters)
 
     async def _absorb(
@@ -881,9 +916,9 @@ class Canonicalize:
         """Log and charge a second call, then write the answer that won.
 
         The second answer wins only when its call succeeded, it parsed, it has at least
-        one item, every quote verified and no sentence is translated. Otherwise the first
-        answer is written exactly as it would have been without a second try. False when
-        the budget says stop.
+        one item, every quote verified, no sentence is translated and no item has Latin
+        keywords only. Otherwise the first answer is written exactly as it would have been
+        without a second try. False when the budget says stop.
         """
         within_budget = await self._account(post, result, report)
         if not result.ok:
@@ -899,7 +934,12 @@ class Canonicalize:
     def _accepted(
         self, post: CanonPost, result: LLMResult, vocabulary: VocabularySnapshot
     ) -> ParsedPost | None:
-        """The second answer if it may replace the first, else ``None``."""
+        """The second answer if it may replace the first, else ``None``.
+
+        It may when it has at least one item and none of the defects that start a second
+        call: the keyword check of ADR-128 is one of them, so a second answer with Latin
+        keywords only does not win.
+        """
         if not result.ok:
             log.warning("canon_second_call_failed", post_id=post.id, error=result.error)
             return None
@@ -928,13 +968,21 @@ class Canonicalize:
 
 
 def _owed_second_try(parsed: ParsedPost) -> bool:
-    """True when an answer holds an unverified quote (ADR-094) or a translated sentence (ADR-110).
+    """True when an answer holds one of the three defects a second call can repair.
+
+    An unverified quote (ADR-094), a translated sentence (ADR-110), or an item whose
+    keywords are Latin only on a Russian post (ADR-128). Three reasons on one post are
+    still one call.
 
     The one test for both ends of the second try: such a first answer starts the second
     call, and such a second answer does not replace the first.
     """
     counters = parsed.counters
-    return bool(counters.fragment_mismatches or counters.sentences_not_russian)
+    return bool(
+        counters.fragment_mismatches
+        or counters.sentences_not_russian
+        or counters.items_latin_keywords
+    )
 
 
 def _estimated_usage(request: LLMRequest) -> LLMUsage:
@@ -972,6 +1020,7 @@ async def export_news(session: AsyncSession) -> bytes:
     news_ids = [news.id for news, _url, _msg_id, _username in rows]
     facets = await facets_by_news(session, news_ids)
     entities = await entities_by_news(session, news_ids)
+    keywords = await keywords_by_news(session, news_ids)
 
     lines = [
         _json_line(
@@ -988,6 +1037,7 @@ async def export_news(session: AsyncSession) -> bytes:
                 "content_sha256": news.content_sha256,
                 "facets": facets.get(news.id, []),
                 "entities": entities.get(news.id, []),
+                "keywords": keywords.get(news.id, []),
             }
         )
         for news, url, msg_id, username in rows
@@ -1045,6 +1095,26 @@ async def entities_by_news(
         out.setdefault(news_id, []).append(
             {"kind": kind, "name": name, "name_normalized": normalized, "role": role}
         )
+    return out
+
+
+async def keywords_by_news(session: AsyncSession, news_ids: Sequence[int]) -> dict[int, list[str]]:
+    """Keywords per item, in the stored order: the order the model wrote them in.
+
+    Not sorted by text like facets and entities. The place is a fact of the answer, the
+    wide area comes first (ADR-126), and ``idx`` makes the order stable.
+    """
+    rows = (
+        await session.execute(
+            select(NewsKeyword.news_id, Keyword.text)
+            .join(Keyword, Keyword.id == NewsKeyword.keyword_id)
+            .where(NewsKeyword.news_id.in_(list(news_ids)))
+            .order_by(NewsKeyword.news_id, NewsKeyword.idx)
+        )
+    ).all()
+    out: dict[int, list[str]] = {}
+    for news_id, keyword in rows:
+        out.setdefault(news_id, []).append(keyword)
     return out
 
 

@@ -1,5 +1,100 @@
 # Changelog
 
+## 2026-10-06 — Keywords in the canon run, and the old axes leave the prompt
+
+ADR-125 to ADR-128. Design in `docs/epics/keywords-and-groups.md`, "Step 1 — keywords in
+the canon run". This is the code. The corpus run `canon_v6` is the next item, and no model
+was called for this one.
+
+Before this, the main model picked an item's subjects from two fixed lists, `domain` and
+`industry`. Now it writes free keywords, and code limits them.
+
+### What changed
+
+- **The prompt.** `_INSTRUCTIONS` gains rule 10 in the wording of the epic, word for word.
+  Rules 1 to 9 are not changed. The vocabulary block shows `event_type` and `geo` only.
+- **The schema.** `NEWS_SCHEMA` loses `domain` and `industry`, also as axes of a proposal.
+  It gains `keywords`, an array of strings with no limit. `entities` and `keywords` are in
+  `required`.
+- **The axes in code.** `AXIS_KEYS` is `event_type` and `geo`. `DOMAIN`, `INDUSTRY`,
+  `MULTI_AXES`, `SINGLE_AXES`, `NewsItem.domains` and the two old entries of
+  `AXIS_FALLBACK` are gone. An axis now holds one object, so `_claims_for` reads no array.
+- **Keywords of one item.** `parse_items` runs the five steps of the epic in order: the
+  normal form (`normalize_keyword`), empty or over 64 characters, repeats, names of kind
+  `company`, `product` or `person`, the first 15. Each drop has its own counter in
+  `CanonCounters`: `keywords_empty`, `keywords_too_long`, `keywords_repeated`,
+  `keywords_named`, `keywords_over_cap`. An item with no keyword left is kept and counted
+  in `items_without_keywords`.
+- **The keyword check.** An item with at least one keyword, none of them with a Cyrillic
+  letter, on a post that has one, is counted in `items_latin_keywords`. `_owed_second_try`
+  reads that counter. So such a first answer starts the one second call of the post, and
+  such a second answer does not win. `CanonReport` gains `second_tries_for_keywords`.
+- **The tables.** `keywords` and `news_keywords` in `db/models.py`, and migration `0006`.
+  `replace_news` writes them with one insert and one select per post. A keyword that is
+  already stored keeps its row, so a vector of a later `keywords build` survives a run.
+- **The export.** `canon export` gains `keywords` on each item line, in the stored order.
+- **The pass output.** The line that held `domain=other` now starts with the keywords. The
+  `second try` line and the `schema total` line each gain keyword numbers:
+
+  ```
+  keywords: 6.11 per item, 3 items with none; fragment mismatches: 2 (99.9% verified); dropped entities: 0
+  second try: 107 posts (3 for language, 5 for keywords), 104 accepted; 1 sentence still not Russian, 2 items left with Latin keywords only
+  schema total: 1571 items, 100.0% verified, 6.08 keywords per item
+  ```
+
+  The numbers show the format only. `domain_other_share` is gone from `CanonReport` and
+  `SchemaTotals`.
+- **The config.** `configs/facets.yaml` loses `domain`, `industry` and the `domain`
+  aliases. It now seeds 16 values, not 39.
+- **Not changed.** `FACET_KEYS` and the check `ck_facets_key` still allow the four keys.
+  The rows of the two old axes stay in every database, and nothing reads them:
+  `load_vocabulary` reads only the axes of `AXIS_KEYS`. `canon probe` is not changed.
+  `ESTIMATED_OUTPUT_TOKENS_PER_POST` is still 270; the `canon_v6` run sets it.
+- **The docs.** `docs/epics/canonicalizer.md`: the sections "The prompt", "The output
+  schema", "Facets: the gate and the fallbacks", "Errors and edge cases" and "Testing" say
+  what is built now and point to the new epic. The pass line in "The check (ADR-110)" has
+  the new form. `docs/epics/keywords-and-groups.md`: the status line, and a "Built" note
+  with the pass output.
+
+### The live database
+
+`alembic upgrade head` ran on `public`, which is now at `0006`. `uv run alembic check`
+exits 0. The two new tables are empty: no `canon run` was made on `public`. Its `facets`
+table still holds four axes, and the prompt built from it shows two, with no Cyrillic
+letter and no `domain` or `industry` in its 4,527 characters. The downgrade to `0005` and
+the upgrade back were run on the test copy `meshbowl_migrations`.
+
+### The tests
+
+The list under "Testing", "Step 1" of the epic, with `FakeProvider`:
+
+- the normal form, with `c++`, `c#` and `#ии`, ten cases;
+- each drop rule with its counter, a name of kind `other` that survives, the cap of 15,
+  and the cap counted after the other drops;
+- an item with no keyword is kept and counted, in three cases;
+- the keyword check in the stage: Latin only is counted, one Cyrillic keyword passes, a
+  post with no Russian is not checked;
+- the schema requires `entities` and `keywords`, sets no limit, and rejects an answer or a
+  proposal that names `domain` or `industry`;
+- rule 10 word for word after rule 9, no Cyrillic letter, no old axis in the prompt;
+- the write, the cascade, a re-run that replaces the links, a stored vector that survives;
+- keywords in the export in the stored order, and the replay is free and byte-identical
+  with keywords in the bytes;
+- the second try: Latin-only keywords start exactly one call, a post with no Russian
+  starts none, a second answer with Latin-only keywords does not win, three reasons on one
+  post start one call, and the ceiling case;
+- the three printed lines, alone and through the command;
+- a database that still holds a `domain` row: two axes in the prompt, no item with a value
+  of it, and `facets seed` leaves the row alone.
+
+The tests and fixtures that named the old axes are rewritten for `event_type` and `geo`.
+Four tests are gone with the behaviour they tested: an unknown `industry` value that is
+dropped, four domains trimmed to three, two unknown domains on one `other`, and a second
+test of an unknown `event_type` that repeated the first.
+
+599 tests pass, up from 544, and 1 is deselected. `test_migrations_match_models` ran and
+passed. `mypy src/meshbowl` exits 0 and both ruff commands exit 0.
+
 ## 2026-10-05 — The comment above `dedup_arbiter` names Jev as a candidate
 
 ADR-122. One more line in the comment block above `dedup_arbiter` in `configs/models.yaml`.

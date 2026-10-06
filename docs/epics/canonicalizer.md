@@ -82,6 +82,10 @@ Byte-identical for every post in a run. The vocabulary is read **from the databa
 That is what lets a value an admin promotes take effect without a code change, which is the
 whole point of ADR-020.
 
+Since ADR-127 the prompt holds ten rules and two axes. Rule 10 asks for **keywords**, the
+subjects of an item, and the axes `domain` and `industry` have left the prompt. Keywords are
+designed in `keywords-and-groups.md`; this file says only where they touch the stage.
+
 **`user`** — the post: its text, its publish date, and its outbound links. The three
 section headers are English (`Published:`, `Links:`, `Post text:`); the text is passed
 exactly as stored, and the links are stored links minus the channel's own promotion
@@ -99,21 +103,27 @@ prompt sent (billed: ~1,330):
 | JSON schema | 417 | 417, kept (ADR-074) |
 | Total | 1,344 | ~1,020 |
 
+The table is the prompt of 2026-10-02. Since ADR-127 the rules hold rule 10, the vocabulary
+holds two axes and not four, and the schema lost two properties and gained one. The parts
+were not counted again; the `canon_v6` run records the input tokens that are billed.
+
 **The schema is repeated in the text, and it has to be** (ADR-074). It also travels as
 `response_format` with `strict: true`, and ADR-073 dropped the text copy on that ground.
 The fixture run showed what the constraint does not enforce: without the text, the model
-returned `"domain": []` on 11 of 15 items — a valid answer, since the schema has no
-`minItems` — and every one became the fallback `other`. With the text back, none did. The
-system part therefore ends with:
+returned `"domain": []` on 11 of 15 items — a valid answer, since the schema had no
+`minItems` — and every one became the fallback `other`. With the text back, none did. That
+axis has left the prompt, and the text copy stays: the schema still sets no `minItems`, on
+`keywords` least of all. The system part therefore ends with:
 
 ```
 Response schema:
 {"additionalProperties":false,"properties":{"items":…
 ```
 
-Compact, one line, `canonical_json(NEWS_SCHEMA)`. `NEWS_SCHEMA` itself is unchanged.
+Compact, one line, `canonical_json(NEWS_SCHEMA)`.
 
-**The vocabulary is slug plus English label**, one line per value:
+**The vocabulary is slug plus English label**, one line per value. The block shows the two
+axes `event_type` and `geo`, in that order, and nothing else (ADR-127):
 
 ```
 event_type: required, exactly one value:
@@ -124,8 +134,8 @@ event_type: required, exactly one value:
 Axis headers are built from the axis key and its flags, so they need no label of their own.
 The labels are definitions the model reasons with, not keywords it matches: of the 183
 `incident` items in the first corpus run, 157 contain none of the label's words. That is why
-a slug alone is not enough — `media`, `incident`, `market`, `global`, `hardware`, `telecom`
-and `benchmark` each carry more than their slug says. `facet_values.label_en` is nullable;
+a slug alone is not enough — `incident`, `market`, `global` and `benchmark` each carry more
+than their slug says. `facet_values.label_en` is nullable;
 a value without one is shown as its slug alone rather than failing the run. `label_ru` stays
 for everything a person sees — the admin panel and the digest never read the prompt.
 
@@ -143,6 +153,16 @@ for everything a person sees — the admin panel and the digest never read the p
 Rule 2, the empty-array licence, is unchanged on purpose. A sample of 40 of the 468 empty
 posts held memes, jokes, ads and channel promotion, with at most three arguable news posts;
 the low yield is the corpus, not the rule.
+
+Two rules joined the eight later. Rule 9 is in "Channel identity" below (ADR-078). **Rule 10
+asks for keywords** (ADR-126): Russian words in Cyrillic letters, in dictionary form, one to
+three words each, the wide area first, "usually five or more", a subject and never what
+happened, and never a name. Its wording was fixed by trial and is in the code word for word;
+the text and the trials are in `keywords-and-groups.md`, "Rule 10". The rule names Russian
+in English words, so the system part still holds no Cyrillic letter.
+
+Rules 5 and 6 did not change. They now cover `event_type` and `geo` only, because those are
+the only axes the vocabulary block and the schema show.
 
 The publish date is there so "вчера" and "на следующей неделе" resolve to something. The
 links are there because a product name often appears only in a URL. The channel name is
@@ -212,23 +232,22 @@ bug — ADR-037 wants a prompt change to show its price before it runs.
     {
       "canonical_sentence": "Сбер представил ГигаАгента — автономного ИИ-агента…",
       "fragment": "Сбер показал ГигаАгента — автономного и универсального ИИ-агента",
-      "domain": [{"slug": "ai", "confidence": 0.95}],
-      "industry": [],
       "event_type": {"slug": "release", "confidence": 0.9},
       "geo": {"slug": "ru", "confidence": 0.95},
       "entities": [
         {"name": "Сбер", "kind": "company", "role": "subject"},
         {"name": "ГигаАгент", "kind": "product", "role": "subject"}
       ],
+      "keywords": ["технологии", "искусственный интеллект", "автономные агенты"],
       "proposed_tags": []
     }
   ]
 }
 ```
 
-Confidence sits on each value, not on each axis, because `news_facets.confidence` is per
-`(news, facet_value)` pair (ADR-019). A post tagged `ai` at 0.95 and `robotics` at 0.6 is
-exactly the case a narrow topic needs to be able to reject.
+Each of the two axes holds one object, a slug with its confidence. `news_facets.confidence`
+is per `(news, facet_value)` pair (ADR-019). For subjects the confidence is gone with the
+axes: the share of an item's keywords in a group takes its place (ADR-125).
 
 `items` may be empty. A post with no text gets no call at all.
 
@@ -236,41 +255,56 @@ exactly the case a narrow topic needs to be able to reject.
 verbatim quote that runs past 200 characters is a valid answer, not a failed call, and
 enforcing the limit in the schema would turn one long quote into a lost post.
 
+`entities` and `keywords` are in `required` too (ADR-127). An item with no name writes
+`"entities": []`. They are required together: with `keywords` required and `entities`
+optional, 0 of 425 trial items carried a name. `keywords` is an array of strings with no
+`maxItems`, no `minItems` and no `minLength`, for the reason `fragment` has no `maxLength`:
+one keyword too many would lose the whole post. The limits live in code; see
+`keywords-and-groups.md`, "What code does with the keywords of one item".
+
+The schema has no `domain` and no `industry`, and `additionalProperties` is false, so an
+answer that names one of them is rejected. A proposal may name `event_type` or `geo` only.
+
 ---
 
 ## Facets: the gate and the fallbacks
 
 The model chooses from the live vocabulary. Then code checks the answer, in this order:
 
-1. Normalize the slug through `tag_aliases` (ADR-020). `нейросети` becomes `ai` before
+1. Normalize the slug through `tag_aliases` (ADR-020). `запуск` becomes `release` before
    anything else looks at it.
 2. Look the slug up in active `facet_values` for that axis.
 3. If it is not there, apply the axis fallback and record a proposal.
 
 | Axis | Required | Fallback when the value is unknown |
 |---|---|---|
-| `domain` | yes, 1–3 | `other`, keeping the model's confidence |
-| `industry` | no, 0–2 | drop the value; the axis is allowed to be empty |
-| `event_type` | yes, one | `other`, which the vocabulary already has |
-| `geo` | yes, one | `global` |
+| `event_type` | yes, one | `other`, keeping the model's confidence |
+| `geo` | yes, one | `global`, keeping the model's confidence |
 
-### `domain` gains an `other` value
+An axis the model left empty gets the same fallback, at confidence 1.0. Both axes hold one
+value, so nothing is trimmed any more.
 
-`event_type` had an `other` from the start and `domain` did not, although both are
-required. `domain` now carries `{slug: other, label_ru: "Другое"}` as its thirteenth
-value. Facet value slugs are a plain text column with no CHECK constraint, so this was a
-config change and a re-seed, not a migration.
+### `domain` and `industry` have left the prompt
 
-This is the decision that keeps the corpus whole. Measured on the frozen snapshot, the
-three largest channels — `whackdoor`, `provod`, `technomotel` — are 41% of all 1,839
-posts, and much of what they publish is entertainment: a TV award, a music festival, a
-game figurine. None of the twelve tech domains fit any of them. Without `other` those
-posts would either be dropped, losing them permanently, or forced into a wrong domain,
-poisoning every topic that selects it.
+Until ADR-127 there were four axes. `domain` was required, took up to three values and had
+an `other` value for an item that fitted none of the twelve tech areas (ADR-064).
+`industry` was optional, and an unknown value there was dropped. Measured on `canon_v5`,
+36.9% of items carried `other` in `domain`, and on 370 items the model wrote an `industry`
+value into `domain`. So subjects are now free keywords with computed groups above them
+(ADR-125), and the whole design is in `keywords-and-groups.md`.
 
-With `other` they are kept, marked, and countable, and the model's own proposal says what
-the missing axis value should have been called. That is the same shape ADR-014 already
-uses for ads: flagged and penalized downstream, never dropped from storage.
+What is built now:
+
+- The prompt, the schema and the gate know two axes. `AXIS_KEYS` is `event_type` and `geo`.
+- `configs/facets.yaml` holds those two axes and no `domain` alias.
+- The rows of the two old axes stay in every database: `facets`, `facet_values`,
+  `tag_aliases`, the `news_facets` rows of items written before, and their proposals.
+  `facets seed` never deletes, and `load_vocabulary` reads only the axes of `AXIS_KEYS`, so
+  the old rows reach no prompt and no new item. `ck_facets_key` still allows the four keys.
+- A migration deletes them after the owner has accepted the groups (ADR-131).
+
+No post is dropped for lack of a subject, as before. An item with no fitting keyword is
+kept with no keyword, and the run counts it.
 
 ---
 
@@ -569,13 +603,16 @@ second call is not counted: that post is written with its first answer.
 | Post is an ad (`erid`) | Canonicalized like any other. ADR-014 penalizes in ranking, it does not drop |
 | Model returns an empty array | Accepted. Some posts really are not news |
 | Model names a dead facet value | Axis fallback, plus a `tag_candidates` row |
-| Model returns more than 3 domains | Keep the 3 with the highest confidence, record nothing as an error |
+| Model names `domain` or `industry` | The schema rejects the answer, and the post is skipped like any rejected answer (ADR-127) |
+| Model returns no keyword for an item | The item is kept and counted. See `keywords-and-groups.md`, "Errors and edge cases", for every keyword case |
+| A keyword is empty, over 64 characters, a repeat, a name of the same item, or past the first 15 | Dropped, each rule with its own counter (ADR-128) |
+| All keywords of an item are Latin and the post is Russian | The post gets a second try. If that answer does not win, the keywords stay as written and the run counts the item |
 | Fragment is not in the post text | `fragment` stays null, the run counts it. The post gets a second try first, see "The second try" |
 | Sentence has no Cyrillic letter and the post is Russian | The post gets a second try. If that answer does not win, the sentence stays as written and the run counts it, see "The language check" |
 | Entity name is empty after normalizing | Entity dropped, the run counts it |
 | Call fails after its retries | Post skipped with an `llm_calls` error row; the run continues and names the count |
 | Dollar ceiling reached | Run stops cleanly, non-zero exit, the report says how far it got |
-| Vocabulary is not seeded | Refuse to start, naming `facets seed`. A run against an empty vocabulary would propose all 38 values |
+| Vocabulary is not seeded | Refuse to start, naming `facets seed`. A run against an empty vocabulary would propose all 16 values |
 
 ---
 
@@ -587,9 +624,10 @@ responses.
 | What | How |
 |---|---|
 | Post to items | Fake provider returns a two-item answer; assert two `news` rows with the right facets and entities |
-| The vocabulary gate | An answer naming `entertainment` becomes `domain=other` plus one `tag_candidates` row |
-| Aliases run first | An answer naming `нейросети` becomes `ai` and proposes nothing |
-| Axis fallbacks | One test per axis: unknown `geo` becomes `global`, unknown `industry` is dropped |
+| The vocabulary gate | An answer naming the event type `rumour` becomes `event_type=other`, with the model's confidence, plus one `tag_candidates` row |
+| Aliases run first | An answer naming `запуск` becomes `release` and proposes nothing |
+| Axis fallbacks | One test per axis: unknown `geo` becomes `global`, unknown `event_type` becomes `other`. An axis left empty falls back at confidence 1.0 |
+| The old axes are not read | A database that still holds a `domain` row: the vocabulary snapshot has two axes, the prompt does not name `domain`, and no item gets a value of it. `facets seed` leaves the row alone |
 | Counts do not drift | Run twice; assert `item_count` and `channel_count` are unchanged |
 | A stale candidate is cleaned | Change the fake answer so a proposal disappears; assert the pending row goes |
 | A decided candidate survives | Mark one `rejected`, re-run, assert it is still there |
@@ -607,7 +645,7 @@ responses.
 | Finish order does not reach the export | Two empty schemas, the fake provider used without the cache decorator, the same posts released in opposite orders; the two exports are byte-identical. The fixture has two posts that spell one entity differently |
 | The display name ignores order | Two posts spell one entity `OpenAI` and `Openai`; written in either order the row's `name` is `OpenAI`. One post carrying both spellings gives the same |
 | An entity update touches only the name | A row with `aliases` set meets a smaller spelling; `name` changes, `aliases` and `created_at` do not |
-| A candidate's text ignores order | Two posts propose one slug with labels `Игры` and `Гейминг` and two different justifications; written in either order the row keeps `Гейминг` and the justification that sorts first (ADR-077) |
+| A candidate's text ignores order | Two posts propose one slug with labels `Суд` and `Иск` and two different justifications; written in either order the row keeps `Иск` and the justification that sorts first (ADR-077) |
 | The two fields are picked separately | Post A has the smaller label and the larger justification, post B the reverse; the row keeps A's label and B's justification |
 | An empty text never wins | One post proposes a slug with no label, another with one; in either order the row keeps the label |
 | A decided candidate keeps its text | A `rejected` row meets a smaller label; `proposed_label_ru` and `justification_ru` do not change, `last_seen_at` does |
@@ -627,8 +665,17 @@ responses.
 | One failed sentence among several | A first answer of three items, one sentence with no Cyrillic letter: one second call, and the report counts that post once among the language ones |
 | The winner may have another item count | The first answer has one item, the clean second answer has two; both are in `news` and none of the first answer's rows is left |
 | Two reasons, one call | A first answer with a bad quote and a translated sentence starts exactly one second call; the report counts one post tried again, and one for language |
-| The pass line | `second try: N posts (M for language), K accepted; L sentence(s) still not Russian`, with the numbers of the run |
+| The pass line | `second try: N posts (M for language, J for keywords), K accepted; L sentence(s) still not Russian, I item(s) left with Latin keywords only`, with the numbers of the run |
 | A bad quote, then a translated answer | The first answer has a bad quote, the second verifies and holds a sentence with no Cyrillic letter; the first answer stays |
+| Rule 10 | The system part holds rule 10 word for word after rule 9, holds no Cyrillic letter and names no old axis |
+| The schema and the keywords | `entities` and `keywords` are required; neither has a limit, so 40 keywords and an empty one pass; an answer or a proposal that names `domain` or `industry` is rejected |
+| Keywords of one item | The normal form with `c++`, `c#` and `#ии`; each drop rule with its counter; a keyword equal to a name of kind `other` survives; the first 15 stay; an item with no keyword is kept and counted |
+| Keywords in the tables | Each text is one `keywords` row; `news_keywords` keeps the place of each keyword; a re-run replaces the links and keeps the keyword rows; a stored vector survives a run |
+| Keywords in the export | `keywords` on each item line in the stored order, `[]` for an item with none; replay is free and byte-identical |
+| The keyword check | Latin-only keywords on a Russian post start exactly one second call; a post with no Russian starts none; a second answer with Latin-only keywords does not win; three reasons on one post still start one call |
+| The keyword lines | `keywords: X per item, N item(s) with none; …` in place of `domain=other`, and `X keywords per item` at the end of the `schema total` line |
+
+The keyword rows are the list under "Testing", "Step 1" of `keywords-and-groups.md`.
 
 The window tests drive the fake provider with events and counters, never with `sleep`. The
 one clock is the timeout around the first test, and it runs out only when the code is wrong.
@@ -899,8 +946,12 @@ one post in the total and is also counted among the language ones. The pass line
 plain words:
 
 ```
-second try: 107 posts (3 for language), 104 accepted; 1 sentence still not Russian
+second try: 107 posts (3 for language, 5 for keywords), 104 accepted; 1 sentence still not Russian, 1 item left with Latin keywords only
 ```
+
+The two keyword numbers joined the line with ADR-128: the keyword check is the twin of this
+one and starts the same second call. See `keywords-and-groups.md`, "The keyword check and
+the second try".
 
 **Which model wrote an item.** Still no column. A post is one the second answer won when it
 has an `ok` row of stage `canonicalizer_retry`, no null `fragment` and no sentence that

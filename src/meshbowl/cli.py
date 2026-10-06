@@ -399,18 +399,23 @@ def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | N
         f"{report.posts} post(s): {report.called} called, {report.cache_hits} cached, "
         f"{report.items} items ({report.items_per_post:.2f} per post)"
     )
+    bare = report.counters.items_without_keywords
     print(
-        f"domain=other: {report.domain_other_share:.1%} of items; "
+        f"keywords: {report.keywords_per_item:.2f} per item, "
+        f"{bare} item{'' if bare == 1 else 's'} with none; "
         f"fragment mismatches: {report.counters.fragment_mismatches} "
         f"({report.fragment_verified_share:.1%} verified); "
         f"dropped entities: {report.counters.dropped_entities}"
     )
     not_russian = report.counters.sentences_not_russian
+    latin = report.counters.items_latin_keywords
     print(
         f"second try: {report.second_tries} posts "
-        f"({report.second_tries_for_language} for language), "
+        f"({report.second_tries_for_language} for language, "
+        f"{report.second_tries_for_keywords} for keywords), "
         f"{report.second_accepted} accepted; "
-        f"{not_russian} sentence{'' if not_russian == 1 else 's'} still not Russian"
+        f"{not_russian} sentence{'' if not_russian == 1 else 's'} still not Russian, "
+        f"{latin} item{'' if latin == 1 else 's'} left with Latin keywords only"
     )
     failed = report.second_calls_failed
     if failed:
@@ -424,7 +429,7 @@ def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | N
         # The lines above describe this pass. This one describes everything stored.
         print(
             f"schema total: {totals.items} items, {totals.verified_share:.1%} verified, "
-            f"domain=other {totals.domain_other_share:.1%}"
+            f"{totals.keywords_per_item:.2f} keywords per item"
         )
     _print_skipped(report)
     if report.candidates_removed:

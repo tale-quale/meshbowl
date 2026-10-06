@@ -2,38 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** Keywords in the canon run, and the old axes leave the prompt (ADR-125,
-  ADR-126, ADR-127, ADR-128). Design: `docs/epics/keywords-and-groups.md`, "Step 1 —
-  keywords in the canon run", without its part "The corpus run, `canon_v6`".
-  - `_INSTRUCTIONS` in `pipeline/canonicalizer.py` gains rule 10 in the wording of the
-    epic, word for word; rules 1 to 9 stay as they are
-  - `NEWS_SCHEMA`: `domain` and `industry` leave the properties, the `required` list and
-    the axis list of `proposed_tags`; `keywords`, an array of strings with no limit, joins;
-    `entities` and `keywords` join `required`
-  - `AXIS_KEYS` is `event_type` and `geo`. The constants, fields and report lines that
-    serve only the two old axes go: `NewsItem.domains`, `domain_other_share` in
-    `CanonReport` and `SchemaTotals`, their text in `_print_canon`
-  - `parse_items`: the five steps of "What code does with the keywords of one item", each
-    drop with its own counter in `CanonCounters`
-  - the keyword check and its place in the second try, in `_owed_second_try` and
-    `_accepted` of `pipeline/canon.py`, as in "The keyword check and the second try"
-  - tables `keywords` and `news_keywords` in `db/models.py` and a new migration `0006`, as
-    in "Tables"; `replace_news` writes them with one insert and one select per post
-  - `canon export` gains `keywords` per item, in stored order
-  - the pass output of `canon run`, as in "Storage, export, report"
-  - `configs/facets.yaml` loses `domain`, `industry` and the `domain` aliases. `FACET_KEYS`
-    and the check `ck_facets_key` do not change in this item
-  - `alembic upgrade head` on `public`. No `canon run` on `public` in this item
-  - tests: the list under "Testing", "Step 1". The tests and fixtures that name the old
-    axes are rewritten for `event_type` and `geo`
-  - `docs/epics/canonicalizer.md`: the sections "The prompt", "The output schema", "Facets:
-    the gate and the fallbacks", "Errors and edge cases" and "Testing" say what is built
-    now, and point to the new epic for keywords
-  - no line in `PLAN.md`
-  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
-  live, `uv run alembic check` exits 0, `public` is at `0006`, and `CHANGELOG.md` has the
-  entry with the test count.
-
 - [ ] **[phase 3]** The corpus is canonicalized into `canon_v6` (ADR-127, ADR-128). Only
   after the item above. Design: `docs/epics/keywords-and-groups.md`, "The corpus run,
   `canon_v6`".
@@ -164,3 +132,24 @@
   Measured 2026-10-05: 29 of the 48 still have no item in `canon_v5`, `whackdoor/31577`
   among them; between `canon_v3` and `canon_v5` 33 posts stopped producing items and 30
   started.
+
+
+- [phase 3] `canon probe` lines carry no keywords. `_item` and `baseline_answers` in
+  `pipeline/probe.py` build an item from its facets and entities only, and `canon export`
+  now has `keywords` on each item line. The docstring of `baseline_answers` calls its
+  shape "the shape of the export". Seen 2026-10-06, when keywords joined the export.
+
+
+- [phase 3] A scratch schema made before migration `0006` has no `keywords` and no
+  `news_keywords` table: `prepare_schema` in `cli.py` creates tables only when `posts` is
+  missing from the schema. Under the search path `"<schema>", public` the name
+  `news_keywords` then resolves to `public.news_keywords`, while `news` resolves to the
+  scratch schema. Read on 2026-10-06: 14 scratch schemas hold `posts` and no keyword
+  table, `canon_v1` to `canon_v5` among them. No `canon run` was made against one.
+
+
+- [phase 3] `canon run` prints no drop counter of the keywords. The five counters
+  (`keywords_empty`, `keywords_too_long`, `keywords_repeated`, `keywords_named`,
+  `keywords_over_cap`) live in `CanonReport.counters` for the length of one run and are
+  stored nowhere. The `canon_v6` item records "each drop count", and one stop rule needs
+  the share of keywords dropped as names. Seen 2026-10-06.
