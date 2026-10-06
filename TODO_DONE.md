@@ -1322,3 +1322,18 @@ Search it by keyword and read only the matching item. Never read it whole.
   live, `uv run alembic check` exits 0, `public` is at `0006`, and `CHANGELOG.md` has the
   entry with the test count.
 
+- [x] **[phase 3]** The corpus is canonicalized into `canon_v6` (ADR-127, ADR-128). Only
+  after the item above. Design: `docs/epics/keywords-and-groups.md`, "The corpus run,
+  `canon_v6`".
+  - the five numbered steps of that section, in order
+  - record in `CHANGELOG.md`, and as a "Measured" paragraph under that section of the epic,
+    against `canon_v5` (1,571 items, 100.0% verified, 425 empty answers, 102 posts tried
+    again, no failed second call, 2.46 names per item, 261 output tokens a first call,
+    medians 0.83 and 0.22): every number the section lists
+  - set `ESTIMATED_OUTPUT_TOKENS_PER_POST` to the new mean, rounded to 10, with the source
+    and the date in its comment (ADR-079)
+  - **stop and report, do not tune,** when one of the seven stop rules of the section is
+    true. Nothing else has a bound
+  **Done when:** the four checks of `CLAUDE.md` pass, the `canon_v6` numbers are in
+  `CHANGELOG.md` and in the epic, and no stop rule fired.
+

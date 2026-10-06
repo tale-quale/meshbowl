@@ -2,8 +2,8 @@
 
 Phase 3 rework. Where a news item gets its subjects.
 
-**Status, 2026-10-06:** confirmed by the owner after a design review. Step 1 is built in
-code, and the corpus run `canon_v6` has not run yet. Steps 2 and 3 are not built. The
+**Status, 2026-10-06:** confirmed by the owner after a design review. Step 1 is built, and
+the corpus run `canon_v6` passed its stop rules. Steps 2 and 3 are not built. The
 decisions are ADR-125 to ADR-133 in `decision-log.md`. This file is the design.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). The
@@ -307,6 +307,25 @@ After the run, `ESTIMATED_OUTPUT_TOKENS_PER_POST` takes the new mean (ADR-079).
 - more than 10% of the second calls failed;
 - the verified share of quotes is under 97%;
 - a post still has a failed first call after the passes of point 3.
+
+**Measured, 2026-10-06.** No stop rule fired. `canon_v6` holds 1,566 items (1,571 in
+`canon_v5`). 1,562 quotes verify, 99.7% (100.0%), and 414 posts with text gave an empty
+answer (425). One pass was enough: no first call failed (8 in pass 1 of `canon_v5`), so no
+second pass and no `--refresh` pass ran. The run took 900 s and cost $0.1831: 1,824 real
+first calls for $0.1328 and 162 real second calls for $0.0503. A first call gave 269.9
+output tokens on average (261), not the 343 expected, so `ESTIMATED_OUTPUT_TOKENS_PER_POST`
+stays 270. The model wrote 10,832 keywords: per item a 10th percentile of 5, a median of 7
+and a 90th percentile of 8. Code dropped 153 repeats, 503 names (4.6% of the keywords
+written) and 451 past the first 15, and none as empty or too long. 9,725 are stored: 5, 6
+and 8 per item, and no item has none. There are 2,888 distinct keywords. 61.3% are on one
+item only, 702 are on at least three items, and 6.6% hold no Cyrillic letter. 4.6% of them
+equal a name of kind `company`, `product` or `person` somewhere in the schema. There are
+2.73 names per item (2.46). 164 posts were tried again (102): 119 for a quote, none for
+language and 48 for keywords. 158 second answers were accepted, and no second call failed.
+2 items are left with Latin keywords only, 0.1%. One of them got 621 keywords from the
+model, and the cap kept 15. All 1,566 items have a vector. The medians of the soundness
+measurement are 0.81 for 182 linked pairs and 0.21 for all pairs (0.83 and 0.22). The
+tables and the 40 most used keywords are in `CHANGELOG.md`.
 
 ---
 

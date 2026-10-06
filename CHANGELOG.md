@@ -1,5 +1,168 @@
 # Changelog
 
+## 2026-10-06 — The corpus has keywords: `canon_v6`, and no stop rule fired
+
+ADR-127, ADR-128. Design in `docs/epics/keywords-and-groups.md`, section "The corpus run,
+`canon_v6`". The frozen corpus was canonicalized again from nothing, on the prompt with rule
+10 and two axes, into scratch schema **`canon_v6`**, and embedded. The model wrote a median
+of 7 keywords per item. None of the seven stop rules fired.
+
+### The runs
+
+| Command | Result |
+|---|---|
+| `corpus load 2026-09-14_2026-09-27 --schema canon_v6` | 14 channels, 1,839 posts, 2 aliases |
+| `facets seed --schema canon_v6` | 16 values in 2 axes, 6 aliases |
+| `canon run --schema canon_v6 --dry-run` | 1,836 posts, estimated $0.1802 |
+| `canon run --schema canon_v6 --max-usd 0.60` | 1,566 items, no failed call, $0.1831, 900 s |
+| `embed run --schema canon_v6` | 1,566 embedded on `cpu`, 492 s, 3.2 items a second |
+
+The pass output of the one `canon run`:
+
+```
+1839 post(s): 1986 called, 14 cached, 1566 items (0.85 per post)
+keywords: 6.21 per item, 0 items with none; fragment mismatches: 4 (99.7% verified); dropped entities: 0
+second try: 164 posts (0 for language, 48 for keywords), 158 accepted; 0 sentences still not Russian, 2 items left with Latin keywords only
+schema total: 1566 items, 99.7% verified, 6.21 keywords per item
+skipped: 3 no_text
+```
+
+- **One pass was enough.** No first call failed, so there was nothing for a second plain
+  pass to repair. Failed calls per pass: 0.
+- **No `--refresh` pass.** `canon_v6.llm_calls` holds no `error` row of stage
+  `canonicalizer_retry`.
+- The provider answered 3 calls with HTTP 429. Each was retried once and then succeeded.
+- The estimate was $0.21 and 343 output tokens a first call. The run cost $0.1831 and a
+  first call gave 269.9 output tokens.
+
+### The seven stop rules
+
+| Stop when | Measured | |
+|---|---|---|
+| the median of keywords per item, as the model wrote them, is under 5 | 7 | ok |
+| there are fewer than 2.0 names per item | 2.73 | ok |
+| more than 10% of the keywords the model wrote were dropped as names | 4.6%, 503 of 10,832 | ok |
+| more than 3% of items are left with Latin keywords only | 0.1%, 2 of 1,566 | ok |
+| more than 10% of the second calls failed | 0 of 162 | ok |
+| the verified share of quotes is under 97% | 99.7%, 1,562 of 1,566 | ok |
+| a post still has a failed first call | 0 posts | ok |
+
+### The numbers
+
+| | `canon_v5` | `canon_v6` |
+|---|---|---|
+| News items | 1,571 | **1,566** |
+| Posts with items | not recorded | **1,422** |
+| Verified fragments | 1,571 of 1,571, 100.0% | **1,562 of 1,566, 99.7%** |
+| Posts with text and an empty answer | 425 | **414** |
+| Names per item | 2.46 | **2.73**, 4,273 names |
+| Posts tried again | 102 | **164** |
+| of them for a bad quote | 102 | **119** |
+| of them for language | 0 | **0** |
+| of them for keywords | not built | **48** |
+| Second answers accepted | 102 | **158** |
+| Second calls that failed | 0 | **0** |
+| Failed first calls in pass 1 | 8 | **0** |
+| Mean output tokens of a first call | 261 | **269.9** |
+| Cost, as `canon run` reports it | $0.1741 | **$0.1831** |
+
+A post with two reasons is counted under both, so 119 and 48 give 167 for 164 posts. The 4
+items with an unverified quote are `neuroset_vidit/13977`, `provod/23387`, `provod/23622`
+and `whackdoor/31518`.
+
+Calls and cost per stage, from `canon_v6.llm_calls`:
+
+| Stage | Rows | From the cache | Real calls | Errors | Cost | Mean output tokens |
+|---|---|---|---|---|---|---|
+| `canonicalizer` | 1,836 | 12 | 1,824 | 0 | $0.1328 | 269.9 |
+| `canonicalizer_retry` | 164 | 2 | 162 | 0 | $0.0503 | 289.6 |
+
+The 12 and 2 cached rows of a cold run are posts whose prompt is byte for byte the prompt of
+an earlier post, as in `canon_v5`. The mean input of a real first call is 1,258 tokens.
+
+### The keywords
+
+| | Per item: 10th percentile | Median | 90th percentile | Mean | Largest | Total |
+|---|---|---|---|---|---|---|
+| As the model wrote them | 5 | **7** | 8 | 6.92 | 621 | 10,832 |
+| As stored | 5 | **6** | 8 | 6.21 | 15 | 9,725 |
+
+| Dropped by code | Count |
+|---|---|
+| Empty | 0 |
+| Over 64 characters | 0 |
+| Repeat inside one item | 153 |
+| Equal to a `company`, `product` or `person` of the same item | 503 |
+| Past the first 15 | 451 |
+
+- 10,832 written, less 1,107 dropped, is the 9,725 stored.
+- **Items with no keyword: 0.**
+- **Distinct keywords: 2,888.** 1,771 of them, 61.3%, are on one item only. 702 are on at
+  least three items, which is the head a build will cluster.
+- **With no Cyrillic letter: 191 of the 2,888, 6.6%.** They are 373 of the 9,725 uses,
+  3.8%. The most used are `apple` 32, `iphone` 23, `ios` 18, `android` 13, `steam` 9.
+- **Equal to any name of kind `company`, `product` or `person` in the schema: 132 of the
+  2,888, 4.6%.** They are 1,011 of the 9,725 uses, 10.4%, because «искусственный
+  интеллект» (404 uses) and «нейросети» (151) are also stored as a name somewhere.
+- One item got 621 keywords from the model, `whackdoor/31768`. The cap kept 15, and all 15
+  are Latin, so it is one of the two items left with Latin keywords only. The other is
+  `whackdoor/31720`, with transliterated words like `lichnye_dannye`. Both posts had a
+  second call, and neither second answer won.
+
+The 40 most used keywords, with the number of items:
+
+искусственный интеллект 404, технологии 346, нейросети 151, программное обеспечение 100,
+безопасность 99, развлечения 81, разработка 81, видеоигры 78, интернет 78, игры 72, кино
+72, россия 68, фильм 58, автоматизация 56, смартфоны 54, кибербезопасность 49, обновление
+45, образование 43, мошенничество 41, смартфон 40, финансы 40, электроника 40, маркетинг
+36, бизнес 34, релиз 34, киноиндустрия 33, тестирование 33, apple 32, музыка 32, аниме 30,
+москва 29, дизайн 28, китай 28, премьера 28, анимация 27, гаджеты 27, инновации 27,
+программирование 27, сериал 27, взлом 26.
+
+### The soundness measurement
+
+The measurement of ADR-104, on the `canon_v6` vectors. All 1,566 items have a vector on
+`Qwen/Qwen3-Embedding-0.6B@97b0c614be4d`.
+
+| Pairs | Schema | Count | 10th percentile | Median | 90th percentile |
+|---|---|---|---|---|---|
+| Linked | `canon_v5` | 175 | 0.6561 | 0.8260 | 0.9303 |
+| Linked | `canon_v6` | 182 | 0.6546 | **0.8108** | 0.9294 |
+| All pairs of items from different channels | `canon_v5` | 1,104,099 | 0.1291 | 0.2151 | 0.3222 |
+| All pairs of items from different channels | `canon_v6` | 1,097,840 | 0.1283 | **0.2142** | 0.3205 |
+
+The two medians are 0.81 and 0.21, against 0.83 and 0.22 in `canon_v5`. The stop rule of
+ADR-104 did not fire: the median of the linked pairs is far above the median of all pairs.
+
+### `ESTIMATED_OUTPUT_TOKENS_PER_POST`
+
+The mean `output_tokens` of the 1,824 non-replayed, successful canonicalizer calls in
+`canon_v6.llm_calls` is 269.9, so the constant is 270 (ADR-079). That is the number it had:
+`canon_v3` gave 267.7. Its comment and `docs/epics/canonicalizer.md` now name `canon_v6`
+and 2026-10-06 as the source.
+
+### How each number was computed
+
+- The table rows, the calls per stage, the names and the keyword usage are SQL on
+  `canon_v6`, with `SET search_path TO canon_v6, public`. The calls per stage and the empty
+  answers are the queries of the entry "Rule 3 names Russian" below, unchanged.
+- The numbers "as the model wrote them", the five drop counts and the second tries by reason
+  are not in any table, and `canon run` does not print the drop counts. A throwaway script,
+  not committed, read them back: for each post it built the prompt, read the first answer
+  from the LLM cache, and the second answer where the first one owed a second try. It chose
+  between the two with the run's own `parse_items` and `_owed_second_try`. It called no
+  model and wrote no row. Its items are the stored items for all 1,836 posts with text.
+- The percentiles are over all 1,566 items, with linear interpolation.
+- The two soundness queries are those of the entry "The frozen corpus is embedded, and the
+  vectors are sound" below, unchanged. Run on `canon_v5` they gave its recorded numbers
+  again.
+- Names per item is the rows of `news_entities` over the rows of `news`.
+- A keyword "equal to a name of the schema" is a keyword text that equals the keyword
+  normal form of an `entities.name` of kind `company`, `product` or `person`.
+
+599 tests pass, as before, and 1 is deselected. `mypy src/meshbowl` exits 0 and both ruff
+commands exit 0.
+
 ## 2026-10-06 — Keywords in the canon run, and the old axes leave the prompt
 
 ADR-125 to ADR-128. Design in `docs/epics/keywords-and-groups.md`, "Step 1 — keywords in

@@ -107,9 +107,10 @@ SEED_COMMAND = "meshbowl facets seed"
 CHARS_PER_TOKEN = 2.4
 
 #: Output tokens a post is assumed to produce, for ``--dry-run`` only. Measured, not
-#: derived (ADR-079): the mean ``output_tokens`` of the 1,805 non-replayed, successful
-#: canonicalizer calls in ``canon_v3.llm_calls`` is 267.7, rounded to the nearest 10.
-#: Measured 2026-10-03.
+#: derived (ADR-079): the mean ``output_tokens`` of the 1,824 non-replayed, successful
+#: canonicalizer calls in ``canon_v6.llm_calls`` is 269.9, rounded to the nearest 10.
+#: Measured 2026-10-06, on the prompt with keywords and two axes (ADR-127). The number
+#: is the one ``canon_v3`` gave on 2026-10-03, 267.7 rounded.
 ESTIMATED_OUTPUT_TOKENS_PER_POST = 270
 
 SKIP_NO_TEXT = "no_text"

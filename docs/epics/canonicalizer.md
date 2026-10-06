@@ -435,9 +435,10 @@ even with a cold cache. `--refresh` re-canonicalizes everything in scope.
 
 `--dry-run` counts the posts it would call and prices them from their character counts,
 without calling anything. The input side is counted from the real prompts. The output side
-is a flat 270 tokens per post: the mean `output_tokens` of the 1,805 non-replayed,
-successful canonicalizer calls in `canon_v3.llm_calls` is 267.7, rounded to the nearest 10
-(ADR-079, measured 2026-10-03).
+is a flat 270 tokens per post: the mean `output_tokens` of the 1,824 non-replayed,
+successful canonicalizer calls in `canon_v6.llm_calls` is 269.9, rounded to the nearest 10
+(ADR-079, measured 2026-10-06, on the prompt with keywords). `canon_v3` gave 267.7 on
+2026-10-03, so the number did not move.
 
 **It runs concurrent, default 8 in flight.** Sequentially, 1,836 calls at roughly three
 seconds each is about 90 minutes, and every prompt change pays that again — which would
