@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-10-06 — The owner accepted the groups of `canon_v6`
+
+ADR-130. The owner read `eval/groups/canon_v6_2026-10-06.md` and said **yes**. So step 3
+of `docs/epics/keywords-and-groups.md` may run: the old axes are deleted and `kod_ru` gets
+keywords and groups. It has not run yet.
+
+The yes came with three notes, and the owner wants them designed next. They are one entry
+of `TODO.md ## Discovered`, in the owner's words:
+
+- «Налоги и пошлины» is a subgroup of «Финансы и экономика». A digest on the wider group
+  must bring the items of its subgroups too.
+- Groups that get one name, like the three named «Игровая индустрия», should be merged, by
+  a workflow that can be run again when it happens again.
+- The 1,366 keywords with no group are fine. They are to work as extra filters inside a
+  main group, built from the keywords that the items of that group carry.
+
+No code changed. 664 tests pass, as before, and 2 are deselected.
+
 ## 2026-10-06 — The groups of `canon_v6`: 100 groups, and the file for the owner
 
 ADR-129, ADR-130. Design in `docs/epics/keywords-and-groups.md`, "The owner's look". The
@@ -100,8 +118,10 @@ half of the keywords of the group sit together in one of the 100 groups. Their o
 One naming call ran over its 60 seconds and one got HTTP 429. Each was retried once and
 then succeeded. The 100 calls cost $0.000593.
 
-**The names used twice.** «Игровая индустрия» and «Кибербезопасность» each name two groups.
-The build reports that and changes nothing.
+**The names used more than once.** «Игровая индустрия» names three groups (186, 43 and 35
+items) and «Кибербезопасность» names two (193 and 36 items). The build reports that as
+`2 names used twice`, because it counts the names and not the groups, and it changes nothing.
+Corrected 2026-10-06: this paragraph first said that each name was on two groups.
 
 **The twelve topics.** Each topic found a head keyword with a group. Nine found their own
 word at a similarity of 1.00. The other three: «кино и сериалы» found «кино» (0.70), «налоги

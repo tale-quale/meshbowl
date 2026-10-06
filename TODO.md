@@ -2,24 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** The groups of `canon_v6` are measured and shown to the owner (ADR-129,
-  ADR-130). Only after the two items above are closed with no stop rule fired. Design:
-  `docs/epics/keywords-and-groups.md`, "The owner's look".
-  - `keywords build --schema canon_v6 --sweep`; put the cut with the most groups into
-    `configs/keywords.yaml` with the date; then `keywords build --schema canon_v6`
-  - **stop and report, do not tune,** when one of the three stop rules of "Stop and report,
-    do not tune" is true
-  - record in `CHANGELOG.md`: the sweep table, the report of the build, the measures of
-    "Recorded, with no bar", and how each part of the file was computed
-  - write `eval/groups/canon_v6_<date>.md` with the six parts of "The file", by a throwaway
-    script that is not committed
-  - **then this item waits for the owner.** It stays unticked until the owner has read the
-    file and said yes or no. The next item does not start before a yes
-  **Done when:** the file is committed, the numbers are in `CHANGELOG.md`, no stop rule
-  fired, and the owner has answered.
-  **Status, 2026-10-06:** the file is `eval/groups/canon_v6_2026-10-06.md`, the numbers are
-  in `CHANGELOG.md`, and no stop rule fired. It waits for the owner's yes or no.
-
 - [ ] **[phase 3]** After the owner's yes: the old axes are deleted, and `kod_ru` gets
   keywords and groups (ADR-131). Only after a yes on the item above. Design:
   `docs/epics/keywords-and-groups.md`, "Step 3 — after the yes".
@@ -133,3 +115,29 @@
   Without the extra `tests/test_keywords.py` is skipped as a whole, 63 tests, and
   `uv run pytest` still passes. On this machine the extra is installed and they run.
   Seen 2026-10-06.
+
+
+- [phase 3] [owner] The owner's notes on the groups of `canon_v6`, given with the yes on
+  2026-10-06. The owner wants them designed next. Three points, with what
+  `eval/groups/canon_v6_2026-10-06.md` shows.
+  1. **Groups under groups.** The owner: «Налоги и пошлины» (15 keywords, 31 items) is a
+     subgroup of «Финансы и экономика» (25 keywords, 92 items), and a digest on «Финансы и
+     экономика» must bring the items of its subgroups too. Today the groups are flat, a
+     keyword is in one group or in none, and the epic lists "groups inside groups" under
+     "Out of scope". «Банковский сектор» (25 keywords, 61 items) is also a separate group.
+  2. **Groups with one name.** «Игровая индустрия» names three groups (186, 43 and 35
+     items) and «Кибербезопасность» names two (193 and 36 items). The owner thinks of
+     merging such groups into one, and wants a designed workflow for it, because it can
+     happen again at any build. Today the build reports the repeat and changes nothing,
+     and group numbers are new at every build (ADR-129). The report line counts names and
+     not groups: it printed `2 names used twice` for these five groups.
+  3. **Keywords with no group narrow a main group.** 1,366 of the 2,888 keywords are in no
+     group, and the owner is fine with that. The owner: the user picks a main group like
+     «ИИ» and then sees more filters, built from the keywords that the items of that group
+     carry beside the group's own keywords, like «ИИ» + «россия» or «Игровая индустрия» +
+     «разработка». So a group is narrowed only by what its own items carry: «ИИ» is never
+     narrowed by a subgroup of «Психология». The owner sees two kinds among these keywords,
+     countries and actions. In the file: «россия» 68 items, «китай» 28, «сша» 18, «япония»
+     11; «разработка» 81, «тестирование» 33. Two of the owner's examples are in a group
+     today: «релиз» (34) in «Релизы и анонсы» (77 items, main group of none) and
+     «обновление» (45) in «Обновления и бета-тесты» (65 items, main group of 2).

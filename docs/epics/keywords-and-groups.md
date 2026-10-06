@@ -4,9 +4,9 @@ Phase 3 rework. Where a news item gets its subjects.
 
 **Status, 2026-10-06:** confirmed by the owner after a design review. Step 1 is built, and
 the corpus run `canon_v6` passed its stop rules. Step 2, `keywords build`, is built. It gave
-100 groups on `canon_v6`, and no stop rule fired. The file
-`eval/groups/canon_v6_2026-10-06.md` waits for the owner's yes or no. Step 3 is not built,
-and it does not start before a yes. The
+100 groups on `canon_v6`, and no stop rule fired. The owner read
+`eval/groups/canon_v6_2026-10-06.md` and said yes on 2026-10-06, with three notes that
+`TODO.md ## Discovered` holds. Step 3 is not built yet. The
 decisions are ADR-125 to ADR-133 in `decision-log.md`. This file is the design.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). The
@@ -544,7 +544,8 @@ The sweep on `canon_v6` gave the most groups, 100, at a cut of 0.65, and
 formed the 100 groups, 1,054 more keywords joined, and 1,366 of the 2,888 are in no group.
 99.5% of the 1,566 items have a group, and the largest main group holds 14.4% of them.
 99.2% of the posts that were `other` only have a group, 375 of 378. All 100 names came
-back, and two names are used twice. So no stop rule fired.
+back. Two names are used more than once: «Игровая индустрия» by three groups and
+«Кибербезопасность» by two. So no stop rule fired.
 
 With no bar: the mean of the best F1 against the eight old areas is 0.47 for one keyword,
 0.56 for one group through any keyword and 0.41 for one group as main group. 50 of the 57

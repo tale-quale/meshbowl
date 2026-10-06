@@ -78,7 +78,7 @@ Flash stays the model for every post (ADR-095). Shipped 2026-10-04, corpus re-ru
 `canon_v4`: 1,593 items, 99.9% verified, `domain=other` 37.5%, second calls $0.0358.
 ADR-125 to ADR-133 replace `domain` and `industry` by free keywords and computed groups
 (`docs/epics/keywords-and-groups.md`). Done 2026-10-06: `canon_v6`, 1,566 items, and
-`keywords build`, 100 groups. Open: the owner's look at `eval/groups/canon_v6_2026-10-06.md`.
+`keywords build`, 100 groups; the owner said yes to the groups. Open: step 3, the old axes.
 
 ## Phase 4 — Vertical slice · done
 

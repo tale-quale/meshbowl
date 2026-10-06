@@ -1359,3 +1359,21 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass, `uv run pytest -m model` passes,
   `public` is at `0007`, and `CHANGELOG.md` has the entry with the test count.
 
+- [x] **[phase 3]** The groups of `canon_v6` are measured and shown to the owner (ADR-129,
+  ADR-130). Only after the two items above are closed with no stop rule fired. Design:
+  `docs/epics/keywords-and-groups.md`, "The owner's look".
+  - `keywords build --schema canon_v6 --sweep`; put the cut with the most groups into
+    `configs/keywords.yaml` with the date; then `keywords build --schema canon_v6`
+  - **stop and report, do not tune,** when one of the three stop rules of "Stop and report,
+    do not tune" is true
+  - record in `CHANGELOG.md`: the sweep table, the report of the build, the measures of
+    "Recorded, with no bar", and how each part of the file was computed
+  - write `eval/groups/canon_v6_<date>.md` with the six parts of "The file", by a throwaway
+    script that is not committed
+  - **then this item waits for the owner.** It stays unticked until the owner has read the
+    file and said yes or no. The next item does not start before a yes
+  **Done when:** the file is committed, the numbers are in `CHANGELOG.md`, no stop rule
+  fired, and the owner has answered.
+  **Status, 2026-10-06:** the file is `eval/groups/canon_v6_2026-10-06.md`, the numbers are
+  in `CHANGELOG.md`, and no stop rule fired. The owner said yes on 2026-10-06.
+
