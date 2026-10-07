@@ -72,6 +72,33 @@
   **Done when:** the file is committed, the numbers are in `CHANGELOG.md`, and no stop
   rule fired.
 
+- [ ] **[phase 3]** `canon run` prints the drop counts of the keywords (ADR-139). It
+  waits on no other item.
+  - `_print_canon` in `cli.py`: one more line directly after the `keywords:` line, always
+    in a run that is not a dry run:
+    `keyword drops: <n> empty, <n> too long, <n> repeated, <n> names, <n> over the cap`,
+    read from `keywords_empty`, `keywords_too_long`, `keywords_repeated`, `keywords_named`
+    and `keywords_over_cap` of `report.counters`
+  - nothing is stored, and a dry run prints no such line
+  - tests in `tests/test_canon.py`: the line with five numbers set by hand, the line with
+    all five at 0, and no line in a dry run
+  - `docs/epics/keywords-and-groups.md` names the line where it lists what the canon run
+    reports
+  **Done when:** the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry
+  with the test count.
+
+- [ ] **[phase 3]** The tests of `keywords build` run without the `embed` extra (ADR-141).
+  It waits on no other item.
+  - `pyproject.toml`: `scikit-learn>=1.4` also in the `dev` dependency group, with a
+    comment that says why; the line in the `embed` extra stays. `uv lock` brings `uv.lock`
+    up to date
+  - `tests/test_keywords.py`: the `pytest.importorskip` of `sklearn` is removed, and the
+    last paragraph of the module docstring follows
+  - `docs/epics/keywords-and-groups.md`: the line "The tests of the build need
+    `scikit-learn`" says that the `dev` group brings it
+  **Done when:** the four checks of `CLAUDE.md` pass, `uv run pytest` reports no skipped
+  test of `tests/test_keywords.py`, and `CHANGELOG.md` has the entry with the test count.
+
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -128,13 +155,13 @@
   started.
 
 
-- [phase 3] `canon probe` lines carry no keywords. `_item` and `baseline_answers` in
+- [phase 3] [owner] `canon probe` lines carry no keywords. `_item` and `baseline_answers` in
   `pipeline/probe.py` build an item from its facets and entities only, and `canon export`
   now has `keywords` on each item line. The docstring of `baseline_answers` calls its
   shape "the shape of the export". Seen 2026-10-06, when keywords joined the export.
 
 
-- [phase 3] A scratch schema made before migration `0006` has no `keywords` and no
+- [phase 3] [owner] A scratch schema made before migration `0006` has no `keywords` and no
   `news_keywords` table: `prepare_schema` in `cli.py` creates tables only when `posts` is
   missing from the schema. Under the search path `"<schema>", public` the name
   `news_keywords` then resolves to `public.news_keywords`, while `news` resolves to the
@@ -145,26 +172,7 @@
   throwaway script before `keywords build --schema canon_v6` ran.
 
 
-- [phase 3] `canon run` prints no drop counter of the keywords. The five counters
-  (`keywords_empty`, `keywords_too_long`, `keywords_repeated`, `keywords_named`,
-  `keywords_over_cap`) live in `CanonReport.counters` for the length of one run and are
-  stored nowhere. The `canon_v6` item records "each drop count", and one stop rule needs
-  the share of keywords dropped as names. Seen 2026-10-06.
-
-
-- [phase 3] The cap of 15 keywords per item is in two places. `configs/keywords.yaml` holds
-  `max_per_item: 15`, as "Settings" of the epic shows it, and the canon run reads
-  `MAX_KEYWORDS_PER_ITEM = 15` in `pipeline/canonicalizer.py`. Nothing but a test reads the
-  line of the file, so a change there fails that test and changes no run. Seen 2026-10-06.
-
-
-- [phase 3] The tests of `keywords build` need `scikit-learn`, which is in the `embed` extra.
-  Without the extra `tests/test_keywords.py` is skipped as a whole, 63 tests, and
-  `uv run pytest` still passes. On this machine the extra is installed and they run.
-  Seen 2026-10-06.
-
-
-- [phase 3] The project's commands take the OpenRouter key of the shell, not the key of
+- [phase 3] [owner] The project's commands take the OpenRouter key of the shell, not the key of
   `.env`. `Settings` in `config.py` reads `.env` through pydantic-settings, where an
   environment variable wins over the file. Read on 2026-10-06: the user variable
   `OPENROUTER_API_KEY` ends with `26a` and is the key of Jev; `.env` holds the project's

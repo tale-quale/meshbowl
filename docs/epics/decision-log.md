@@ -761,6 +761,18 @@ owner's notes. Extends ADR-129; lifts "No groups inside groups" of that design.)
 
 **Short:** Every model call of this project, a throwaway script of a brainstorming session included, uses the key in `.env`, which ends with `8c8`; the user environment variable `OPENROUTER_API_KEY` holds another key, which ends with `26a` and belongs to Jev and other work, and it wins over `.env` in `Settings`, so it is cleared in the same shell call before any command that can call a model, and the ending is checked first; the rule is in `CLAUDE.md`; the owner's instruction, 2026-10-06. The first trial of ADR-134, 1,974 calls for $0.0193, was paid from the wrong key. Rejected: nothing was weighed against it; a change of the code so that `.env` wins is not designed, and the fact waits in `TODO.md ## Discovered`.
 
+### ADR-139 — `canon run` prints the drop counts of the keywords · accepted
+
+**Short:** Decided by the model: `_print_canon` prints one more line after the `keywords:` line, always in a run that is not a dry run, with the five counts of ADR-128 that `CanonCounters` already holds: empty, too long, repeated, equal to a name, over the cap. Rejected: storing the counts in the database (a schema change that no reader asks for).
+
+### ADR-140 — The cap of 15 keywords stays in two places, held together by a test · dropped
+
+**Short:** Decided by the model (Jev 0.69): nothing changes; the comment in `configs/keywords.yaml` and the epic already say that the canon run reads the cap from `MAX_KEYWORDS_PER_ITEM`, and a test fails when the two numbers differ, so a change in one place cannot go unseen. Rejected: removing the line from the file; making the canon run read the file.
+
+### ADR-141 — `scikit-learn` joins the `dev` group, and the tests of `keywords build` always run · accepted
+
+**Short:** Decided by the model (Jev 0.72): `scikit-learn` also joins the `dev` dependency group in `pyproject.toml`, so `uv run pytest` always runs the 63 tests of `tests/test_keywords.py`, and the skip of the module is removed; the `embed` extra keeps its line. Rejected: leaving the skip (the test gate of `CLAUDE.md` then passes with 63 tests not run).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
