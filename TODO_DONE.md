@@ -1673,3 +1673,17 @@ Search it by keyword and read only the matching item. Never read it whole.
   `public` is at `0011`, `canon_v6.llm_calls` has the column `paid_attempts`, and
   `CHANGELOG.md` has the entry with the test count.
 
+- [x] **[phase 3]** The `qwen/qwen3.7-flash` price row says where it stops being valid
+  (ADR-152). It waits on no other item. Facts: `docs/epics/llm-layer.md`, "The price row".
+  - `configs/models.yaml`: a comment above the row `qwen/qwen3.7-flash`. It says that the
+    row is valid below 32,000 prompt tokens, that Alibaba bills 0.1 / 0.4 with cache read
+    0.02 from 32,000 prompt tokens and 0.2 / 0.8 with cache read 0.04 from 256,000, that
+    the table holds no such price (ADR-152), and the date of the reading
+  - read the three values again on the day of the build from
+    `https://openrouter.ai/api/v1/models/qwen/qwen3.7-flash/endpoints`, which calls no
+    model: the field `overrides` of the `pricing` of the Alibaba row. A live value that
+    differs is the one written, and the paragraph of the epic follows
+  - no number of a row, no code and no test changes, and this item makes no model call
+  **Done when:** the comment is in the file, the four checks of `CLAUDE.md` pass, and
+  `CHANGELOG.md` has the entry.
+

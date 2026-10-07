@@ -304,7 +304,9 @@ them moves a bill.
   `canonicalizer`, 3,036 for `canonicalizer_retry`, 163 for `group_namer` and 432 for
   `group_judge`. More channels give more calls of the same size, so only a stage that
   puts many items into one prompt can reach the limit. The row is valid below 32,000
-  prompt tokens, and a comment on it says so.
+  prompt tokens, and a comment on it in `configs/models.yaml` says so. The three values
+  of each limit were read again when the comment was written, on the same day, and were
+  the same.
 - **A field `discount`**: 0.3 on the DeepInfra row of `deepseek/deepseek-v4.1-flash` and
   0.5 on the rows of Google AI Studio. Calls to both were billed the listed price to the
   last digit, so the field does not change the bill of this project.

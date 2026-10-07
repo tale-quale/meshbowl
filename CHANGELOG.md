@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-10-07 — The `qwen/qwen3.7-flash` price row says where it stops being valid
+
+ADR-152. Facts in `docs/epics/llm-layer.md`, "The price row". No model was called.
+
+- `configs/models.yaml` has a comment above the row `qwen/qwen3.7-flash`. The row is valid
+  below 32,000 prompt tokens. From 32,000 prompt tokens Alibaba bills 0.1 / 0.4 with cache
+  read 0.02, and from 256,000 it bills 0.2 / 0.8 with cache read 0.04. The table holds no
+  such price (ADR-152).
+- The values were read again on the day of the build, from the field `overrides` of the
+  `pricing` of the Alibaba row of
+  `https://openrouter.ai/api/v1/models/qwen/qwen3.7-flash/endpoints`. That request calls
+  no model and sends no key. Every value was the one the epic already holds, so the epic
+  gained one sentence that says so and no number changed.
+- No number of a row, no code and no test changed.
+
+789 tests pass, as before, and 2 are deselected. `mypy src/meshbowl` exits 0 and both ruff
+checks pass.
+
 ## 2026-10-07 — A retried call stores the sum of its attempts, in one row
 
 ADR-150, which amends ADR-065 and one assumption of ADR-146. Design in

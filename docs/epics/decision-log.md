@@ -713,39 +713,6 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 **Short:** The table keeps `in`, `out` and `cached`, and the three kinds of price the live list also holds are not added: a cache write price (no measured call was charged one), the higher prices Alibaba bills for `qwen/qwen3.7-flash` from 32,000 and from 256,000 prompt tokens (the largest prompt of about 10,500 stored paid calls has 3,036 tokens), and the field `discount` (calls to both providers that show one were billed the listed price to the last digit); a comment on the `qwen/qwen3.7-flash` row says it is valid below 32,000 prompt tokens, and the check of ADR-146 is the guard; the owner's choice, 2026-10-07. Rejected: the prices by prompt size added to the table now (a new price rule in code and more numbers kept by hand, for no call made today; the real bill is the same either way, and only the dry run and the ceiling of a stage not built yet would be right one run earlier).
 
-The facts and their numbers are in `docs/epics/llm-layer.md`, "The price row". From the
-`## Discovered` entry of 2026-10-07.
-
-**Understanding.**
-
-- The price table gets no new kind of price.
-- The live list shows three kinds the table cannot hold, and none touches a call made
-  today.
-- The table does not change what OpenRouter bills: it decides the logged cost and when
-  the ceiling stops a run.
-- More channels give more calls of the same size, not larger prompts. The canonicalizer
-  sends one post per call.
-- Success: the limit of the row is written where the price is, and the entry is closed.
-- Not a goal: prices by prompt size in code, a cache write price, a use of `discount`.
-
-**Assumptions.**
-
-- Only `qwen/qwen3.7-flash` has prices by prompt size, among the six models the table
-  prices for a pinned provider.
-- The comment of the file that says no row holds a cache write price stays.
-- `discount` is recorded in the epic and not in the config file.
-- The prompt size of the editor is not decided here. The comment on the row is what the
-  builder of that stage reads.
-
-**Risks.** A later stage that sends prompts of 32,000 tokens or more to Qwen3.7 Flash has
-a ceiling and a dry run up to 3.3 times too low on its first run, and 6.7 times from
-256,000 tokens; the check names the pair after that run. If Alibaba starts to charge the
-write price, the input of a first call costs 27% more, and the check names it only when
-the whole pair moves more than 5%.
-
-*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Follows
-ADR-146 and ADR-147.)*
-
 ### ADR-153 — `canon probe` charges every call of the chunk that crosses the ceiling · accepted
 
 **Short:** `Probe._charge` adds every result of a chunk to the dollar ceiling and to the billed check, also the results after the one that crosses the ceiling, and the run stops after that chunk as before; so the `cost $` line of a stopped run equals the sum of its three arms, and the billed check holds every call that is in the file; the epic and the docstring already said so, and `canon run` and `keywords build` already charge every call they keep; the owner's choice, 2026-10-07. Rejected: leaving the code and correcting the docstring (the calls are paid and are in the file, so the cost line of a stopped run would stay up to 23 calls low, and the billed check of ADR-146 would compare a part of the run).
