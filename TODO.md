@@ -69,13 +69,6 @@
   is missing values the corpus actually needs, which is the question ADR-064 left open.
 
 
-- [phase 3] The price row of `deepseek/deepseek-v4-flash-0731` is 0.01 / 1.28 and matches
-  no live endpoint its stages pin — `configs/models.yaml`. Read on 2026-10-07 from the
-  endpoint list: DeepInfra is 0.06 / 0.18 with cache read 0.015, and OpenInference is
-  0.0198 / 1.408 with cache read 0.0198. The comment above the row gives OpenInference as
-  0.0198 / 1.664, read on 2026-10-04. No built stage uses the row (ADR-115).
-
-
 - [phase 3] The live endpoint list holds prices the table has no place for. Read on
   2026-10-07. Alibaba lists a "cache write" price for `qwen/qwen3.7-flash`, 0.038, above
   its `in` of 0.03, and 0.2 for `qwen/qwen3.8-flash`. It lists two more rows for

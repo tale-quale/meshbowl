@@ -815,6 +815,10 @@ lacks its earlier attempts and cannot be repaired.
 *(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Amends
 ADR-065, and the assumption of ADR-146 that a row holds the bill of one attempt.)*
 
+### ADR-151 — The `deepseek/deepseek-v4-flash-0731` price row is not corrected now · dropped
+
+**Short:** No work on the row 0.01 in / 1.28 out, which matches neither endpoint its stages pin: read live on 2026-10-07, DeepInfra is 0.06 / 0.18 with cache read 0.015 and OpenInference is 0.0198 / 1.408 with cache read 0.0198, and the out price of OpenInference was 1.664 on 2026-10-04; no built stage uses the row, its three stages hold a placeholder model (ADR-113), and since ADR-146 a run names a wrong row on its first use; ADR-115 stands, with its comment in `configs/models.yaml` unchanged, and a new command that calls a model must print the billed check itself; the owner's choice, 2026-10-07. Rejected: the row set to the DeepInfra price (output priced 7.8 times too low, and the ceiling with it, when OpenInference answers); the row set to the higher number of the two (a DeepInfra call logged up to 7.8 times too high, and its pair named on every run).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
