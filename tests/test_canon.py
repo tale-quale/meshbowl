@@ -1288,6 +1288,31 @@ async def test_an_item_with_no_keyword_starts_no_second_call_and_is_counted(
     assert keyword_try_counts(report) == (0, 0, 0, 0)
 
 
+async def test_a_mixed_keyword_starts_no_second_call_and_the_run_counts_it(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """One keyword is repaired and one stays mixed, in every post of the run (ADR-143)."""
+    written = ("технологии", "s" + "вязь", "и" + "i" + "-агенты")
+    fake = StagedProvider(
+        FakeAnswer(content=answer(news_item(FIRST_SENTENCE, keywords=written))),
+        FakeAnswer(content=VERIFIED_SECOND),
+    )
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+
+    lines = await canon_run(capsys)
+
+    assert fake.stages() == [STAGE] * FIXTURE_POSTS
+    assert await stored_keywords(loaded) == [["технологии", "связь"]] * FIXTURE_POSTS
+    assert lines[2] == (
+        f"keyword drops: 0 empty, 0 too long, {FIXTURE_POSTS} mixed, 0 repeated, 0 names, "
+        f"0 over the cap; {FIXTURE_POSTS} repaired"
+    )
+    assert NO_SECOND_TRY_LINE in lines
+
+
 async def test_three_reasons_on_one_post_still_start_one_call(loaded: AsyncSession) -> None:
     """A bad quote, a translated sentence and Latin keywords: one post, one second call."""
     first = answer(news_item(ENGLISH_SENTENCE, fragment=QUOTE_IN_NO_POST, keywords=LATIN_KEYWORDS))
@@ -1996,14 +2021,16 @@ def test_the_keywords_line_prints_the_mean_and_the_items_with_none(
 
 
 def test_the_drops_line_stands_after_the_keywords_line(capsys: pytest.CaptureFixture[str]) -> None:
-    """One count per drop rule of ADR-128, in the order the rules run (ADR-139)."""
+    """One count per drop rule, in the order the rules run (ADR-139), then the repairs (ADR-143)."""
     report = CanonReport(
         counters=CanonCounters(
             keywords_empty=1,
             keywords_too_long=2,
+            keywords_mixed=3,
             keywords_repeated=30,
             keywords_named=4,
             keywords_over_cap=5,
+            keywords_repaired=21,
         )
     )
 
@@ -2011,7 +2038,10 @@ def test_the_drops_line_stands_after_the_keywords_line(capsys: pytest.CaptureFix
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].startswith("keywords: ")
-    assert lines[2] == "keyword drops: 1 empty, 2 too long, 30 repeated, 4 names, 5 over the cap"
+    assert lines[2] == (
+        "keyword drops: 1 empty, 2 too long, 3 mixed, 30 repeated, 4 names, 5 over the cap; "
+        "21 repaired"
+    )
 
 
 def test_the_drops_line_is_printed_when_nothing_was_dropped(
@@ -2020,8 +2050,8 @@ def test_the_drops_line_is_printed_when_nothing_was_dropped(
     _print_canon(CanonReport(), dry_run=False)
 
     assert (
-        "keyword drops: 0 empty, 0 too long, 0 repeated, 0 names, 0 over the cap"
-        in capsys.readouterr().out.splitlines()
+        "keyword drops: 0 empty, 0 too long, 0 mixed, 0 repeated, 0 names, 0 over the cap; "
+        "0 repaired" in capsys.readouterr().out.splitlines()
     )
 
 

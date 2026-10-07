@@ -224,22 +224,24 @@ In `parse_items`, in this order:
 
 1. **Normal form.** NFKC, casefold, `ё` to `е`, one space between words, a `#` in front
    removed, then the punctuation of the entity table stripped from both ends, with the
-   curly double quotes added. `+` and `#` at the end stay: `c++`, `c#`.
+   curly double quotes added. `+` and `#` at the end stay: `c++`, `c#`. Last, the repair
+   of mixed words (ADR-143, "Mixed words" below). A keyword the repair changed is counted.
 2. **Empty or long.** An empty keyword is dropped. One over 64 characters is dropped and
    counted.
-3. **Repeats.** The first place wins.
-4. **Names.** A keyword equal to a name of the same item of kind `company`, `product` or
+3. **Mixed.** A keyword that still holds a mixed word is dropped and counted (ADR-143).
+4. **Repeats.** The first place wins.
+5. **Names.** A keyword equal to a name of the same item of kind `company`, `product` or
    `person` is dropped and counted. Both sides are compared in the normal form of step 1.
    A name of kind `other` drops nothing: the model files words like «ИИ» there.
-5. **The cap.** The first 15 are kept and the rest counted. This guards against a broken
+6. **The cap.** The first 15 are kept and the rest counted. This guards against a broken
    answer. The prompt names no such limit.
 
 An item with no keyword left is kept and counted.
 
 ### Mixed words
 
-ADR-143, ADR-144. Confirmed by the owner on 2026-10-07. **Designed, not built.** The five
-steps above are the code of today; this section says what changes.
+ADR-143, ADR-144. Confirmed by the owner on 2026-10-07. Built 2026-10-07: the six steps
+above hold the repair and the drop, and this section says what they are.
 
 The model sometimes writes one word in two scripts: «sвязь», «aэропорт», «алibaba». Each
 is its own keyword beside the right word. Measured on `canon_v6`: 16 keywords on 24 items,
@@ -263,13 +265,15 @@ and a letter the table does not hold stays. With equal counts nothing is swapped
 | Sound-alike | Latin to Russian only | `s` → «с», `l` → «л» |
 
 The repair is in the normal form, so it also holds for the name a keyword is compared
-with in step 4, and a repaired keyword equal to an earlier one of the item is a repeat.
+with in step 5, and a repaired keyword equal to an earlier one of the item is a repeat.
 
-**The drop** is a new step between "empty or long" and "repeats": a keyword that still
+**The drop** is step 3, between "empty or long" and "repeats": a keyword that still
 holds a mixed word is dropped and counted. A mixed keyword never starts a second call.
 
 **The report.** `CanonCounters` gains two counts, and the `keyword drops:` line prints
-them: the keywords dropped as mixed, and the keywords the repair changed.
+them: the keywords dropped as mixed, and the keywords the repair changed. A keyword is
+counted as repaired when the repair changed its text, whatever a later step does with it.
+So a keyword that is changed and still mixed is in both counts, and a name is in neither.
 
 ```
 keyword drops: 1 empty, 2 too long, 3 mixed, 30 repeated, 4 names, 5 over the cap; 21 repaired
@@ -348,17 +352,17 @@ only:
 ```
 1836 post(s): 1836 called, 0 cached, 1571 items (0.86 per post)
 keywords: 6.11 per item, 3 items with none; fragment mismatches: 2 (99.9% verified); dropped entities: 0
-keyword drops: 1 empty, 2 too long, 30 repeated, 4 names, 5 over the cap
+keyword drops: 1 empty, 2 too long, 3 mixed, 30 repeated, 4 names, 5 over the cap; 21 repaired
 second try: 107 posts (3 for language, 5 for keywords), 104 accepted; 1 sentence still not Russian, 2 items left with Latin keywords only
 schema total: 1571 items, 100.0% verified, 6.08 keywords per item
 ```
 
 - "Keywords per item" counts the keywords as stored, after the drops.
 - Every drop rule has its own counter in the report of the run: empty, over 64 characters,
-  repeat, name, past the first 15. The line `keyword drops:` prints the five, directly
-  after the `keywords:` line, in every run that is not a dry run (ADR-139, built
-  2026-10-07). Nothing is stored. The keywords the model wrote are the stored ones plus
-  the five counters.
+  mixed, repeat, name, past the first 15. The line `keyword drops:` prints the six, and
+  then the keywords the repair changed (ADR-143), directly after the `keywords:` line, in
+  every run that is not a dry run (ADR-139, built 2026-10-07). Nothing is stored. The
+  keywords the model wrote are the stored ones plus the six drop counters.
 - Migration `0006` creates the two tables in the live database.
 
 ### The corpus run, `canon_v6`
@@ -1250,7 +1254,7 @@ embedder's `embed` gains an optional instruction.
 | The model returns no keyword for an item | The item is kept and counted. It has no group |
 | The model returns 40 keywords | The first 15 are kept, the rest counted |
 | A keyword is a name of the same item | Dropped and counted, for the kinds `company`, `product`, `person` |
-| A word of a keyword mixes Latin and Russian letters | Designed, ADR-143: repaired by the letter table. Still mixed after that: dropped and counted |
+| A word of a keyword mixes Latin and Russian letters | ADR-143: repaired by the letter table. Still mixed after that: dropped and counted |
 | All keywords of an item are Latin, and the post is Russian | One second call for the post. If that answer does not win, the item stays as written and is counted |
 | The second call dies at the token cap | The first answer is stored. The run counts the failed second call (ADR-124) |
 | The second model writes 19 keywords with names among them | The same code applies: names are dropped, the first 15 stay |

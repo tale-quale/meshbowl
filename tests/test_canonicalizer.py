@@ -1091,14 +1091,18 @@ def test_an_item_without_the_keywords_field_is_kept_with_none() -> None:
 
 
 def test_merging_counters_adds_every_keyword_counter() -> None:
-    total = canon.CanonCounters(keywords_named=1, items_latin_keywords=1)
+    total = canon.CanonCounters(
+        keywords_named=1, items_latin_keywords=1, keywords_mixed=1, keywords_repaired=1
+    )
     total.merge(
         canon.CanonCounters(
             keywords_empty=1,
             keywords_too_long=2,
+            keywords_mixed=8,
             keywords_repeated=3,
             keywords_named=4,
             keywords_over_cap=5,
+            keywords_repaired=9,
             items_without_keywords=6,
             items_latin_keywords=7,
         )
@@ -1107,12 +1111,147 @@ def test_merging_counters_adds_every_keyword_counter() -> None:
     assert total == canon.CanonCounters(
         keywords_empty=1,
         keywords_too_long=2,
+        keywords_mixed=9,
         keywords_repeated=3,
         keywords_named=5,
         keywords_over_cap=5,
+        keywords_repaired=10,
         items_without_keywords=6,
         items_latin_keywords=8,
     )
+
+
+# ----------------------------------------------------------- mixed words (ADR-143)
+# A mixed word is written as its parts, one script per literal, so the letter of the
+# other script can be seen. The expected text is checked to hold one script per word.
+
+TWO_SCRIPTS_SIDE_BY_SIDE = re.compile("[a-z][а-я]|[а-я][a-z]")
+
+
+def repair_counts(counters: canon.CanonCounters) -> tuple[int, int]:
+    """Keywords the repair changed, and keywords dropped as still mixed."""
+    return counters.keywords_repaired, counters.keywords_mixed
+
+
+@pytest.mark.parametrize(
+    ("written", "stored"),
+    [
+        pytest.param("c" + "вязь", "связь", id="a Latin look-alike in a Russian word"),
+        pytest.param("америк" + "a", "америка", id="at the end of the word"),
+        pytest.param("россовы" + "e" + " фигуры", "россовые фигуры", id="the first of two words"),
+        pytest.param("dr" + "а" + "m", "dram", id="a Russian look-alike in a Latin word"),
+        pytest.param("s" + "вязь", "связь", id="s in a Russian word"),
+        pytest.param("l" + "едяные пещеры", "ледяные пещеры", id="l in a Russian word"),
+        pytest.param("S" + "УДЕБНАЯ практика", "судебная практика", id="after the casefold"),
+        pytest.param("Ё" + "lka", "elka", id="after yo becomes ye"),
+        pytest.param("«" + "a" + "эропорт».", "аэропорт", id="after the edges are stripped"),
+    ],
+)
+def test_a_mixed_word_gives_up_the_script_with_fewer_letters(written: str, stored: str) -> None:
+    assert TWO_SCRIPTS_SIDE_BY_SIDE.search(stored) is None
+    assert canon.normalize_keyword(written) == stored
+
+    keywords, counters = keywords_of(written)
+
+    assert keywords == (stored,)
+    assert repair_counts(counters) == (1, 0)
+
+
+def test_s_and_l_are_never_written_for_a_russian_letter() -> None:
+    """In a word that is mostly Latin, «с» looks like `c` and «л» looks like nothing."""
+    assert canon.normalize_keyword("musi" + "с") == "music"
+
+    stays_mixed = "ba" + "л" + "ance"
+    keywords, counters = keywords_of(stays_mixed, "технологии")
+
+    assert canon.normalize_keyword(stays_mixed) == stays_mixed
+    assert keywords == ("технологии",)
+    assert repair_counts(counters) == (0, 1)
+
+
+def test_a_letter_outside_the_table_stays_and_the_keyword_is_dropped_and_counted() -> None:
+    written = "кол" + "abor" + "ация"
+
+    keywords, counters = keywords_of("технологии", written)
+
+    # `a` and `o` are swapped, `b` and `r` have no pair.
+    assert canon.normalize_keyword(written) == "кола" + "b" + "о" + "r" + "ация"
+    assert keywords == ("технологии",)
+    # Counted as repaired too: the repair changed its text before the drop.
+    assert repair_counts(counters) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["и" + "i" + "-агенты", "ac" + "ро"],
+    ids=["one letter of each script", "two of each, all in the table"],
+)
+def test_equal_counts_of_the_two_scripts_swap_nothing(written: str) -> None:
+    keywords, counters = keywords_of(written, "технологии")
+
+    assert canon.normalize_keyword(written) == written
+    assert keywords == ("технологии",)
+    assert repair_counts(counters) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "written", ["ai-агенты", "sim-карты", "3d-печать", "it и связь", "web3игры"]
+)
+def test_a_keyword_with_one_script_per_word_comes_out_unchanged(written: str) -> None:
+    """A hyphen, a digit or a space ends a word, so nothing here is mixed."""
+    keywords, counters = keywords_of(written)
+
+    assert canon.normalize_keyword(written) == written
+    assert keywords == (written,)
+    assert counters == canon.CanonCounters()
+
+
+def test_a_repaired_keyword_equal_to_an_earlier_one_is_counted_as_a_repeat() -> None:
+    keywords, counters = keywords_of("связь", "технологии", "s" + "вязь", "c" + "вязь")
+
+    assert keywords == ("связь", "технологии")
+    assert counters.keywords_repeated == 2
+    assert repair_counts(counters) == (2, 0)
+
+
+def test_a_repaired_keyword_equal_to_a_name_of_the_item_is_dropped_as_a_name() -> None:
+    keywords, counters = keywords_of(
+        "транспорт",
+        "a" + "эропорт",
+        entities=({"name": "Аэропорт", "kind": "company", "role": "subject"},),
+    )
+
+    assert keywords == ("транспорт",)
+    assert counters.keywords_named == 1
+    assert repair_counts(counters) == (1, 0)
+
+
+def test_the_repair_also_holds_for_the_name_a_keyword_is_compared_with() -> None:
+    keywords, counters = keywords_of(
+        "транспорт",
+        "аэропорт",
+        entities=({"name": "A" + "эропорт", "kind": "company", "role": "subject"},),
+    )
+
+    assert keywords == ("транспорт",)
+    assert counters.keywords_named == 1
+    # Only a keyword is counted as repaired, never a name.
+    assert repair_counts(counters) == (0, 0)
+
+
+def test_the_mixed_drop_stands_after_too_long_and_before_repeats() -> None:
+    mixed = "и" + "i" + "-агенты"
+    mixed_and_too_long = "и" + "i" + "я" * canon.MAX_KEYWORD_CHARS
+
+    keywords, counters = keywords_of(mixed_and_too_long, mixed, mixed)
+
+    assert keywords == ()
+    assert counters.keywords_too_long == 1
+    assert counters.keywords_mixed == 2
+    assert counters.keywords_repeated == 0
+    assert counters.items_without_keywords == 1
+    # A dropped keyword is not a Latin keyword: the keyword check sees what is left.
+    assert counters.items_latin_keywords == 0
 
 
 # --------------------------------------------------------- the keyword check (ADR-128)

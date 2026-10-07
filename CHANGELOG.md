@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-10-07 — A word of a keyword in two scripts is repaired or dropped
+
+ADR-143. Design in `docs/epics/keywords-and-groups.md`, "Mixed words". The model sometimes
+writes one word in two scripts, like «sвязь» with a Latin `s`. Code now repairs such a
+word when it reads the answer, and drops the keyword when the word stays mixed. The prompt
+did not change, so the cached answers stay valid.
+
+- **The repair** is the last part of the normal form of a keyword. In a word with a Latin
+  and a Russian letter, the script with fewer letters gives way. Look-alike letters are
+  swapped in both directions; `s` and `l` become «с» and «л» only. A letter outside the
+  table stays. With equal counts nothing is swapped.
+- **The drop** is a new step between "empty or long" and "repeats": a keyword that still
+  holds a mixed word is dropped and counted.
+- **The report.** `CanonCounters` holds two more counts, and the line of `canon run` is now
+  `keyword drops: 1 empty, 2 too long, 3 mixed, 30 repeated, 4 names, 5 over the cap; 21 repaired`.
+  The numbers show the format only. A keyword is counted as repaired when the repair
+  changed its text, whatever a later step does with it. So a keyword that is changed and
+  still mixed is in both counts.
+- A mixed keyword starts no second call, and the keyword check did not change.
+- 23 new tests: 22 in `tests/test_canonicalizer.py`, the list of "Mixed words (ADR-143)" in
+  the epic, and one run through the command in `tests/test_canon.py`. Three older tests
+  follow the new line and the two new counters.
+- The epic: the six numbered steps hold the repair and the drop, and the section no longer
+  says "Designed, not built".
+
+No stored keyword changed: `canon_v6` and `public` are as they were. The replay that proves
+the fix on the corpus is the next item (ADR-144).
+
+742 tests pass, and 2 are deselected.
+
 ## 2026-10-07 — The parents of `canon_v6`: 13 parents, 97 groups, and the file for the owner
 
 ADR-134, ADR-135, ADR-136. Design in `docs/epics/keywords-and-groups.md`, "The run on

@@ -102,6 +102,18 @@ MAX_KEYWORDS_PER_ITEM = 15
 #: files short words for a whole field there, and those are subjects (ADR-128).
 _NAME_KINDS = ("company", "product", "person")
 
+#: A word of a keyword: a run of letters, so a hyphen, a digit or a space ends it (ADR-143).
+_WORD = re.compile(r"[^\W\d_]+")
+
+#: The look-alike pairs of ADR-143, Latin and Russian in the same order. The Russian side
+#: is escaped on purpose: these are the glyphs no reader can tell from the Latin ones.
+_LOOK_ALIKE_LATIN = "aceopxy"
+_LOOK_ALIKE_RUSSIAN = "асеорху"
+#: Look-alike letters are swapped in both directions. ``s`` and ``l`` only sound like
+#: their Russian letters, U+0441 and U+043B, so they go to Russian and never back.
+_TO_RUSSIAN = str.maketrans(_LOOK_ALIKE_LATIN + "sl", _LOOK_ALIKE_RUSSIAN + "сл")
+_TO_LATIN = str.maketrans(_LOOK_ALIKE_RUSSIAN, _LOOK_ALIKE_LATIN)
+
 
 # ------------------------------------------------------------------------------ schema
 
@@ -393,9 +405,13 @@ class CanonCounters:
     #: Keywords dropped, one counter per rule, in the order the rules run (ADR-128).
     keywords_empty: int = 0
     keywords_too_long: int = 0
+    #: A word still in two scripts after the repair (ADR-143).
+    keywords_mixed: int = 0
     keywords_repeated: int = 0
     keywords_named: int = 0
     keywords_over_cap: int = 0
+    #: Keywords whose text the repair of mixed words changed, kept or not. Not a drop.
+    keywords_repaired: int = 0
     #: Items kept with no keyword left.
     items_without_keywords: int = 0
     #: Items whose keywords hold no Cyrillic letter, for a post that has one (ADR-128).
@@ -409,9 +425,11 @@ class CanonCounters:
         self.dropped_proposals += other.dropped_proposals
         self.keywords_empty += other.keywords_empty
         self.keywords_too_long += other.keywords_too_long
+        self.keywords_mixed += other.keywords_mixed
         self.keywords_repeated += other.keywords_repeated
         self.keywords_named += other.keywords_named
         self.keywords_over_cap += other.keywords_over_cap
+        self.keywords_repaired += other.keywords_repaired
         self.items_without_keywords += other.items_without_keywords
         self.items_latin_keywords += other.items_latin_keywords
 
@@ -608,12 +626,51 @@ def normalize_keyword(keyword: str) -> str:
     """The normal form of a keyword, which is the text ``keywords`` is keyed on (ADR-128).
 
     NFKC, casefold, ``ё`` to ``е``, one space between words, a ``#`` in front removed,
-    then the edge punctuation stripped from both ends. It merges two spellings of one
-    word and nothing beyond that. No dictionary form is computed: a phrase reduced word
-    by word stops agreeing.
+    then the edge punctuation stripped from both ends, then the repair of mixed words
+    (ADR-143). It merges two spellings of one word and nothing beyond that. No dictionary
+    form is computed: a phrase reduced word by word stops agreeing.
     """
+    return _WORD.sub(_repair_word, _unrepaired_keyword(keyword))
+
+
+def _unrepaired_keyword(keyword: str) -> str:
+    """The normal form without its last part, so a caller can see what the repair changed."""
     text = unicodedata.normalize("NFKC", keyword).casefold().replace("ё", "е")
     return normalize_whitespace(text).removeprefix("#").strip(_KEYWORD_EDGE_PUNCTUATION)
+
+
+def _script_counts(word: str) -> tuple[int, int]:
+    """The Latin letters ``a`` to ``z`` and the Russian letters U+0430 to U+044F of a word.
+
+    The word is already casefolded, with ``ё`` turned to ``е``. A letter of any other
+    script counts for neither side.
+    """
+    latin = sum("a" <= char <= "z" for char in word)
+    russian = sum("а" <= char <= "я" for char in word)
+    return latin, russian
+
+
+def _repair_word(match: re.Match[str]) -> str:
+    """One word of a keyword, with the script that has fewer letters giving way (ADR-143).
+
+    Each letter of the smaller script that the table holds is swapped, and a letter the
+    table does not hold stays, so the word can stay mixed. With equal counts nothing is
+    swapped: there is no telling which script the model meant.
+    """
+    word = match.group()
+    latin, russian = _script_counts(word)
+    if not latin or not russian or latin == russian:
+        return word
+    return word.translate(_TO_RUSSIAN if latin < russian else _TO_LATIN)
+
+
+def _has_mixed_word(keyword: str) -> bool:
+    """True when a word of a keyword in its normal form holds letters of both scripts."""
+    for word in _WORD.findall(keyword):
+        latin, russian = _script_counts(word)
+        if latin and russian:
+            return True
+    return False
 
 
 def normalize_proposed_slug(slug: str) -> str:
@@ -906,20 +963,28 @@ def _parse_keywords(
 ) -> tuple[str, ...]:
     """The keywords of one item, limited here because the schema limits nothing (ADR-128).
 
-    Five steps in a fixed order, and every drop has its own counter: the normal form; an
-    empty keyword and one over ``MAX_KEYWORD_CHARS`` go; a repeat goes, the first place
-    wins; a keyword equal to a company, a product or a person of the same item goes; the
-    first ``MAX_KEYWORDS_PER_ITEM`` stay. An item with no keyword left is kept and
-    counted.
+    Six steps in a fixed order, and every drop has its own counter: the normal form; an
+    empty keyword and one over ``MAX_KEYWORD_CHARS`` go; one that still holds a word in
+    two scripts goes (ADR-143); a repeat goes, the first place wins; a keyword equal to a
+    company, a product or a person of the same item goes; the first
+    ``MAX_KEYWORDS_PER_ITEM`` stay. An item with no keyword left is kept and counted.
+
+    A keyword is counted as repaired when the repair changed its text, whatever a later
+    step does with it.
     """
     kept: list[str] = []
     seen: set[str] = set()
     for entry in _as_sequence(raw):
-        keyword = normalize_keyword(_as_text(entry))
+        written = _unrepaired_keyword(_as_text(entry))
+        keyword = _WORD.sub(_repair_word, written)
+        if keyword != written:
+            counters.keywords_repaired += 1
         if not keyword:
             counters.keywords_empty += 1
         elif len(keyword) > MAX_KEYWORD_CHARS:
             counters.keywords_too_long += 1
+        elif _has_mixed_word(keyword):
+            counters.keywords_mixed += 1
         elif keyword in seen:
             counters.keywords_repeated += 1
         else:

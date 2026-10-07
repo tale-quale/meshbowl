@@ -1490,3 +1490,24 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the file is committed, the numbers are in `CHANGELOG.md`, and no stop
   rule fired.
 
+- [x] **[phase 3]** A word of a keyword in two scripts is repaired or dropped (ADR-143).
+  It waits on no other item. Design: `docs/epics/keywords-and-groups.md`, "Mixed words".
+  - `normalize_keyword` in `pipeline/canonicalizer.py`: the repair is the last part of the
+    normal form. The word, the mixed word, the rule of the smaller script, the tie and the
+    two parts of the letter table are those of the section, letter for letter
+  - `_parse_keywords`: a keyword that still holds a mixed word is dropped, after "empty or
+    long" and before "repeats"
+  - `CanonCounters` gains two counts, summed like the others: keywords dropped as mixed,
+    and keywords the repair changed. A keyword is counted as repaired when the repair
+    changed its text, whatever a later step does with it
+  - `_print_canon` in `cli.py`: the line becomes
+    `keyword drops: <n> empty, <n> too long, <n> mixed, <n> repeated, <n> names, <n> over the cap; <n> repaired`
+  - a mixed keyword starts no second call, and `_check_keywords` is not changed
+  - tests: those of "Testing", "Mixed words (ADR-143)" in the epic, and the tests of the
+    `keyword drops:` line of ADR-139 follow the new line
+  - the epic: the section loses "Designed, not built", the numbered steps of "What code
+    does with the keywords of one item" hold the repair and the new drop, and the row of
+    "Errors and edge cases" loses "Designed"
+  **Done when:** the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry
+  with the test count.
+
