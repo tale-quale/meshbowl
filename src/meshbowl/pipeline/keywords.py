@@ -1,10 +1,11 @@
 """``keywords build``: the groups of keywords, computed from nothing at every build.
 
-Design in ``docs/epics/keywords-and-groups.md``, "Step 2 — groups"; the decisions are
-ADR-125 and ADR-129. The keywords themselves are written by the canon run
-(:mod:`meshbowl.pipeline.canon`). This module reads no post and changes no item.
+Design in ``docs/epics/keywords-and-groups.md``, "Step 2 — groups" and "Step 4 — parents
+and merged groups"; the decisions are ADR-125, ADR-129 and ADR-134 to ADR-136. The
+keywords themselves are written by the canon run (:mod:`meshbowl.pipeline.canon`). This
+module reads no post and changes no item.
 
-Four rules govern a build.
+Five rules govern a build.
 
 **Every build starts from nothing.** There is no "what was built before": the same
 keywords and the same settings give the same groups on one machine. A group that only
@@ -22,7 +23,15 @@ vector changes the label (ADR-101).
 
 **The parts that compute take arrays and need no database.** :func:`centred`,
 :func:`group_points`, :func:`groups_of_item` and :func:`measure` are pure, which is where
-the clustering rules are tested.
+the clustering rules are tested. So are the three parts of the parents: :func:`propose`,
+:func:`keep` and :func:`merge_same_names`.
+
+**A parent is computed and then checked by a model.** The tree of the head is cut once
+more, wider, and the groups that fall into one cluster are a proposal. The judge reads
+each proposal twice, with the groups in opposite order, and a group stays only when
+neither answer puts it outside. So the same keywords and the same settings give the same
+groups only with the same model answers: a failed judge call means no parent, and with no
+parent there is no merge.
 
 ``scikit-learn`` is imported inside :func:`cluster` and nowhere else. It comes with the
 ``embed`` extra, like the embedding model.
@@ -34,7 +43,7 @@ import hashlib
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from itertools import batched
@@ -50,8 +59,14 @@ from sqlalchemy import BigInteger, cast, column, delete, select, update, values
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.config import EMBEDDING_DIM
-from meshbowl.db.models import Keyword, KeywordGroup, KeywordGroupMember, NewsKeyword
-from meshbowl.llm.base import LLMProvider, LLMRequest, parse_answer
+from meshbowl.db.models import (
+    Keyword,
+    KeywordGroup,
+    KeywordGroupMember,
+    KeywordParent,
+    NewsKeyword,
+)
+from meshbowl.llm.base import LLMProvider, LLMRequest, LLMResult, parse_answer
 from meshbowl.llm.log import record_calls
 from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
 from meshbowl.pipeline.embedder import (
@@ -93,6 +108,33 @@ NAME_SCHEMA: dict[str, Any] = {
     "properties": {"label_ru": {"type": "string"}},
 }
 
+JUDGE_STAGE = "group_judge"
+"""The key under ``stages:`` in ``configs/models.yaml`` that checks a proposal."""
+
+_JUDGE_INSTRUCTIONS = """\
+The input is several groups of topic keywords from a news archive, numbered from 1. Each
+group is a list of its most used keywords, most used first. A computation put these groups
+together as sub-sections of one section of a news site. Check that. The test: a reader who
+asks for a digest of the section expects the news of every group in it. A section as wide
+as "technology", "society", "business", "culture" or "internet" is too wide: it is not a
+common section. In "outside", give the numbers of the groups that do not belong to one such
+section with the others. Give an empty list when all of them belong together. When the
+groups share no such section, give all the numbers. In "label_ru", name the common section
+of the groups that stay: a Russian label of one to three words, or an empty string when
+none stay.\
+"""
+# The wording of the epic, word for word, as it was tried (ADR-135).
+
+JUDGE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["outside", "label_ru"],
+    "properties": {
+        "outside": {"type": "array", "items": {"type": "integer"}},
+        "label_ru": {"type": "string"},
+    },
+}
+
 
 # ------------------------------------------------------------------------------ config
 
@@ -121,6 +163,17 @@ class Checks:
 
 
 @dataclass(frozen=True, slots=True)
+class ParentSettings:
+    """The ``parents:`` block (ADR-134). ``cut`` is fitted; ``judge_keywords`` is fixed."""
+
+    #: The cosine distance at which the tree of the head is cut once more. Above
+    #: ``groups.cut``, so a group falls whole into one of the wider clusters.
+    cut: float
+    #: How many of a group's keywords the judge reads: the most used ones.
+    judge_keywords: int
+
+
+@dataclass(frozen=True, slots=True)
 class KeywordsConfig:
     """Everything in ``configs/keywords.yaml``."""
 
@@ -131,12 +184,22 @@ class KeywordsConfig:
     vector_instruction: str
     groups: GroupSettings
     checks: Checks
+    parents: ParentSettings
+
+    def __post_init__(self) -> None:
+        # At the same cut a proposal could never hold two groups, and under it a group
+        # would not fall whole into one wider cluster.
+        if self.parents.cut <= self.groups.cut:
+            raise ValueError(
+                f"configs/keywords.yaml: parents.cut {self.parents.cut} "
+                f"must be above groups.cut {self.groups.cut}"
+            )
 
     @classmethod
     def load(cls, path: Path | None = None) -> KeywordsConfig:
         raw = yaml.safe_load((path or KEYWORDS_CONFIG).read_text(encoding="utf-8"))
         try:
-            groups, checks = raw["groups"], raw["checks"]
+            groups, checks, parents = raw["groups"], raw["checks"], raw["parents"]
             return cls(
                 max_per_item=int(raw["max_per_item"]),
                 vector_instruction=str(raw["vector_instruction"]),
@@ -150,6 +213,10 @@ class KeywordsConfig:
                     min_items_with_group=float(checks["min_items_with_group"]),
                     max_main_group_share=float(checks["max_main_group_share"]),
                     min_groups=int(checks["min_groups"]),
+                ),
+                parents=ParentSettings(
+                    cut=float(parents["cut"]),
+                    judge_keywords=int(parents["judge_keywords"]),
                 ),
             )
         except (KeyError, TypeError) as exc:
@@ -294,6 +361,174 @@ def _centre(points: Vectors, weights: Vectors) -> Vectors:
     mean: Vectors = (points * weights[:, None]).sum(axis=0)
     norm = float(np.linalg.norm(mean))
     return mean if norm == 0.0 else mean / norm
+
+
+# ----------------------------------------------------------------------------- parents
+
+
+def propose(points: Vectors, grouping: Grouping, cut: float) -> list[tuple[int, ...]]:
+    """Step 9 of a build: the groups that fall into one cluster at the wider ``cut``.
+
+    The head is clustered once more, over the same centred vectors. A group is placed by
+    the keywords that formed it: they sit in one cluster of the first cut, and
+    average-linkage clusters nest, so the group falls whole into one wider cluster. A
+    keyword that joined a group places nothing. A wider cluster that holds at least two
+    groups is a proposal.
+
+    Each proposal lists its groups by number, and the proposals come in the order of
+    their first group's number.
+    """
+    head = [position for position, inside in enumerate(grouping.in_head) if inside]
+    wider_of: dict[int, int] = {}
+    for position, wider in zip(head, cluster(points[head], cut), strict=True):
+        if grouping.from_head[position]:
+            wider_of.setdefault(grouping.group_of[position], wider)
+    together: dict[int, list[int]] = {}
+    for group in sorted(wider_of):
+        together.setdefault(wider_of[group], []).append(group)
+    return sorted(tuple(groups) for groups in together.values() if len(groups) >= 2)
+
+
+def judge_orders(
+    groups: Sequence[int], item_counts: Sequence[int]
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """The two orders one proposal is asked in (step 10).
+
+    Order 1 lists the groups by item count, largest first, ties by group number. Order 2
+    is the reverse. ``item_counts`` is indexed by group number.
+    """
+    first = tuple(sorted(groups, key=lambda group: (-item_counts[group], group)))
+    return first, first[::-1]
+
+
+def judge_request(groups: Sequence[Sequence[str]]) -> LLMRequest:
+    """The judge call for one proposal in one order: each group's most used keywords.
+
+    The groups are numbered from 1 in the order given, with a blank line between them.
+    No group name is in it: the judge reads the keywords alone.
+    """
+    blocks = (
+        "\n".join([f"Group {number}:", *keywords])
+        for number, keywords in enumerate(groups, start=1)
+    )
+    return LLMRequest(
+        stage=JUDGE_STAGE,
+        system=_JUDGE_INSTRUCTIONS,
+        user="\n\n".join(blocks),
+        schema=JUDGE_SCHEMA,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Judgement:
+    """One answer of the judge, with its numbers turned back into group numbers."""
+
+    #: The groups the answer puts outside the common section.
+    outside: frozenset[int]
+    #: The name of the common section, with one space between words. Blank when none.
+    label: str
+
+
+def read_judgement(content: str, order: Sequence[int]) -> Judgement | None:
+    """The answer to a proposal that was asked in ``order``, or ``None`` when unusable.
+
+    The judge numbers the groups from 1 as it read them, so number ``n`` is
+    ``order[n - 1]``. A number that names no group is ignored.
+    """
+    answer = parse_answer(content, JUDGE_SCHEMA)
+    if not answer.ok or not isinstance(answer.payload, dict):
+        return None
+    outside = frozenset(
+        order[number - 1] for number in answer.payload["outside"] if 1 <= number <= len(order)
+    )
+    return Judgement(outside=outside, label=" ".join(str(answer.payload["label_ru"]).split()))
+
+
+@dataclass(frozen=True, slots=True)
+class Parent:
+    """At least two groups under one name. Groups by number, in rising order."""
+
+    label: str
+    groups: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """What the two answers make of one proposal (step 11)."""
+
+    #: ``None`` when fewer than two groups stay, or when both labels are blank.
+    parent: Parent | None
+    #: True when the two answers put different groups outside.
+    differ: bool
+
+
+def keep(groups: Sequence[int], first: Judgement, second: Judgement) -> Verdict:
+    """Step 11: a group stays when neither answer lists it as outside.
+
+    A proposal with at least two groups that stay is a parent. Its name is the label of
+    answer 1, or of answer 2 when the first is blank. When both are blank the proposal
+    gives no parent, and that is not a failure.
+    """
+    stay = tuple(
+        group
+        for group in sorted(groups)
+        if group not in first.outside and group not in second.outside
+    )
+    label = first.label or second.label
+    parent = Parent(label=label, groups=stay) if len(stay) >= 2 and label else None
+    return Verdict(parent=parent, differ=first.outside != second.outside)
+
+
+def same_name(name: str) -> str:
+    """What two names are compared by: casefolded, with one space between words."""
+    return " ".join(name.split()).casefold()
+
+
+def merge_same_names(
+    parents: Sequence[Parent], names: Sequence[str | None]
+) -> tuple[list[Parent], dict[int, int]]:
+    """Step 12: inside one parent, groups with the same name become one group.
+
+    ``names`` is indexed by group number. Returns the parents that are left, and for
+    each group that was merged away the group that took its place: the one with the
+    lowest number among those of its name. A group with no name is never merged. A
+    parent left with one group is not returned, so that group has no parent. Groups with
+    one name under different parents, or under none, are left as they are.
+    """
+    into: dict[int, int] = {}
+    left: list[Parent] = []
+    for parent in parents:
+        first_of: dict[str, int] = {}
+        kept: list[int] = []
+        for group in sorted(parent.groups):
+            name = names[group]
+            key = same_name(name) if name else ""
+            if key and key in first_of:
+                into[group] = first_of[key]
+                continue
+            if key:
+                first_of[key] = group
+            kept.append(group)
+        if len(kept) >= 2:
+            left.append(Parent(label=parent.label, groups=tuple(kept)))
+    return left, into
+
+
+def merged_grouping(grouping: Grouping, into: Mapping[int, int]) -> Grouping:
+    """The grouping after the merge: a keyword of a merged group is in the group that
+    took it. Group numbers keep their meaning, so the numbers merged away are unused."""
+    return replace(
+        grouping,
+        group_of=tuple(into.get(number, number) for number in grouping.group_of),
+        groups=grouping.groups - len(into),
+    )
+
+
+def shared_names(names: Iterable[str | None]) -> tuple[int, int]:
+    """How many names have more than one carrier, and how many carriers have such a name."""
+    counts = Counter(same_name(name) for name in names if name)
+    shared = [count for count in counts.values() if count > 1]
+    return len(shared), sum(shared)
 
 
 # ----------------------------------------------------------------------- an item's groups
@@ -662,19 +897,49 @@ class BuildReport:
     names_failed: int = 0
     #: Groups that were not asked about, because the dollar ceiling was reached first.
     names_not_asked: int = 0
-    #: Names that more than one group carries.
-    names_repeated: int = 0
     cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
     budget_exceeded: bool = False
 
+    # The parents (ADR-134 to ADR-136). ``groups`` above counts the groups at the cut,
+    # before the merge; ``measures`` is counted on the groups as written, after it.
+    parents_cut: float = 0.0
+    proposals: int = 0
+    #: Parents written, and the groups in them: both after the merge.
+    parents: int = 0
+    parent_groups: int = 0
+    #: Proposals whose two answers put different groups outside.
+    answers_differ: int = 0
+    #: Groups that became part of another group of the same name.
+    merged_away: int = 0
+    #: Names that more than one parent carries, and the parents that carry one.
+    parent_names_shared: int = 0
+    parents_sharing: int = 0
+    #: Names that more than one group still carries, and the groups that carry one.
+    group_names_shared: int = 0
+    groups_sharing: int = 0
+    #: Judge calls that reached the model, and those that failed or gave no usable answer.
+    judge_calls: int = 0
+    judge_calls_failed: int = 0
+    #: Proposals with no verdict because a call failed, and because of the ceiling.
+    proposals_failed: int = 0
+    proposals_not_asked: int = 0
+    judge_duration_s: float = 0.0
+
+    @property
+    def groups_left(self) -> int:
+        """The groups as written, after the merge."""
+        return self.groups - self.merged_away
+
     @property
     def ok(self) -> bool:
-        """False when a check fails, a name failed, the ceiling stopped the build or a
-        vector was unusable. The work done is committed in every case."""
+        """False when a check fails, a name or a judge call failed, the ceiling stopped
+        the build or a vector was unusable. The work done is committed in every case."""
         return (
             self.bad_reason is None
             and self.measures.passes(self.checks)
             and not self.names_failed
+            and not self.proposals_failed
+            and not self.proposals_not_asked
             and not self.budget_exceeded
         )
 
@@ -713,12 +978,43 @@ def name_request(keywords: Sequence[str]) -> LLMRequest:
     )
 
 
-class Build:
-    """Runs one build: clean, embed, centre, head, cluster, join, write, name, check.
+def _members_of(grouping: Grouping) -> dict[int, list[int]]:
+    """The positions of each group's keywords, by group number, in the order of the build."""
+    members: dict[int, list[int]] = {}
+    for position, number in enumerate(grouping.group_of):
+        if number != NO_GROUP:
+            members.setdefault(number, []).append(position)
+    return members
 
-    The local model is loaded only when a keyword needs a vector. The naming calls go
-    through the provider it is given, which the command wraps in the cache, so a group
-    whose most used keywords did not change is named for free.
+
+def _items_of(in_use: _InUse, grouping: Grouping) -> dict[int, set[int]]:
+    """The items that carry a keyword of each group, by group number."""
+    items: dict[int, set[int]] = {}
+    for news_id, positions in in_use.items.items():
+        for position in positions:
+            number = grouping.group_of[position]
+            if number != NO_GROUP:
+                items.setdefault(number, set()).add(news_id)
+    return items
+
+
+def _most_used(in_use: _InUse, positions: Sequence[int], limit: int) -> list[str]:
+    """The ``limit`` most used keywords among ``positions``; ties in code-point order."""
+    ranked = sorted(positions, key=lambda position: (-in_use.item_counts[position], position))
+    return [in_use.texts[position] for position in ranked[:limit]]
+
+
+class Build:
+    """Runs one build: clean, embed, centre, head, cluster, join, write, name; then the
+    parents: propose, judge, keep, merge, write; then check.
+
+    The local model is loaded only when a keyword needs a vector. The naming calls and
+    the judge calls go through the provider it is given, which the command wraps in the
+    cache. So a group whose most used keywords did not change is named for free, and a
+    proposal whose two prompts did not change is judged for free.
+
+    Between the write of the groups and the write of the parents the database holds the
+    new groups with no parent and no merge. Nothing may read the tables then.
     """
 
     def __init__(
@@ -747,7 +1043,10 @@ class Build:
 
     async def run(self) -> BuildReport:
         report = BuildReport(
-            label=self._vectoriser.label, cut=self._config.groups.cut, checks=self._config.checks
+            label=self._vectoriser.label,
+            cut=self._config.groups.cut,
+            checks=self._config.checks,
+            parents_cut=self._config.parents.cut,
         )
         report.deleted = await self._clean()
 
@@ -761,16 +1060,39 @@ class Build:
             return report
 
         started = self._clock()
-        grouping = group_points(centred(in_use.vectors), in_use.item_counts, self._config.groups)
-        group_ids = await self._write(in_use, grouping)
+        points = centred(in_use.vectors)
+        grouping = group_points(points, in_use.item_counts, self._config.groups)
+        members, items = _members_of(grouping), _items_of(in_use, grouping)
+        group_ids = await self._write(in_use, grouping, members, items)
         report.groups, report.head = grouping.groups, grouping.head
         report.head_inside, report.joined = grouping.head_inside, grouping.joined
-        report.measures = _measure_grouping(grouping, in_use.items.values())
         report.group_duration_s = self._clock() - started
 
         started = self._clock()
-        await self._name(in_use, grouping, group_ids, report)
+        names = await self._name(in_use, members, group_ids, report)
         report.name_duration_s = self._clock() - started
+
+        started = self._clock()
+        proposals = propose(points, grouping, self._config.parents.cut)
+        report.proposals = len(proposals)
+        item_counts = [len(items.get(number, ())) for number in range(grouping.groups)]
+        judged = await self._judge(in_use, members, item_counts, proposals, report)
+        parents, into = merge_same_names(judged, names)
+        merged = merged_grouping(grouping, into)
+        await self._write_parents(in_use, merged, group_ids, parents, into)
+        report.judge_duration_s = self._clock() - started
+
+        report.parents = len(parents)
+        report.parent_groups = sum(len(parent.groups) for parent in parents)
+        report.merged_away = len(into)
+        report.parent_names_shared, report.parents_sharing = shared_names(
+            parent.label for parent in parents
+        )
+        report.group_names_shared, report.groups_sharing = shared_names(
+            name for number, name in enumerate(names) if number not in into
+        )
+        # The checks are counted on the groups as written, after the merge.
+        report.measures = _measure_grouping(merged, in_use.items.values())
         return report
 
     async def _clean(self) -> int:
@@ -781,30 +1103,27 @@ class Build:
         await self._session.commit()
         return count
 
-    async def _write(self, in_use: _InUse, grouping: Grouping) -> list[int]:
-        """Replace every row of the two group tables in one transaction.
+    async def _write(
+        self,
+        in_use: _InUse,
+        grouping: Grouping,
+        members: Mapping[int, Sequence[int]],
+        items: Mapping[int, set[int]],
+    ) -> list[int]:
+        """Replace every row of the group tables in one transaction (step 7).
 
-        Returns the new ``keyword_groups.id`` of each group, by group number. The ids
-        come from the sequence, so they are new at every build.
+        The parents of the build before go here too, so a build that finds none leaves
+        none. Returns the new ``keyword_groups.id`` of each group, by group number. The
+        ids come from the sequence, so they are new at every build.
         """
-        members: list[list[int]] = [[] for _ in range(grouping.groups)]
-        for position, number in enumerate(grouping.group_of):
-            if number != NO_GROUP:
-                members[number].append(position)
-        items_of: list[set[int]] = [set() for _ in range(grouping.groups)]
-        for news_id, positions in in_use.items.items():
-            for position in positions:
-                number = grouping.group_of[position]
-                if number != NO_GROUP:
-                    items_of[number].add(news_id)
-
         await self._session.execute(delete(KeywordGroupMember))
         await self._session.execute(delete(KeywordGroup))
+        await self._session.execute(delete(KeywordParent))
         now = self._moment()
         rows = [
             KeywordGroup(
                 keyword_count=len(members[number]),
-                item_count=len(items_of[number]),
+                item_count=len(items.get(number, ())),
                 created_at=now,
             )
             for number in range(grouping.groups)
@@ -825,50 +1144,172 @@ class Build:
         await self._session.commit()
         return [row.id for row in rows]
 
+    def _charge(self, result: LLMResult, report: BuildReport) -> None:
+        """Count one call of either stage against the dollar ceiling and in the report."""
+        try:
+            self._budget.charge(result.cost_usd)
+        except BudgetExceeded as exc:
+            report.budget_exceeded = True
+            log.warning("keywords_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
+        report.cost_usd = self._budget.spent
+        if not result.from_cache:
+            report.calls += 1
+
     async def _name(
-        self, in_use: _InUse, grouping: Grouping, group_ids: Sequence[int], report: BuildReport
-    ) -> None:
-        """Ask the model for each group's name, one call at a time.
+        self,
+        in_use: _InUse,
+        members: Mapping[int, Sequence[int]],
+        group_ids: Sequence[int],
+        report: BuildReport,
+    ) -> list[str | None]:
+        """Ask the model for each group's name, one call at a time (step 8).
 
         Every call gets an ``llm_calls`` row and counts against the dollar ceiling. A
         failed call leaves the name empty: the build counts it, and the next build asks
         again, because a failure is never cached. At the ceiling no further call starts.
+        Returns the name of each group, by group number, ``None`` where it has none.
         """
-        names: list[str] = []
+        names: list[str | None] = []
         for number, group_id in enumerate(group_ids):
             if report.budget_exceeded:
                 report.names_not_asked += 1
+                names.append(None)
                 continue
-            positions = [position for position, of in enumerate(grouping.group_of) if of == number]
-            # Most used first; ties in code-point order.
-            positions.sort(key=lambda position: (-in_use.item_counts[position], position))
-            request = name_request([in_use.texts[p] for p in positions[:NAMED_KEYWORDS]])
+            request = name_request(_most_used(in_use, members[number], NAMED_KEYWORDS))
             result = await self._provider.complete(request)
             await record_calls(self._session, [result], "keyword_groups", group_id)
-            try:
-                self._budget.charge(result.cost_usd)
-            except BudgetExceeded as exc:
-                report.budget_exceeded = True
-                log.warning(
-                    "keywords_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget)
-                )
-            report.cost_usd = self._budget.spent
-            if not result.from_cache:
-                report.calls += 1
+            self._charge(result, report)
 
             name = _name_of(result.content) if result.ok else None
+            names.append(name)
             if name is None:
                 report.names_failed += 1
                 log.warning("keywords_name_failed", group_id=group_id, error=result.error)
             else:
-                names.append(name)
                 if result.from_cache:
                     report.names_from_cache += 1
                 await self._session.execute(
                     update(KeywordGroup).where(KeywordGroup.id == group_id).values(label_ru=name)
                 )
             await self._session.commit()
-        report.names_repeated = sum(1 for count in Counter(names).values() if count > 1)
+        return names
+
+    async def _judge(
+        self,
+        in_use: _InUse,
+        members: Mapping[int, Sequence[int]],
+        item_counts: Sequence[int],
+        proposals: Sequence[tuple[int, ...]],
+        report: BuildReport,
+    ) -> list[Parent]:
+        """Ask the judge about each proposal twice, and keep what both answers keep
+        (steps 10 and 11).
+
+        The two calls of one proposal start together, and the proposals go one at a
+        time. Every call gets an ``llm_calls`` row with no ``ref_id``, because a rejected
+        proposal has no row to point at, and counts against the dollar ceiling. At the
+        ceiling no judge call starts. A proposal with a failed call, or one the ceiling
+        left unasked, gives no parent: the build counts it, and the next build asks
+        again.
+        """
+        limit = self._config.parents.judge_keywords
+        parents: list[Parent] = []
+        for groups in proposals:
+            words = {group: _most_used(in_use, members[group], limit) for group in groups}
+            first_words = [words[group][0] for group in groups]
+            if report.budget_exceeded:
+                report.proposals_not_asked += 1
+                log.warning(
+                    "keywords_proposal_not_judged", reason="the dollar ceiling", groups=first_words
+                )
+                continue
+            orders = judge_orders(groups, item_counts)
+            results = await self._provider.complete_many(
+                [judge_request([words[group] for group in order]) for order in orders]
+            )
+            await record_calls(self._session, results, "keyword_parents")
+            for result in results:
+                self._charge(result, report)
+                if not result.from_cache:
+                    report.judge_calls += 1
+            await self._session.commit()
+
+            first, second = (
+                read_judgement(result.content, order) if result.ok else None
+                for result, order in zip(results, orders, strict=True)
+            )
+            if first is None or second is None:
+                report.judge_calls_failed += (first is None) + (second is None)
+                report.proposals_failed += 1
+                log.warning(
+                    "keywords_proposal_not_judged",
+                    reason="a call failed",
+                    groups=first_words,
+                    errors=[result.error for result in results if not result.ok],
+                )
+                continue
+            verdict = keep(groups, first, second)
+            if verdict.differ:
+                report.answers_differ += 1
+            if verdict.parent is not None:
+                parents.append(verdict.parent)
+        return parents
+
+    async def _write_parents(
+        self,
+        in_use: _InUse,
+        merged: Grouping,
+        group_ids: Sequence[int],
+        parents: Sequence[Parent],
+        into: Mapping[int, int],
+    ) -> None:
+        """Write the merge and the parents in one transaction (step 13).
+
+        The members of a merged group move to the group that took it, the emptied rows
+        go, and the two counts of that group are counted again. Then the parents are
+        inserted and each of their groups gets its ``parent_id``.
+        """
+        if not parents and not into:
+            return
+        members, items = _members_of(merged), _items_of(in_use, merged)
+        for source, target in into.items():
+            await self._session.execute(
+                update(KeywordGroupMember)
+                .where(KeywordGroupMember.group_id == group_ids[source])
+                .values(group_id=group_ids[target])
+            )
+        if into:
+            await self._session.execute(
+                delete(KeywordGroup).where(
+                    KeywordGroup.id.in_([group_ids[source] for source in into])
+                )
+            )
+        for target in sorted(set(into.values())):
+            await self._session.execute(
+                update(KeywordGroup)
+                .where(KeywordGroup.id == group_ids[target])
+                .values(keyword_count=len(members[target]), item_count=len(items.get(target, ())))
+            )
+
+        now = self._moment()
+        rows = [
+            KeywordParent(
+                label_ru=parent.label,
+                group_count=len(parent.groups),
+                item_count=len(set().union(*(items.get(group, set()) for group in parent.groups))),
+                created_at=now,
+            )
+            for parent in parents
+        ]
+        self._session.add_all(rows)
+        await self._session.flush()
+        for row, parent in zip(rows, parents, strict=True):
+            await self._session.execute(
+                update(KeywordGroup)
+                .where(KeywordGroup.id.in_([group_ids[group] for group in parent.groups]))
+                .values(parent_id=row.id)
+            )
+        await self._session.commit()
 
 
 def _name_of(content: str) -> str | None:

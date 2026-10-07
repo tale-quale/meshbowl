@@ -16,6 +16,7 @@ always runs and is never skipped (ADR-141).
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import random
 import subprocess
@@ -40,6 +41,7 @@ from meshbowl.db.models import (
     Keyword,
     KeywordGroup,
     KeywordGroupMember,
+    KeywordParent,
     LLMCall,
     News,
     NewsKeyword,
@@ -66,18 +68,29 @@ from meshbowl.pipeline.keywords import (
     CutLine,
     CutSweep,
     CutSweepReport,
+    Grouping,
     GroupSettings,
     ItemGroups,
+    Judgement,
     KeywordsConfig,
     Measures,
+    Parent,
+    ParentSettings,
     best_cut,
     centred,
     cluster,
     group_points,
     groups_of_item,
     item_groups,
+    judge_orders,
+    judge_request,
+    keep,
     measure,
+    merge_same_names,
     name_request,
+    propose,
+    read_judgement,
+    shared_names,
     sweep_cuts,
 )
 from tests.conftest import FAKE_EMBEDDER_LABEL, FakeAnswer, FakeEmbedder, FakeProvider
@@ -96,13 +109,19 @@ EASY = Checks(min_items_with_group=0.6, max_main_group_share=0.5, min_groups=2)
 
 
 def config(
-    *, instruction: str = INSTRUCTION, cut: float = 0.80, checks: Checks = EASY
+    *,
+    instruction: str = INSTRUCTION,
+    cut: float = 0.80,
+    checks: Checks = EASY,
+    parents_cut: float = 0.90,
+    judge_keywords: int = 10,
 ) -> KeywordsConfig:
     return KeywordsConfig(
         max_per_item=15,
         vector_instruction=instruction,
         groups=GroupSettings(min_items=3, min_keywords=3, attach=0.40, cut=cut),
         checks=checks,
+        parents=ParentSettings(cut=parents_cut, judge_keywords=judge_keywords),
     )
 
 
@@ -431,6 +450,7 @@ def test_the_committed_config_holds_the_settings_of_the_design() -> None:
     assert committed.checks == Checks(
         min_items_with_group=0.85, max_main_group_share=0.40, min_groups=8
     )
+    assert committed.parents == ParentSettings(cut=0.815, judge_keywords=10)
     assert committed.vector_instruction == (
         "Instruct: Given a topic keyword of a news item, "
         "retrieve keywords that name the same topic area\nQuery: "
@@ -872,7 +892,8 @@ async def test_two_groups_with_one_name_are_reported_and_left_as_they_are(
 ) -> None:
     report = await build(stored, Namer({"кино": "Культура", "видеоигры": "Культура"})).run()
 
-    assert report.names_repeated == 1
+    assert (report.group_names_shared, report.groups_sharing) == (1, 2)
+    assert (report.proposals, report.merged_away) == (0, 0)
     assert report.ok
     names = (await stored.execute(select(KeywordGroup.label_ru))).scalars().all()
     assert names == ["Культура", "Культура"]
@@ -909,6 +930,7 @@ async def test_a_database_with_one_head_keyword_gets_no_group_and_fails_the_chec
     report = await build(committing_session, namer).run()
 
     assert (report.groups, report.head, namer.calls) == (0, 1, 0)
+    assert (report.proposals, report.parents) == (0, 0)
     assert report.measures == Measures(items=3, items_with_group=0, largest_main_group=0, groups=0)
     assert not report.ok
     assert await groups_by_text(committing_session) == {}
@@ -1114,7 +1136,7 @@ REAL_LABEL = "Qwen/Qwen3-Embedding-0.6B@97b0c614be4d"
 LOADING_LINE = f"loading {REAL_LABEL} (the first run downloads about 1.2 GB)"
 
 
-async def test_the_command_prints_the_four_report_lines_and_exits_zero(
+async def test_the_command_prints_the_five_report_lines_and_exits_zero(
     stored: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run_command_over(stored, monkeypatch)
@@ -1125,7 +1147,9 @@ async def test_the_command_prints_the_four_report_lines_and_exits_zero(
     assert lines[0] == LOADING_LINE
     assert lines[1].startswith("keywords: 10 in use, 1 deleted, 10 embedded on cpu, ")
     assert lines[2:] == [
-        "groups: 2 at cut 0.80, 6 of 8 head keywords inside, 1 more joined, 0 names used twice",
+        "groups: 2 at cut 0.80, 6 of 8 head keywords inside, 1 more joined",
+        "parents: 0 proposed at cut 0.900, 0 kept with 0 groups, 0 with two different answers; "
+        "0 groups merged away, 2 left; 0 names shared by 0 parents, 0 names shared by 0 groups",
         "items: 13 with keywords; with a group 76.9% ok; largest main group 38.5% ok; 2 groups ok",
         "model calls: 2 for $0.0001, 0 names from the cache",
     ]
@@ -1140,7 +1164,7 @@ async def test_a_failed_check_is_printed_and_gives_exit_code_one(
     assert await cmd_keywords_build(None, None, False) == 1
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[3] == (
+    assert lines[4] == (
         "items: 13 with keywords; with a group 76.9% FAILED; "
         "largest main group 38.5% ok; 2 groups FAILED"
     )
@@ -1198,7 +1222,9 @@ async def test_a_second_command_embeds_nothing_and_prints_no_loading_line(
     lines = capsys.readouterr().out.splitlines()
     assert lines == [
         "keywords: 10 in use, 0 deleted, 0 embedded",
-        "groups: 2 at cut 0.80, 6 of 8 head keywords inside, 1 more joined, 0 names used twice",
+        "groups: 2 at cut 0.80, 6 of 8 head keywords inside, 1 more joined",
+        "parents: 0 proposed at cut 0.900, 0 kept with 0 groups, 0 with two different answers; "
+        "0 groups merged away, 2 left; 0 names shared by 0 parents, 0 names shared by 0 groups",
         "items: 13 with keywords; with a group 76.9% ok; largest main group 38.5% ok; 2 groups ok",
         "model calls: 0 for $0.0000, 2 names from the cache",
     ]
@@ -1258,21 +1284,31 @@ def test_the_report_lines_read_as_the_design_shows_them(capsys: pytest.CaptureFi
         head=517,
         head_inside=402,
         joined=688,
-        measures=Measures(items=1560, items_with_group=1498, largest_main_group=268, groups=31),
+        measures=Measures(items=1560, items_with_group=1498, largest_main_group=268, groups=28),
         calls=4,
         names_from_cache=27,
-        names_repeated=1,
         cost_usd=Decimal("0.0001"),
+        parents_cut=0.815,
+        proposals=25,
+        parents=13,
+        parent_groups=33,
+        merged_away=3,
+        parent_names_shared=1,
+        parents_sharing=2,
+        group_names_shared=2,
+        groups_sharing=5,
     )
 
     _print_keywords(report)
 
     assert capsys.readouterr().out.splitlines() == [
         "keywords: 3412 in use, 12 deleted, 97 embedded on cpu, 41s",
-        "groups: 31 at cut 0.80, 402 of 517 head keywords inside, 688 more joined, "
-        "1 name used twice",
+        "groups: 31 at cut 0.80, 402 of 517 head keywords inside, 688 more joined",
+        "parents: 25 proposed at cut 0.815, 13 kept with 33 groups, 0 with two different "
+        "answers; 3 groups merged away, 28 left; 1 name shared by 2 parents, 2 names shared "
+        "by 5 groups",
         "items: 1560 with keywords; with a group 96.0% ok; largest main group 17.2% ok; "
-        "31 groups ok",
+        "28 groups ok",
         "model calls: 4 for $0.0001, 27 names from the cache",
     ]
 
@@ -1306,6 +1342,877 @@ def test_importing_the_command_does_not_import_scikit_learn() -> None:
     )
 
     assert subprocess.run([sys.executable, "-c", probe], check=False).returncode == 0
+
+
+# ------------------------------------------------------------------ parents: the parts
+
+
+def mix(parts: Mapping[int, float], own: int) -> list[float]:
+    """A unit vector with the given weight on each axis, and the rest on an axis of its own."""
+    vector = sum(
+        (weight * axis(number) for number, weight in parts.items()), np.zeros(EMBEDDING_DIM)
+    )
+    rest = 1.0 - sum(weight * weight for weight in parts.values())
+    return [float(number) for number in vector + math.sqrt(rest) * axis(own)]
+
+
+#: Three keywords near the games, on an axis of their own too: a second group of the
+#: area. Its average distance to `GAMES` is 0.5, between the two cuts below.
+CONSOLES = (mix({0: 0.55, 5: 0.7}, 40), mix({0: 0.55, 5: 0.7}, 41), mix({0: 0.55, 5: 0.7}, 42))
+#: Three keywords of another area: at distance 1.0 from every keyword above.
+FILMS = (leaning(1, 30), leaning(1, 31), leaning(1, 32))
+
+NARROW = GroupSettings(min_items=3, min_keywords=3, attach=0.40, cut=0.40)
+WIDE_CUT = 0.80
+
+
+def test_groups_that_fall_together_at_the_wider_cut_form_a_proposal() -> None:
+    """The games and the consoles fall together. The films are alone and form none."""
+    points = rows(*GAMES, *CONSOLES, *FILMS)
+    grouping = group_points(points, [3] * 9, NARROW)
+
+    assert grouping.group_of == (0, 0, 0, 1, 1, 1, 2, 2, 2)
+    assert propose(points, grouping, WIDE_CUT) == [(0, 1)]
+    # At the cut of the groups themselves nothing falls together.
+    assert propose(points, grouping, NARROW.cut) == []
+    # Wide enough for everything: one proposal of all three.
+    assert propose(points, grouping, 1.01) == [(0, 1, 2)]
+
+
+def test_proposals_come_in_the_order_of_their_first_groups_number() -> None:
+    series = (mix({1: 0.55, 6: 0.7}, 43), mix({1: 0.55, 6: 0.7}, 44), mix({1: 0.55, 6: 0.7}, 45))
+    points = rows(*FILMS, *GAMES, *series, *CONSOLES)
+
+    grouping = group_points(points, [3] * 12, NARROW)
+
+    assert grouping.groups == 4
+    assert propose(points, grouping, WIDE_CUT) == [(0, 2), (1, 3)]
+
+
+def test_a_keyword_that_joined_a_group_does_not_place_it() -> None:
+    """The first keyword sits with the films and is a joined member of the games group."""
+    points = rows(leaning(1, 33), *GAMES, *FILMS)
+    grouping = Grouping(
+        group_of=(0, 0, 0, 0, 1, 1, 1),
+        in_head=(True,) * 7,
+        from_head=(False, True, True, True, True, True, True),
+        groups=2,
+    )
+
+    # Placed by that keyword, the games group would fall into the cluster of the films.
+    assert propose(points, grouping, WIDE_CUT) == []
+
+
+def test_no_group_and_one_group_give_no_proposal() -> None:
+    points = rows(*GAMES, *MONEY)
+
+    assert propose(points, group_points(points, [5, 4, 3, 3, 3], SETTINGS), 0.95) == []
+    assert propose(points, group_points(points, [5, 4, 2, 1, 1], SETTINGS), 0.95) == []
+
+
+def test_the_first_order_is_by_item_count_and_the_second_is_its_reverse() -> None:
+    # Indexed by group number: group 4 has the most items, and groups 1 and 6 tie.
+    item_counts = [0, 7, 0, 0, 9, 0, 7]
+
+    first, second = judge_orders((1, 4, 6), item_counts)
+
+    assert first == (4, 1, 6)
+    assert second == (6, 1, 4)
+
+
+def test_the_judge_request_numbers_the_groups_and_names_none() -> None:
+    request = judge_request([["видеоигры", "игры"], ["консоли"]])
+
+    assert request.stage == "group_judge"
+    assert request.user == "Group 1:\nвидеоигры\nигры\n\nGroup 2:\nконсоли"
+    assert request.schema == kw.JUDGE_SCHEMA
+    assert "a reader who\nasks for a digest of the section expects the news of every group" in (
+        request.system
+    )
+    assert request.system.startswith("The input is several groups of topic keywords")
+    assert request.system.endswith("or an empty string when\nnone stay.")
+    assert all(ord(character) < 128 for character in request.system)
+
+
+def test_the_judge_stage_is_gemini_with_thinking_on() -> None:
+    routing = Routing.load()
+    judge = routing.stage(kw.JUDGE_STAGE)
+
+    assert (judge.model, judge.provider_order) == ("google/gemini-3.8-flash", ("google-ai-studio",))
+    assert (judge.allow_fallbacks, judge.structured_outputs) == (False, True)
+    assert (judge.temperature, judge.reasoning) == (0.0, True)
+    assert (judge.max_output_tokens, judge.timeout_s, judge.total_timeout_s) == (6000, 240, 240)
+    price = routing.prices[judge.model]
+    assert (price.input_per_mtok, price.output_per_mtok) == (Decimal("0.75"), Decimal("3.75"))
+
+
+def test_an_answer_is_read_in_the_order_it_was_asked_in() -> None:
+    order = (4, 1, 6)
+
+    answer = read_judgement('{"outside": [1, 3], "label_ru": "  Видеоигры \\n и  консоли "}', order)
+
+    assert answer == Judgement(outside=frozenset({4, 6}), label="Видеоигры и консоли")
+    # The same numbers in the other order name other groups.
+    assert read_judgement('{"outside": [1], "label_ru": ""}', order[::-1]) == Judgement(
+        outside=frozenset({6}), label=""
+    )
+
+
+def test_a_number_that_names_no_group_is_ignored() -> None:
+    answer = read_judgement('{"outside": [0, 2, 3, -1, 99], "label_ru": "Кино"}', (5, 8))
+
+    assert answer == Judgement(outside=frozenset({8}), label="Кино")
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", "{", '{"outside": []}', '{"outside": ["1"], "label_ru": "Кино"}', '{"label_ru": "Кино"}'],
+)
+def test_an_answer_that_breaks_the_schema_is_no_answer(content: str) -> None:
+    assert read_judgement(content, (0, 1)) is None
+
+
+def answered(*outside: int, label: str = "Видеоигры") -> Judgement:
+    return Judgement(outside=frozenset(outside), label=label)
+
+
+def test_a_group_that_one_answer_puts_outside_is_not_kept() -> None:
+    verdict = keep((1, 4, 6), answered(), answered(6))
+
+    assert verdict.parent == Parent(label="Видеоигры", groups=(1, 4))
+    assert verdict.differ
+    # Either answer is enough, and two that agree do not differ.
+    assert keep((1, 4, 6), answered(4), answered()).parent == Parent("Видеоигры", (1, 6))
+    agreed = keep((6, 4, 1), answered(6), answered(6))
+    assert (agreed.parent, agreed.differ) == (Parent("Видеоигры", (1, 4)), False)
+
+
+def test_a_proposal_with_one_group_left_gives_no_parent() -> None:
+    assert keep((1, 4), answered(4), answered(4)).parent is None
+    assert keep((1, 4, 6), answered(1), answered(6)).parent is None
+    assert keep((1, 4), answered(1, 4, label=""), answered(1, 4, label="")).parent is None
+
+
+def test_the_name_is_that_of_answer_one_and_of_answer_two_when_the_first_is_blank() -> None:
+    assert keep((1, 4), answered(label="Игры"), answered(label="Видеоигры")).parent == Parent(
+        "Игры", (1, 4)
+    )
+    assert keep((1, 4), answered(label=""), answered(label="Видеоигры")).parent == Parent(
+        "Видеоигры", (1, 4)
+    )
+    blank = keep((1, 4), answered(label=""), answered(label=""))
+    assert (blank.parent, blank.differ) == (None, False)
+
+
+def test_groups_with_one_name_under_one_parent_become_the_lowest_of_them() -> None:
+    names = ["Кино", "Игровая индустрия", "Консоли", "Игровая индустрия", "игровая  ИНДУСТРИЯ"]
+
+    left, into = merge_same_names([Parent("Видеоигры", (1, 2, 3, 4))], names)
+
+    # Names that differ only by case and by spaces are one name.
+    assert into == {3: 1, 4: 1}
+    assert left == [Parent("Видеоигры", (1, 2))]
+
+
+def test_groups_with_one_name_under_different_parents_or_under_none_stay() -> None:
+    names = ["Разное", "Игры", "Разное", "Сериалы", "Разное"]
+
+    left, into = merge_same_names([Parent("Кино", (0, 3)), Parent("Видеоигры", (1, 2))], names)
+
+    assert into == {}
+    assert left == [Parent("Кино", (0, 3)), Parent("Видеоигры", (1, 2))]
+
+
+def test_a_parent_left_with_one_group_is_deleted() -> None:
+    names = ["Кибербезопасность", "Кибербезопасность", "Игры", "Консоли"]
+
+    left, into = merge_same_names(
+        [Parent("Кибербезопасность", (0, 1)), Parent("Видеоигры", (2, 3))], names
+    )
+
+    assert into == {1: 0}
+    assert left == [Parent("Видеоигры", (2, 3))]
+
+
+def test_a_group_with_no_name_stays_in_its_parent_and_is_never_merged() -> None:
+    left, into = merge_same_names([Parent("Видеоигры", (0, 1, 2))], [None, None, "Игры"])
+
+    assert into == {}
+    assert left == [Parent("Видеоигры", (0, 1, 2))]
+
+
+def test_shared_names_counts_the_names_and_their_carriers() -> None:
+    names = ["Игровая индустрия", "игровая индустрия", None, "Кино", "Кино", "Кино", "Наука"]
+
+    assert shared_names(names) == (2, 5)
+    assert shared_names([None, "Кино"]) == (0, 0)
+
+
+def test_the_settings_refuse_a_parents_cut_at_or_under_the_cut_of_the_groups(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match=r"parents\.cut 0\.8 must be above groups\.cut 0\.8"):
+        config(cut=0.80, parents_cut=0.80)
+    with pytest.raises(ValueError, match="must be above"):
+        config(cut=0.80, parents_cut=0.65)
+
+    raw = yaml.safe_load(kw.KEYWORDS_CONFIG.read_text(encoding="utf-8"))
+    raw["parents"]["cut"] = raw["groups"]["cut"]
+    path = tmp_path / "keywords.yaml"
+    path.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
+    with pytest.raises(ValueError, match="must be above"):
+        KeywordsConfig.load(path)
+
+    del raw["parents"]
+    path.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
+    with pytest.raises(ValueError, match="parents"):
+        KeywordsConfig.load(path)
+
+
+# ------------------------------------------------------------------ parents: the build
+
+GAME_FAMILY = ("игры", "видеоигры", "геймплей")
+CONSOLE_FAMILY = ("консоли", "приставки", "геймпады")
+ESPORT_FAMILY = ("киберспорт", "турниры", "чемпионаты")
+FILM_FAMILY = ("кино", "фильмы", "актеры")
+SERIES_FAMILY = ("сериалы", "сезоны", "эпизоды")
+
+#: Five groups in two families. Consoles and e-sports each share a part with the games,
+#: and the series share a part with the films. After the centring the two families point
+#: apart: each family is together at any cut from 1.0 to 1.39, with one more rare keyword
+#: too, and `family_config` cuts in the middle of that.
+FAMILY_VECTORS: dict[str, list[float]] = {
+    **{word: leaning(0, 100 + place) for place, word in enumerate(GAME_FAMILY)},
+    **{word: mix({0: 0.55, 5: 0.7}, 110 + place) for place, word in enumerate(CONSOLE_FAMILY)},
+    **{word: mix({0: 0.55, 7: 0.7}, 120 + place) for place, word in enumerate(ESPORT_FAMILY)},
+    **{word: leaning(1, 130 + place) for place, word in enumerate(FILM_FAMILY)},
+    **{word: mix({1: 0.55, 6: 0.7}, 140 + place) for place, word in enumerate(SERIES_FAMILY)},
+}
+
+#: One item per post, 19 in all. «геймплей» is on four items and the other two game words
+#: on five, so the games group has the most items and its keywords have an order.
+FAMILY_ITEMS: tuple[tuple[str, ...], ...] = (
+    *([GAME_FAMILY] * 4),
+    ("игры", "видеоигры"),
+    *([CONSOLE_FAMILY] * 4),
+    *([ESPORT_FAMILY] * 3),
+    *([FILM_FAMILY] * 4),
+    *([SERIES_FAMILY] * 3),
+)
+
+#: Group numbers follow the first keyword in code-point order: «актеры», «видеоигры»,
+#: «геймпады», «киберспорт», «сезоны».
+FAMILY_NAMES = {
+    "кино": "Кинематограф",
+    "игры": "Игровая индустрия",
+    "консоли": "Игровые консоли",
+    "киберспорт": "Киберспорт",
+    "сериалы": "Сериалы",
+}
+
+FAMILY_GROUPS = {
+    "Кинематограф": dict.fromkeys(FILM_FAMILY, True),
+    "Игровая индустрия": dict.fromkeys(GAME_FAMILY, True),
+    "Игровые консоли": dict.fromkeys(CONSOLE_FAMILY, True),
+    "Киберспорт": dict.fromkeys(ESPORT_FAMILY, True),
+    "Сериалы": dict.fromkeys(SERIES_FAMILY, True),
+}
+
+#: What the judge reads of each group with ten keywords: most used first, ties in
+#: code-point order.
+FILMS_READ = ["актеры", "кино", "фильмы"]
+SERIES_READ = ["сезоны", "сериалы", "эпизоды"]
+GAMES_READ = ["видеоигры", "игры", "геймплей"]
+CONSOLES_READ = ["геймпады", "консоли", "приставки"]
+ESPORTS_READ = ["киберспорт", "турниры", "чемпионаты"]
+
+Asked = list[list[str]]
+Answer = tuple[Sequence[int], str] | None
+
+
+def family_config(*, checks: Checks = EASY, judge_keywords: int = 10) -> KeywordsConfig:
+    return config(cut=0.50, parents_cut=1.20, checks=checks, judge_keywords=judge_keywords)
+
+
+def all_together(groups: Asked) -> Answer:
+    """Nothing is outside. The section is named after the family the groups are of."""
+    return (), "Кино" if any("кино" in group for group in groups) else "Видеоигры"
+
+
+class Judge(Namer):
+    """A fake that names groups like `Namer` and also answers the judge.
+
+    `verdict` gets the groups of one request, each as the keywords the judge read, in the
+    order asked. It returns the numbers to put outside and the label, or `None` for a
+    call that fails.
+    """
+
+    def __init__(
+        self,
+        verdict: Callable[[Asked], Answer] = all_together,
+        *,
+        names: Mapping[str, str] = FAMILY_NAMES,
+        failing: Sequence[str] = (),
+        usage: LLMUsage | None = None,
+        judge_usage: LLMUsage | None = None,
+    ) -> None:
+        super().__init__(names, failing=failing, usage=usage)
+        self._verdict = verdict
+        self._judge_usage = judge_usage
+        #: Every judge request that reached this fake, as the groups it listed.
+        self.asked: list[Asked] = []
+
+    @property
+    def naming_calls(self) -> int:
+        return self.calls - len(self.asked)
+
+    async def complete(self, request: LLMRequest) -> LLMResult:
+        if request.stage != kw.JUDGE_STAGE:
+            return await super().complete(request)
+        self.requests.append(request)
+        groups = [block.splitlines()[1:] for block in request.user.split("\n\n")]
+        self.asked.append(groups)
+        verdict = self._verdict(groups)
+        if verdict is None:
+            return self.result_for(request, FakeAnswer(content="", status="error", error="502"))
+        outside, label = verdict
+        answer = FakeAnswer(
+            content=json.dumps({"outside": list(outside), "label_ru": label}, ensure_ascii=False)
+        )
+        if self._judge_usage is not None:
+            answer.usage = self._judge_usage
+        return self.result_for(request, answer)
+
+
+@pytest_asyncio.fixture
+async def family(committing_session: AsyncSession) -> AsyncSession:
+    """The fixture posts with `FAMILY_ITEMS` on them."""
+    await load_snapshot(committing_session, Snapshot(CORPUS_ROOT / FIXTURE_SNAPSHOT))
+    await add_items(committing_session, FAMILY_ITEMS)
+    return committing_session
+
+
+def family_build(
+    session: AsyncSession,
+    provider: FakeProvider | CachedProvider | None = None,
+    *,
+    settings: KeywordsConfig | None = None,
+    max_usd: Decimal | None = None,
+) -> Build:
+    return build(
+        session,
+        provider or Judge(),
+        Loader(FakeEmbedder(EMBEDDER_CONFIG.label, vectors=FAMILY_VECTORS)),
+        settings=settings or family_config(),
+        max_usd=max_usd,
+    )
+
+
+async def parents_by_name(session: AsyncSession) -> dict[str, tuple[int, int, set[str | None]]]:
+    """Every parent by its name: `group_count`, `item_count` and the names of its groups."""
+    parents = (await session.execute(select(KeywordParent))).scalars().all()
+    groups = (await session.execute(select(KeywordGroup.parent_id, KeywordGroup.label_ru))).all()
+    return {
+        parent.label_ru: (
+            parent.group_count,
+            parent.item_count,
+            {name for parent_id, name in groups if parent_id == parent.id},
+        )
+        for parent in parents
+    }
+
+
+async def groups_with_no_parent(session: AsyncSession) -> set[str | None]:
+    found = await session.execute(
+        select(KeywordGroup.label_ru).where(KeywordGroup.parent_id.is_(None))
+    )
+    return set(found.scalars().all())
+
+
+async def test_a_build_writes_the_parents_and_gives_each_group_its_parent(
+    family: AsyncSession,
+) -> None:
+    report = await family_build(family).run()
+
+    assert await groups_by_text(family) == FAMILY_GROUPS
+    # 12 items carry a keyword of the three game groups, and 7 one of the two film groups.
+    assert await parents_by_name(family) == {
+        "Видеоигры": (3, 12, {"Игровая индустрия", "Игровые консоли", "Киберспорт"}),
+        "Кино": (2, 7, {"Кинематограф", "Сериалы"}),
+    }
+    assert await groups_with_no_parent(family) == set()
+    assert (report.groups, report.proposals) == (5, 2)
+    assert (report.parents, report.parent_groups, report.answers_differ) == (2, 5, 0)
+    assert (report.merged_away, report.groups_left) == (0, 5)
+    assert (report.parent_names_shared, report.group_names_shared) == (0, 0)
+    assert (report.judge_calls, report.calls) == (4, 9)
+    assert report.measures == Measures(
+        items=19, items_with_group=19, largest_main_group=5, groups=5
+    )
+    assert report.ok
+
+
+async def test_each_proposal_is_asked_twice_in_the_two_orders_with_keywords_and_no_name(
+    family: AsyncSession,
+) -> None:
+    judge = Judge()
+
+    await family_build(family, judge).run()
+
+    # The proposals go in the order of their first group's number, and the film group is
+    # group 0. Order 1 has the group with the most items first; order 2 is its reverse.
+    assert judge.asked == [
+        [FILMS_READ, SERIES_READ],
+        [SERIES_READ, FILMS_READ],
+        [GAMES_READ, CONSOLES_READ, ESPORTS_READ],
+        [ESPORTS_READ, CONSOLES_READ, GAMES_READ],
+    ]
+    judged = [request for request in judge.requests if request.stage == kw.JUDGE_STAGE]
+    assert judged[2].user.startswith("Group 1:\nвидеоигры\nигры\nгеймплей\n\nGroup 2:\nгеймпады")
+    # The names were given before the judge was asked, and none of them is in a request.
+    assert judge.naming_calls == 5
+    assert not any(name in request.user for request in judged for name in FAMILY_NAMES.values())
+
+
+async def test_the_judge_reads_the_most_used_keywords_of_each_group_up_to_the_setting(
+    family: AsyncSession,
+) -> None:
+    judge = Judge()
+
+    await family_build(family, judge, settings=family_config(judge_keywords=2)).run()
+
+    # «геймплей» is on four items, the other two game words on five.
+    assert judge.asked[2] == [GAMES_READ[:2], CONSOLES_READ[:2], ESPORTS_READ[:2]]
+    assert KeywordsConfig.load().parents.judge_keywords == 10
+
+
+async def test_every_judge_call_is_logged_against_the_parents_table_with_no_row(
+    family: AsyncSession,
+) -> None:
+    report = await family_build(family).run()
+
+    calls = (
+        (await family.execute(select(LLMCall).where(LLMCall.stage == kw.JUDGE_STAGE)))
+        .scalars()
+        .all()
+    )
+    assert len(calls) == report.judge_calls == 4
+    assert {(call.ref_table, call.ref_id) for call in calls} == {("keyword_parents", None)}
+    assert {call.model for call in calls} == {"google/gemini-3.8-flash"}
+    logged = (await family.execute(select(func.sum(LLMCall.cost_usd)))).scalar_one()
+    assert report.cost_usd == Decimal(str(logged))
+
+
+async def test_a_group_that_one_answer_puts_outside_gets_no_parent(family: AsyncSession) -> None:
+    def esports_outside_when_first(groups: Asked) -> Answer:
+        return ([1] if groups[0] == ESPORTS_READ else []), "Видеоигры и киберспорт"
+
+    report = await family_build(family, Judge(esports_outside_when_first)).run()
+
+    # The film family got the same label, so the parents are read by their groups.
+    parents = (
+        await family.execute(select(KeywordParent.group_count, KeywordParent.item_count))
+    ).all()
+    assert sorted(tuple(row) for row in parents) == [(2, 7), (2, 9)]
+    assert await groups_with_no_parent(family) == {"Киберспорт"}
+    assert (report.parents, report.parent_groups, report.answers_differ) == (2, 4, 1)
+    assert report.ok
+
+
+async def test_a_proposal_with_one_group_left_writes_no_parent(family: AsyncSession) -> None:
+    def series_outside(groups: Asked) -> Answer:
+        outside = [number for number, group in enumerate(groups, start=1) if group == SERIES_READ]
+        return outside, "Кино" if outside else "Видеоигры"
+
+    report = await family_build(family, Judge(series_outside)).run()
+
+    assert set(await parents_by_name(family)) == {"Видеоигры"}
+    assert await groups_with_no_parent(family) == {"Кинематограф", "Сериалы"}
+    assert (report.proposals, report.parents, report.answers_differ) == (2, 1, 0)
+    assert report.ok
+
+
+async def test_the_parent_takes_the_name_of_answer_one_and_of_answer_two_when_it_is_blank(
+    family: AsyncSession,
+) -> None:
+    def by_order(groups: Asked) -> Answer:
+        # The film family names itself in both orders; the game family only in order 2.
+        if groups[0] == FILMS_READ:
+            return (), "Кино"
+        if groups[0] == SERIES_READ:
+            return (), "Сериалы и кино"
+        return (), "" if groups[0] == GAMES_READ else "Игры"
+
+    await family_build(family, Judge(by_order)).run()
+
+    assert set(await parents_by_name(family)) == {"Кино", "Игры"}
+
+
+async def test_two_blank_labels_give_no_parent_and_are_not_a_failure(
+    family: AsyncSession,
+) -> None:
+    report = await family_build(family, Judge(lambda groups: ((), "  "))).run()
+
+    assert await parents_by_name(family) == {}
+    assert (report.proposals, report.parents) == (2, 0)
+    assert (report.proposals_failed, report.judge_calls_failed) == (0, 0)
+    assert report.ok
+
+
+MERGING_NAMES = {**FAMILY_NAMES, "консоли": "игровая  ИНДУСТРИЯ"}
+
+
+async def test_groups_with_one_name_under_one_parent_become_one_group(
+    family: AsyncSession,
+) -> None:
+    """The names differ only by case and by a space, and no model is asked about the merge."""
+    judge = Judge(names=MERGING_NAMES)
+
+    report = await family_build(family, judge).run()
+
+    groups = await groups_by_text(family)
+    assert set(groups) == {"Кинематограф", "Игровая индустрия", "Киберспорт", "Сериалы"}
+    # The keywords are united, and each keeps its `from_head`.
+    assert groups["Игровая индустрия"] == dict.fromkeys((*GAME_FAMILY, *CONSOLE_FAMILY), True)
+    rows_found = await family.execute(
+        select(
+            KeywordGroup.id,
+            KeywordGroup.label_ru,
+            KeywordGroup.keyword_count,
+            KeywordGroup.item_count,
+        ).order_by(KeywordGroup.id)
+    )
+    found = [tuple(row) for row in rows_found.all()]
+    first_id = found[0][0]
+    # The games group is group 1 and the consoles group 2: the lower number keeps its row
+    # and its name, and both counts are counted again.
+    assert found == [
+        (first_id, "Кинематограф", 3, 4),
+        (first_id + 1, "Игровая индустрия", 6, 9),
+        (first_id + 3, "Киберспорт", 3, 3),
+        (first_id + 4, "Сериалы", 3, 3),
+    ]
+    assert (await parents_by_name(family))["Видеоигры"] == (
+        2,
+        12,
+        {"Игровая индустрия", "Киберспорт"},
+    )
+    assert (report.groups, report.merged_away, report.groups_left) == (5, 1, 4)
+    assert (report.parents, report.parent_groups) == (2, 4)
+    assert (report.group_names_shared, report.groups_sharing) == (0, 0)
+    assert (judge.naming_calls, len(judge.asked)) == (5, 4)
+
+
+async def test_a_keyword_that_joined_keeps_its_flag_through_the_merge(
+    family: AsyncSession,
+) -> None:
+    """One more item carries a rare word near the consoles: it joins them, and moves with them."""
+    post_id = (await family.execute(select(Post.id).order_by(Post.id).limit(1))).scalar_one()
+    rare = Keyword(text="джойстики", created_at=NOW)
+    news = News(
+        post_id=post_id,
+        idx=1,
+        canonical_sentence="Вышел новый джойстик.",
+        content_sha256=hashlib.sha256(b"rare").hexdigest(),
+        created_at=NOW,
+    )
+    family.add_all([rare, news])
+    await family.flush()
+    family.add(NewsKeyword(news_id=news.id, keyword_id=rare.id, idx=0))
+    await family.commit()
+    vectors = {**FAMILY_VECTORS, "джойстики": mix({0: 0.5, 5: 0.75}, 150)}
+    loader = Loader(FakeEmbedder(EMBEDDER_CONFIG.label, vectors=vectors))
+
+    report = await build(family, Judge(names=MERGING_NAMES), loader, settings=family_config()).run()
+
+    merged = (await groups_by_text(family))["Игровая индустрия"]
+    assert merged == {**dict.fromkeys((*GAME_FAMILY, *CONSOLE_FAMILY), True), "джойстики": False}
+    assert (report.joined, report.merged_away) == (1, 1)
+
+
+async def test_groups_with_one_name_under_different_parents_stay(family: AsyncSession) -> None:
+    names = {**FAMILY_NAMES, "консоли": "Разное", "сериалы": "Разное"}
+
+    report = await family_build(family, Judge(names=names)).run()
+
+    assert report.merged_away == 0
+    assert (report.group_names_shared, report.groups_sharing) == (1, 2)
+    assert await parents_by_name(family) == {
+        "Видеоигры": (3, 12, {"Игровая индустрия", "Разное", "Киберспорт"}),
+        "Кино": (2, 7, {"Кинематограф", "Разное"}),
+    }
+    assert report.ok
+
+
+async def test_two_parents_with_one_name_are_reported_and_not_merged(
+    family: AsyncSession,
+) -> None:
+    report = await family_build(family, Judge(lambda groups: ((), "Развлечения"))).run()
+
+    parents = (await family.execute(select(KeywordParent.label_ru))).scalars().all()
+    assert parents == ["Развлечения", "Развлечения"]
+    assert (report.parent_names_shared, report.parents_sharing) == (1, 2)
+    assert report.ok
+
+
+async def test_the_group_of_a_deleted_parent_stays_with_no_parent(family: AsyncSession) -> None:
+    names = {**FAMILY_NAMES, "сериалы": "Кинематограф"}
+
+    report = await family_build(family, Judge(names=names)).run()
+
+    assert set(await parents_by_name(family)) == {"Видеоигры"}
+    groups = await groups_by_text(family)
+    assert groups["Кинематограф"] == dict.fromkeys((*FILM_FAMILY, *SERIES_FAMILY), True)
+    # The merged group stays, with no parent.
+    assert await groups_with_no_parent(family) == {"Кинематограф"}
+    assert (report.merged_away, report.parents, report.parent_groups) == (1, 1, 3)
+
+
+async def test_the_checks_are_counted_after_the_merge(family: AsyncSession) -> None:
+    """Five groups with 5 of 19 items in the largest; merged, four groups with 9 of 19."""
+    bars = Checks(min_items_with_group=0.6, max_main_group_share=0.40, min_groups=5)
+
+    apart = await family_build(family, settings=family_config(checks=bars)).run()
+    merged = await family_build(
+        family, Judge(names=MERGING_NAMES), settings=family_config(checks=bars)
+    ).run()
+
+    assert apart.measures == Measures(items=19, items_with_group=19, largest_main_group=5, groups=5)
+    assert apart.ok
+    assert merged.measures == Measures(
+        items=19, items_with_group=19, largest_main_group=9, groups=4
+    )
+    assert not merged.measures.no_group_too_large(bars)
+    assert not merged.measures.enough_groups(bars)
+    assert not merged.ok
+
+
+async def test_a_second_build_of_the_same_data_asks_the_judge_nothing(
+    family: AsyncSession, tmp_path: Path
+) -> None:
+    judge = Judge(names=MERGING_NAMES)
+    provider = CachedProvider(judge, routing=Routing.load(), root=tmp_path, concurrency=4)
+
+    first = await family_build(family, provider).run()
+    parents_before = await parents_by_name(family)
+    ids_before = set((await family.execute(select(KeywordParent.id))).scalars().all())
+    second = await family_build(family, provider).run()
+    ids_after = set((await family.execute(select(KeywordParent.id))).scalars().all())
+
+    assert (judge.naming_calls, len(judge.asked)) == (5, 4)
+    assert (first.calls, first.judge_calls) == (9, 4)
+    assert (second.calls, second.judge_calls, second.names_from_cache) == (0, 0, 5)
+    assert second.cost_usd == Decimal(0)
+    assert await parents_by_name(family) == parents_before
+    assert (second.parents, second.merged_away) == (first.parents, first.merged_away) == (2, 1)
+    # Parent numbers are new at every build, like group numbers.
+    assert ids_before.isdisjoint(ids_after)
+    assert len(ids_after) == 2
+
+
+async def test_a_failed_judge_call_gives_no_parent_and_no_merge_and_the_next_build_asks_again(
+    family: AsyncSession, tmp_path: Path
+) -> None:
+    def games_fail_in_order_two(groups: Asked) -> Answer:
+        return None if groups[0] == ESPORTS_READ else all_together(groups)
+
+    root = tmp_path / "cache"
+    failing = Judge(games_fail_in_order_two, names=MERGING_NAMES)
+    report = await family_build(
+        family, CachedProvider(failing, routing=Routing.load(), root=root, concurrency=4)
+    ).run()
+
+    assert not report.ok
+    assert (report.proposals_failed, report.judge_calls_failed) == (1, 1)
+    assert (report.proposals_not_asked, report.budget_exceeded) == (0, False)
+    # No parent for the game family, so its two groups of one name are not merged.
+    assert set(await parents_by_name(family)) == {"Кино"}
+    assert (report.merged_away, report.groups_left) == (0, 5)
+    assert (report.group_names_shared, report.groups_sharing) == (1, 2)
+    names = (await family.execute(select(KeywordGroup.label_ru))).scalars().all()
+    assert {"Игровая индустрия", "игровая ИНДУСТРИЯ"} <= set(names)
+
+    healthy = Judge(names=MERGING_NAMES)
+    again = await family_build(
+        family, CachedProvider(healthy, routing=Routing.load(), root=root, concurrency=4)
+    ).run()
+
+    # A failure is never cached: only the failed call is made again.
+    assert (healthy.naming_calls, healthy.asked) == (
+        0,
+        [[ESPORTS_READ, CONSOLES_READ, GAMES_READ]],
+    )
+    assert (again.judge_calls, again.proposals_failed) == (1, 0)
+    assert (again.parents, again.merged_away) == (2, 1)
+    assert again.ok
+
+
+async def test_an_answer_of_the_judge_that_breaks_the_schema_counts_as_a_failed_call(
+    family: AsyncSession,
+) -> None:
+    class Broken(Judge):
+        async def complete(self, request: LLMRequest) -> LLMResult:
+            if request.stage != kw.JUDGE_STAGE:
+                return await super().complete(request)
+            self.requests.append(request)
+            return self.result_for(request, FakeAnswer(content='{"label_ru": "Кино"}'))
+
+    report = await family_build(family, Broken()).run()
+
+    assert (report.proposals_failed, report.judge_calls_failed) == (2, 4)
+    assert await parents_by_name(family) == {}
+    assert not report.ok
+
+
+#: 6,000,000 output tokens at $3.75 a million: one judge call costs $22.50.
+DEAR = LLMUsage(input_tokens=0, output_tokens=6_000_000)
+
+
+async def test_at_the_ceiling_no_further_judge_call_starts(family: AsyncSession) -> None:
+    judge = Judge(judge_usage=DEAR)
+
+    report = await family_build(family, judge, max_usd=Decimal("1.00")).run()
+
+    # The two calls of the first proposal started together and were paid for, so their
+    # verdict is kept. The second proposal was not asked.
+    assert judge.asked == [[FILMS_READ, SERIES_READ], [SERIES_READ, FILMS_READ]]
+    assert (report.proposals, report.proposals_not_asked, report.proposals_failed) == (2, 1, 0)
+    assert report.budget_exceeded
+    assert set(await parents_by_name(family)) == {"Кино"}
+    assert report.cost_usd > Decimal("45")
+    assert not report.ok
+
+
+async def test_a_ceiling_reached_in_the_naming_starts_no_judge_call(family: AsyncSession) -> None:
+    judge = Judge(usage=LLMUsage(input_tokens=50_000_000, output_tokens=1_000_000))
+
+    report = await family_build(family, judge, max_usd=Decimal("1.00")).run()
+
+    assert (judge.naming_calls, judge.asked) == (1, [])
+    assert (report.names_not_asked, report.proposals_not_asked) == (4, 2)
+    assert await parents_by_name(family) == {}
+    assert not report.ok
+
+
+async def test_a_build_deletes_the_parents_of_the_build_before_it(family: AsyncSession) -> None:
+    await family_build(family).run()
+    assert len(await parents_by_name(family)) == 2
+
+    report = await family_build(family, Judge(lambda groups: ([1, 2, 3], ""))).run()
+
+    assert await parents_by_name(family) == {}
+    assert len(await groups_with_no_parent(family)) == 5
+    assert (report.proposals, report.parents) == (2, 0)
+    assert report.ok
+
+
+async def test_a_group_with_no_name_can_be_in_a_parent(family: AsyncSession) -> None:
+    report = await family_build(family, Judge(failing=["консоли"])).run()
+
+    assert (await parents_by_name(family))["Видеоигры"] == (
+        3,
+        12,
+        {"Игровая индустрия", None, "Киберспорт"},
+    )
+    # The failed name still makes the build fail, as before.
+    assert (report.names_failed, report.merged_away, report.ok) == (1, 0, False)
+
+
+# -------------------------------------------------------------- parents: the command
+
+
+def run_family_command(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, judge: Judge
+) -> None:
+    run_command_over(
+        session,
+        monkeypatch,
+        judge,
+        load=lambda embedder_config: FakeEmbedder(embedder_config.label, vectors=FAMILY_VECTORS),
+        settings=family_config(),
+    )
+
+
+async def test_the_command_prints_the_parents_line_with_the_counts_after_the_merge(
+    family: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_family_command(family, monkeypatch, Judge(names=MERGING_NAMES))
+
+    assert await cmd_keywords_build(None, None, False) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2:] == [
+        "groups: 5 at cut 0.50, 15 of 15 head keywords inside, 0 more joined",
+        "parents: 2 proposed at cut 1.200, 2 kept with 4 groups, 0 with two different answers; "
+        "1 group merged away, 4 left; 0 names shared by 0 parents, 0 names shared by 0 groups",
+        "items: 19 with keywords; with a group 100.0% ok; largest main group 47.4% ok; 4 groups ok",
+        # Five naming calls and four judge calls.
+        "model calls: 9 for $0.0063, 0 names from the cache",
+    ]
+
+
+async def test_two_blank_labels_give_exit_code_zero(
+    family: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_family_command(family, monkeypatch, Judge(lambda groups: ((), "")))
+
+    assert await cmd_keywords_build(None, None, False) == 0
+
+    assert "parents: 2 proposed at cut 1.200, 0 kept with 0 groups, " in capsys.readouterr().out
+
+
+async def test_a_failed_judge_call_is_printed_and_gives_exit_code_one(
+    family: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def films_fail(groups: Asked) -> Answer:
+        return None if groups[0] == FILMS_READ else all_together(groups)
+
+    run_family_command(family, monkeypatch, Judge(films_fail))
+
+    assert await cmd_keywords_build(None, None, False) == 1
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2:] == [
+        # The failed call was made and is counted, like the three that answered.
+        "model calls: 9 for $0.0063, 0 names from the cache",
+        "1 proposal was not judged: a call failed",
+    ]
+
+
+async def test_proposals_the_ceiling_left_unasked_are_printed_and_give_exit_code_one(
+    family: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_family_command(family, monkeypatch, Judge(judge_usage=DEAR))
+
+    assert await cmd_keywords_build(None, Decimal("1.00"), False) == 1
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2:] == [
+        "stopped: the dollar ceiling for this run is spent — raise --max-usd to finish. "
+        "0 groups were not asked for a name",
+        "1 proposal was not judged: the dollar ceiling",
+    ]
+
+
+def test_the_lines_for_proposals_that_were_not_judged_are_in_the_plural(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    report = BuildReport(
+        label=REAL_LABEL,
+        cut=0.65,
+        checks=BARS,
+        parents_cut=0.815,
+        proposals=25,
+        proposals_failed=2,
+        proposals_not_asked=3,
+        budget_exceeded=True,
+    )
+
+    _print_keywords(report)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-3] == "2 proposals were not judged: a call failed"
+    assert lines[-1] == "3 proposals were not judged: the dollar ceiling"
 
 
 # ------------------------------------------------------------------------ the real model

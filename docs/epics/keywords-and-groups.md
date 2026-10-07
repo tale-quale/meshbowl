@@ -429,7 +429,8 @@ larger cut on a tie. It writes nothing and asks nothing.
 
 ### The report
 
-The numbers show the format only.
+The numbers show the format only. Step 4 changed this report: the `groups:` line lost its
+last part, and a `parents:` line follows it. See "The report" of step 4.
 
 ```
 keywords: 3412 in use, 12 deleted, 97 embedded on cpu, 41s
@@ -601,8 +602,9 @@ the `kod_ru` run are in `CHANGELOG.md`.
 
 ## Step 4 — parents and merged groups, and the rules for filters
 
-Confirmed by the owner on 2026-10-07, after a design review. Not built. ADR-134 to ADR-137.
-It answers the owner's three notes on the groups of `canon_v6`:
+Confirmed by the owner on 2026-10-07, after a design review. ADR-134 to ADR-137. Built
+on 2026-10-07 with no model call; see "As built" below. The run on `canon_v6` is its own
+piece of work. It answers the owner's three notes on the groups of `canon_v6`:
 
 1. «Налоги и пошлины» belongs under «Финансы и экономика». A digest on the wide topic must
    bring the items of the narrow ones.
@@ -913,6 +915,40 @@ parents: 25 proposed at cut 0.815, 13 kept with 33 groups, 0 with two different 
 The exit code is 1 when a judge call failed or the ceiling left a proposal with no answer,
 besides the reasons of step 2.
 
+### As built, 2026-10-07
+
+The code is in `src/meshbowl/pipeline/keywords.py`: `propose`, `judge_orders`,
+`judge_request`, `read_judgement`, `keep` and `merge_same_names` take arrays and need no
+database. Migration `0009` is in `public`. No judge call was made in this piece of work:
+every test uses the fake provider. These points are not said above, or are said more
+exactly here.
+
+- **The judge reads all keywords of a group,** the joined ones too, like the naming call.
+  Only the placing of a group in step 9 looks at `from_head`.
+- **"Item count" in step 10** is `keyword_groups.item_count`: the items that carry any
+  keyword of the group.
+- **A judge answer that breaks the schema is a failed call.** So is one the provider
+  reports as failed. The build counts failed calls and proposals apart: one proposal can
+  have two.
+- **The call that crosses the ceiling is paid.** Its proposal keeps its verdict, like the
+  name of the naming call that crossed it. The exit code is 1 whenever the ceiling was
+  crossed, also when no proposal was left unasked, as in step 2.
+- **The `parents:` line is printed by every build** that built groups, with zeros when
+  there is no proposal. The cut has three decimals. Counts of 1 are in the singular: `1
+  group merged away`, `1 name shared by 2 parents`, `1 proposal was not judged: …`.
+- **The order of the last lines:** the failed names, the proposals with a failed call, the
+  `stopped:` line of the ceiling, the proposals the ceiling left unasked.
+- **The log event** `keywords_proposal_not_judged` gives the reason and the most used
+  keyword of each group. That is the first keyword the judge would have read.
+- **The stage** has `timeout_s: 240` and `total_timeout_s: 240`, and `reasoning: true`.
+  The provider name `google-ai-studio` is written as above. The first real call is the
+  run on `canon_v6`.
+- **`parents.cut` is checked when the settings are built,** not only when the file is
+  read. An equal cut is refused too.
+- **`--max-usd`** now says "start no model call once this much is spent".
+- **The report of a build** holds the judge's calls, failed calls and seconds, for the
+  numbers that the run on `canon_v6` records.
+
 ### The run on `canon_v6` and the file
 
 `keywords build --schema canon_v6 --max-usd 0.50`. The schema was made before this step.
@@ -1076,11 +1112,13 @@ The migration agrees with the models.
 |---|---|---|
 | `keywords` | `id`, `text` unique, `embedding` vector(1024), `embedding_model`, `created_at` | The vector is kept under its label, as `news` keeps its own |
 | `news_keywords` | `news_id`, `keyword_id`, `idx` | Key: item and keyword. `idx` is the place in the item. Deleted with the item. An index on `keyword_id` |
-| `keyword_groups` | `id`, `label_ru`, `keyword_count`, `item_count`, `created_at` | Replaced whole by every build |
+| `keyword_groups` | `id`, `label_ru`, `keyword_count`, `item_count`, `created_at`, `parent_id` | Replaced whole by every build. `parent_id` is null for a group with no parent |
 | `keyword_group_members` | `keyword_id`, `group_id`, `from_head` | Key: the keyword, so one group per keyword. `from_head` is false for a keyword that joined |
+| `keyword_parents` | `id`, `label_ru`, `group_count`, `item_count`, `created_at` | Replaced whole by every build |
 
 `db/models.py` declares them and migrations create them in the live database (ADR-056).
-The first two come with step 1, the other two with step 2.
+The first two come with step 1, the next two with step 2. `keyword_parents` and
+`parent_id` come with step 4, in migration `0009`.
 
 ---
 
@@ -1100,10 +1138,14 @@ checks:
   min_items_with_group: 0.85
   max_main_group_share: 0.40
   min_groups: 8
+parents:
+  cut: 0.815          # step 4; must be above groups.cut
+  judge_keywords: 10  # fixed
 ```
 
 `configs/models.yaml` gains the stage `group_namer`: the canonicalizer's model and
 endpoint, temperature 0, reasoning off, structured outputs, 100 output tokens, 60 seconds.
+Step 4 adds the stage `group_judge` and the price row of its model; see "The judge".
 
 `scikit-learn` is named in the `embed` extra. It is installed there today as a dependency
 of `sentence-transformers`. It is imported inside the one function that clusters, and the

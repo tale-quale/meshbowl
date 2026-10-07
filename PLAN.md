@@ -78,7 +78,7 @@ Flash stays the model for every post (ADR-095). Shipped 2026-10-04, corpus re-ru
 `canon_v4`: 1,593 items, 99.9% verified, `domain=other` 37.5%, second calls $0.0358.
 ADR-125 to ADR-133 replace `domain` and `industry` by free keywords and computed groups
 (`docs/epics/keywords-and-groups.md`); `canon_v6` has 1,566 items and 100 groups, accepted
-2026-10-06. The old axes were deleted 2026-10-07. Open: step 4, parents (ADR-134 to 136).
+2026-10-06. Old axes deleted and step 4, parents, built 2026-10-07. Open: its `canon_v6` run.
 
 ## Phase 4 — Vertical slice · done
 

@@ -500,12 +500,32 @@ class NewsKeyword(Base):
     __table_args__ = (Index("ix_news_keywords_keyword", "keyword_id"),)
 
 
+class KeywordParent(Base):
+    """At least two groups that share one section of a news site (ADR-134).
+
+    Computed by ``keywords build`` and checked by a model, never written by hand. One
+    level: a parent has no parent. Every build replaces every row, so an id is new at
+    every build, as with a group. ``item_count`` counts the items that carry a keyword
+    of any group of the parent; ``group_count`` counts its groups after the merge of
+    ADR-136.
+    """
+
+    __tablename__ = "keyword_parents"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    label_ru: Mapped[str] = mapped_column(Text, nullable=False)
+    group_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    item_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class KeywordGroup(Base):
     """A set of keywords near in meaning. Computed by ``keywords build``, never by hand.
 
     Every build replaces every row, so an id is new at every build and nothing may hold
     one: a phase 6 topic is tied to keywords (ADR-129). ``label_ru`` is null while the
-    naming call of the group has failed; the next build asks again.
+    naming call of the group has failed; the next build asks again. ``parent_id`` is null
+    for a group with no parent, which is most of them.
     """
 
     __tablename__ = "keyword_groups"
@@ -515,6 +535,9 @@ class KeywordGroup(Base):
     keyword_count: Mapped[int] = mapped_column(Integer, nullable=False)
     item_count: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    parent_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("keyword_parents.id", ondelete="SET NULL")
+    )
 
 
 class KeywordGroupMember(Base):

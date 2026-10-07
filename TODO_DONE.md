@@ -1443,3 +1443,31 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry
   with the test count.
 
+- [x] **[phase 3]** `keywords build` gains parents and the merge of groups with one name
+  (ADR-134, ADR-135, ADR-136). Only after the item above, because its migration follows
+  `0008`. Design: `docs/epics/keywords-and-groups.md`, "Step 4": "What a build does after
+  the names", "The judge", "Tables and settings", "The report", "Errors and edge cases of
+  this step".
+  - `src/meshbowl/pipeline/keywords.py`: the write of step 7 also deletes every row of
+    `keyword_parents`; then steps 9 to 14. The parts that compute take arrays and need no
+    database: the proposals, the keep rule of step 11, the merge of step 12
+  - `db/models.py`: the table `keyword_parents` and `keyword_groups.parent_id`, nullable,
+    set to null when the parent is deleted; a new migration `0009`
+  - `configs/keywords.yaml`: the block `parents:` with `cut: 0.815` and
+    `judge_keywords: 10`. The settings fail to load when `parents.cut` is not above
+    `groups.cut`
+  - `configs/models.yaml`: the price row of `google/gemini-3.8-flash`, 0.75 in and 3.75
+    out, and the stage `group_judge` with the settings of "The judge". The instruction and
+    the input are word for word those of the epic
+  - the judge calls go through the cached provider, get an `llm_calls` row with
+    `ref_table='keyword_parents'` and no `ref_id`, and count against `--max-usd`. At the
+    ceiling no judge call starts
+  - `cli.py`: the two lines of "The report", the two lines for proposals that were not
+    judged, and exit code 1 for a failed judge call or a proposal the ceiling left unasked
+  - no filter function and no `item_parents`: phase 6 builds them (ADR-137)
+  - tests: the list under "Testing of this step". No test calls a real model, and this
+    item makes no model call at all
+  - `alembic upgrade head` on `public`. No `keywords build` on `public` in this item
+  **Done when:** the four checks of `CLAUDE.md` pass, `uv run alembic check` exits 0,
+  `public` is at `0009`, and `CHANGELOG.md` has the entry with the test count.
+

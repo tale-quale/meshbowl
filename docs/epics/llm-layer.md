@@ -12,7 +12,8 @@ layer's first caller lives in `canonicalizer.md`.
 
 Five stages call a model: the canonicalizer, the dedup arbiter, the editor, the
 renderer and the query parser. A small sixth joined with ADR-129: `group_namer`, which
-names a group of keywords for `keywords build`. Each one needs the same four things — the right model
+names a group of keywords for `keywords build`. A seventh joined with ADR-135:
+`group_judge`, which checks a proposed parent of groups in the same command. Each one needs the same four things — the right model
 pinned to the right provider, a cached response so a re-run is free, a logged cost,
 and a failure that does not take the run down with it.
 

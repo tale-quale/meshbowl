@@ -574,11 +574,12 @@ def _print_embed(report: EmbedReport, totals: EmbedTotals) -> None:
 
 
 async def cmd_keywords_build(schema: str | None, max_usd: Decimal | None, sweep: bool) -> int:
-    """Build the groups of keywords, or show what each cut would give (ADR-129).
+    """Build the groups of keywords and their parents, or show what each cut would give
+    (ADR-129, ADR-134).
 
     A build reads no post and changes no item. The local model is loaded only when a
     keyword needs a vector. With ``--sweep`` nothing is written and no model is asked for
-    a name, so no provider is built at all.
+    a name or for a parent, so no provider is built at all.
     """
     config = KeywordsConfig.load()
     embedder_config = EmbedderConfig.load()
@@ -637,12 +638,24 @@ def _print_keywords(report: BuildReport) -> None:
             "and no group was built"
         )
         return
-    repeated = report.names_repeated
     print(
         f"groups: {report.groups} at cut {report.cut:.2f}, "
         f"{report.head_inside} of {report.head} head keywords inside, "
-        f"{report.joined} more joined, "
-        f"{repeated} name{'' if repeated == 1 else 's'} used twice"
+        f"{report.joined} more joined"
+    )
+
+    def names(count: int) -> str:
+        return f"{count} name{'' if count == 1 else 's'}"
+
+    # "Kept" and its groups are counted after the merge, like the groups that are left.
+    merged = report.merged_away
+    print(
+        f"parents: {report.proposals} proposed at cut {report.parents_cut:.3f}, "
+        f"{report.parents} kept with {report.parent_groups} groups, "
+        f"{report.answers_differ} with two different answers; "
+        f"{merged} group{'' if merged == 1 else 's'} merged away, {report.groups_left} left; "
+        f"{names(report.parent_names_shared)} shared by {report.parents_sharing} parents, "
+        f"{names(report.group_names_shared)} shared by {report.groups_sharing} groups"
     )
     measures, checks = report.measures, report.checks
 
@@ -668,12 +681,21 @@ def _print_keywords(report: BuildReport) -> None:
             if failed == 1
             else f"{failed} groups have no name: their naming calls failed"
         )
+
+    def not_judged(count: int, reason: str) -> str:
+        return f"{count} proposal{' was' if count == 1 else 's were'} not judged: {reason}"
+
+    if report.proposals_failed:
+        # Such a proposal gives no parent and no merge, and the next build asks again.
+        print(not_judged(report.proposals_failed, "a call failed"))
     if report.budget_exceeded:
         left = report.names_not_asked
         print(
             "stopped: the dollar ceiling for this run is spent — raise --max-usd to finish. "
             f"{left} group{' was' if left == 1 else 's were'} not asked for a name"
         )
+    if report.proposals_not_asked:
+        print(not_judged(report.proposals_not_asked, "the dollar ceiling"))
 
 
 def _print_sweep_cuts(report: CutSweepReport) -> None:
@@ -886,7 +908,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-usd",
         type=Decimal,
         metavar="X",
-        help="stop naming once this much has been spent (default: budget.max_usd_per_run)",
+        help="start no model call once this much is spent (default: budget.max_usd_per_run)",
     )
     keywords_build.add_argument(
         "--sweep",

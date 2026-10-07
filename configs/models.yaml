@@ -34,6 +34,11 @@ prices:                                    # USD per million tokens
   # `probe_deepseek41` is pinned to.
   qwen/qwen3.8-flash:              {in: 0.15,  out: 0.47}
   deepseek/deepseek-v4.1-flash:    {in: 0.14,  out: 0.42}
+  # The judge of `keywords build` (ADR-135). `google-ai-studio` serves this model at
+  # three prices: 0.375 / 1.875, 0.75 / 3.75 and 1.35 / 6.75. This is the middle row, and
+  # the trials did not read which one answered, so the real spend can be up to 1.8 times
+  # what `llm_calls` and `--max-usd` count.
+  google/gemini-3.8-flash:         {in: 0.75,  out: 3.75}
 
 budget:
   # The ceiling for one command that calls a model, overridable with --max-usd.
@@ -85,6 +90,23 @@ stages:
     reasoning: false
     max_output_tokens: 100
     total_timeout_s: 60
+
+  group_judge:
+    # Checks one proposal of `keywords build`: which of its groups are outside one
+    # common section (ADR-134, ADR-135). Gemini 3.8 Flash was the one model of four whose
+    # two answers, with the groups in opposite order, agreed on every proposal. No dated
+    # id of this model is listed, so the id is the floating one, as with Qwen3.7 Flash
+    # (ADR-069). Thinking is on and is most of the cost: 67,910 output tokens for 110
+    # small answers in the trials, so both bounds are far above the answer itself.
+    model: google/gemini-3.8-flash
+    provider_order: [google-ai-studio]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.0
+    reasoning: true
+    max_output_tokens: 6000
+    timeout_s: 240
+    total_timeout_s: 240
 
   # The three arms of `canon probe` (ADR-072). They answer the canonicalizer's own
   # prompt for the posts it handled badly, and nothing they say is written to `news`.

@@ -1,5 +1,63 @@
 # Changelog
 
+## 2026-10-07 — `keywords build` gains parents and the merge of groups with one name
+
+ADR-134, ADR-135, ADR-136. Design in `docs/epics/keywords-and-groups.md`, "Step 4". The
+code is built and tested. **No model was called:** the judge is first asked in the run on
+`canon_v6`, which is the next piece of work. No `keywords build` ran on `public`.
+
+### What a build now does after the names
+
+1. **Propose.** The head is clustered once more at `parents.cut`. Groups that fall into
+   one wider cluster are a proposal. Only the keywords that formed a group place it.
+2. **Judge.** Each proposal is asked twice, with the groups in opposite order. The two
+   calls start together, and the proposals go one at a time. The judge reads the 10 most
+   used keywords of each group and no name.
+3. **Keep.** A group stays when neither answer puts it outside. Two groups that stay are a
+   parent, with the name of answer 1, or of answer 2 when the first is blank.
+4. **Merge.** Inside one parent, groups with one name become one group. No model is asked.
+   A parent left with one group is deleted.
+5. **Write, then check.** The three checks are counted after the merge.
+
+A failed judge call, and a proposal the dollar ceiling left unasked, give no parent and no
+merge. The build counts them and exits with 1. Two blank labels give no parent and are not
+a failure.
+
+### What changed
+
+- `pipeline/keywords.py`: `propose`, `judge_orders`, `judge_request`, `read_judgement`,
+  `keep` and `merge_same_names` take arrays and need no database. The write of the groups
+  also deletes every row of `keyword_parents`.
+- `db/models.py` and migration `0009`: the table `keyword_parents`, and
+  `keyword_groups.parent_id`, nullable, set to null when the parent is deleted.
+- `configs/keywords.yaml`: the block `parents:` with `cut: 0.815` and `judge_keywords: 10`.
+  The settings fail to load when `parents.cut` is not above `groups.cut`.
+- `configs/models.yaml`: the price row of `google/gemini-3.8-flash`, 0.75 in and 3.75 out,
+  and the stage `group_judge`.
+- Judge calls go through the cached provider. Each gets an `llm_calls` row with
+  `ref_table='keyword_parents'` and no `ref_id`, and counts against `--max-usd`.
+- `cli.py`: the `groups:` line lost "names used twice". A `parents:` line follows it:
+
+  ```
+  parents: 25 proposed at cut 0.815, 13 kept with 33 groups, 0 with two different answers; 3 groups merged away, 97 left; 0 names shared by 0 parents, 0 names shared by 0 groups
+  ```
+
+  Two more lines, each only when it applies: `… not judged: a call failed` and `… not
+  judged: the dollar ceiling`. The numbers above are those expected on `canon_v6`, not
+  measured.
+- No filter function and no `item_parents`: phase 6 builds them (ADR-137).
+
+### Checks
+
+- `alembic upgrade head` on `public`: `0008` to `0009`. `alembic check` exits 0. `public`
+  holds its 3 groups of `kod_ru`, none with a parent, and no row in `keyword_parents`.
+- Migration `0009` also went down to `0008` and up again on the test database.
+- 49 new tests in `tests/test_keywords.py`, the list of "Testing of this step". Seven older
+  tests follow the new settings and the new report lines.
+- The points that the design did not say are in the epic, under "As built, 2026-10-07".
+
+719 tests pass, and 2 are deselected.
+
 ## 2026-10-07 — `canon probe` lines carry the keywords of each item
 
 ADR-142. Each item of a probe line now has the key `keywords`, in the arm's answer and in

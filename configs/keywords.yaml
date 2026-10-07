@@ -24,3 +24,9 @@ checks:
   min_items_with_group: 0.85
   max_main_group_share: 0.40
   min_groups: 8
+
+# Parents above the groups (ADR-134): the tree of the head is cut once more, wider, and
+# the groups that fall into one cluster are a proposal for the judge.
+parents:
+  cut: 0.815           # from the trials of 2026-10-07 on canon_v6; must be above groups.cut
+  judge_keywords: 10   # fixed
