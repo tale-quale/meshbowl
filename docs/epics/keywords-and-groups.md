@@ -319,6 +319,28 @@ it is reported to the owner and not run again with a higher ceiling. No `embed r
 `keywords build` follow. The next full build of the corpus, made for any other reason,
 brings the repaired keywords into the groups.
 
+**Measured, 2026-10-07.** The three commands ran once into `adr143_check`, with the key
+checked before each: it ends with `8c8`. `canon run` paid for no call: 0 called, 2,000
+cached, $0.0000, 84 s. All 2,000 rows of `adr143_check.llm_calls` are from the cache.
+
+```
+keyword drops: 0 empty, 0 too long, 3 mixed, 153 repeated, 504 names, 451 over the cap; 24 repaired
+```
+
+- No stored keyword of `adr143_check` holds a mixed word. «связь» is on 30 items and «суд»
+  on 14, as expected.
+- The same 1,566 items as `canon_v6`, by channel, `msg_id` and `idx`. No sentence, quote,
+  `event_type`, `geo`, content hash or name differs. The keywords differ on 24 items, and
+  each difference is one of the 16 keywords of the table.
+- **One keyword went another way than the simulation said.** `drаm` on `kod_ru/27650` is
+  repaired to `dram`, and then dropped as a name: the item has the product «DRAM». This is
+  step 5 working on the repaired text, as designed. The simulation looked at repeats and
+  not at names. The item keeps five Russian keywords.
+- So 12 repaired keywords are stored on 20 items, not 13 on 21. The stored keywords are
+  **2,877 distinct on 9,721 uses**, one under the expected 2,878 and 9,722.
+- "24 repaired" is the 20 stored, the one dropped as a name, and the three that were
+  changed and stayed mixed.
+
 ### The keyword check and the second try
 
 An item **fails** when all three hold: it has at least one keyword, none of its keywords

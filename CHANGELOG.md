@@ -1,5 +1,70 @@
 # Changelog
 
+## 2026-10-07 — The replay proves the fix for mixed words: `adr143_check`
+
+ADR-143, ADR-144. Design in `docs/epics/keywords-and-groups.md`, "Mixed words", "The
+corpus". The cached answers of `canon_v6` were read again by the new code, into the new
+scratch schema **`adr143_check`**. No call was paid for. No stop rule fired. `canon_v6` was
+not written to, and the schema `adr143_check` stays.
+
+### The runs
+
+The key was checked in the same shell call as each command: it ends with `8c8` (ADR-138).
+
+| Command | Result |
+|---|---|
+| `corpus load 2026-09-14_2026-09-27 --schema adr143_check` | 14 channels, 1,839 posts, 2 aliases |
+| `facets seed --schema adr143_check` | 16 values in 2 axes, 6 aliases |
+| `canon run --schema adr143_check --max-usd 0.05` | 1,566 items, 0 called, 2,000 cached, $0.0000, 84 s |
+
+The pass output of the one `canon run`:
+
+```
+1839 post(s): 0 called, 2000 cached, 1566 items (0.85 per post)
+keywords: 6.21 per item, 0 items with none; fragment mismatches: 4 (99.7% verified); dropped entities: 0
+keyword drops: 0 empty, 0 too long, 3 mixed, 153 repeated, 504 names, 451 over the cap; 24 repaired
+second try: 164 posts (0 for language, 48 for keywords), 158 accepted; 0 sentences still not Russian, 2 items left with Latin keywords only
+schema total: 1566 items, 99.7% verified, 6.21 keywords per item
+skipped: 3 no_text
+```
+
+`adr143_check.llm_calls` holds 1,836 rows of `canonicalizer` and 164 of
+`canonicalizer_retry`. All 2,000 are from the cache, with status `ok` and cost 0.
+
+### The numbers
+
+| | Expected | Measured | |
+|---|---|---|---|
+| Stored keywords with a mixed word | 0 | 0 | ok |
+| Items of «связь» | 30 | 30 | ok |
+| Items of «суд» | 14 | 14 | ok |
+| Distinct keywords in use | 2,878 | **2,877** | one under |
+| Uses | 9,722 | **9,721** | one under |
+| Calls paid for | 0 | 0 | ok |
+
+### The comparison with `canon_v6`
+
+A throwaway script, not committed, compared the two schemas item by item, by channel,
+`msg_id` and `idx`. It read the 16 keywords from the table of the epic.
+
+- The same 1,566 items. No sentence, quote, `event_type`, `geo`, content hash or name
+  differs on any item.
+- The keywords differ on 24 items. Each difference is one of the 16 keywords of the table,
+  and each keyword of the table was seen on the number of items the table gives.
+- 23 of the 24 items came out as the simulation said: 20 with a repaired keyword, 3 with a
+  dropped one.
+- **One came out another way.** `kod_ru/27650`, item 0, held `drаm` with a Russian «а».
+  Before: «память», `drаm`, «цены», «поставки», «чипы», «электроника». After: «память»,
+  «цены», «поставки», «чипы», «электроника». The repair gave `dram`. The item has the
+  product «DRAM», so the keyword was then dropped as a name. This is the rule of ADR-143:
+  the repair also holds for the name comparison. The simulation of the epic looked at
+  repeats and not at names. This is why the two totals are one under.
+- "24 repaired" is 20 stored, 1 dropped as a name, and 3 that were changed and stayed
+  mixed. "504 names" is one more than the 503 recorded for `canon_v6`.
+
+The epic has these numbers as a "Measured" paragraph under "Mixed words". No code changed.
+742 tests pass, as before, and 2 are deselected.
+
 ## 2026-10-07 — A word of a keyword in two scripts is repaired or dropped
 
 ADR-143. Design in `docs/epics/keywords-and-groups.md`, "Mixed words". The model sometimes

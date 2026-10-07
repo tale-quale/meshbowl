@@ -1511,3 +1511,24 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry
   with the test count.
 
+- [x] **[phase 3]** The replay that proves the fix for mixed words (ADR-143, ADR-144). Only
+  after the item above. Design: `docs/epics/keywords-and-groups.md`, "Mixed words", "The
+  corpus".
+  - the key is checked in the same shell call as each command: it ends with `8c8` (ADR-138)
+  - the three commands of that section, in order, into the new scratch schema
+    `adr143_check`. No `embed run`, no `keywords build`, and `canon_v6` is not written to
+  - **stop and report, do not tune,** when `canon run` stops at the ceiling of $0.05, or
+    when `adr143_check.llm_calls` holds a call that was paid for. Never run it again with
+    a higher ceiling
+  - compare `adr143_check` with `canon_v6`, item by item, by channel, `msg_id` and `idx`,
+    with a throwaway script that is not committed: the same items, and every difference
+    in the keywords of an item is one of the 16 keywords of the table in the section.
+    **Stop and report** any other difference, with the post and the two keyword lists
+  - record in `CHANGELOG.md`, and as a "Measured" paragraph under the section of the epic:
+    the `keyword drops:` line of the run, the distinct keywords and the uses against the
+    expected 2,878 and 9,722, and the items of «связь» and «суд» against 30 and 14
+  - the schema `adr143_check` stays
+  **Done when:** no stored keyword of `adr143_check` holds a mixed word, «связь» is on 30
+  items, the comparison found no other difference, the run paid for no call, the numbers
+  are in `CHANGELOG.md` and in the epic, and the four checks of `CLAUDE.md` pass.
+
