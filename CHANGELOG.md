@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-10-07 — `canon run` prints the drop counts of the keywords
+
+ADR-139. A run that is not a dry run prints one more line, directly after the `keywords:`
+line:
+
+```
+keyword drops: 1 empty, 2 too long, 30 repeated, 4 names, 5 over the cap
+```
+
+The five numbers are the counters the run already held, one per drop rule of ADR-128. The
+line is printed when all five are 0 too. Nothing is stored, and a dry run prints no such
+line. The numbers above show the format only.
+
+- Three new tests: the line with five numbers set by hand, the line with all five at 0,
+  and no line in a dry run.
+- Five older tests checked the place of a later line by its number. Each moved down by
+  one line; what they check did not change.
+- `docs/epics/keywords-and-groups.md` names the line under "Storage, export, report".
+
+668 tests pass, and 2 are deselected.
+
 ## 2026-10-07 — The old axes are deleted, and `kod_ru` has keywords and groups
 
 ADR-131. Design in `docs/epics/keywords-and-groups.md`, "Step 3 — after the yes". The

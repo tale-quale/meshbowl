@@ -414,6 +414,14 @@ def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | N
         f"({report.fragment_verified_share:.1%} verified); "
         f"dropped entities: {report.counters.dropped_entities}"
     )
+    # What code took out of the keywords the model wrote, one count per rule (ADR-139).
+    print(
+        f"keyword drops: {report.counters.keywords_empty} empty, "
+        f"{report.counters.keywords_too_long} too long, "
+        f"{report.counters.keywords_repeated} repeated, "
+        f"{report.counters.keywords_named} names, "
+        f"{report.counters.keywords_over_cap} over the cap"
+    )
     not_russian = report.counters.sentences_not_russian
     latin = report.counters.items_latin_keywords
     print(

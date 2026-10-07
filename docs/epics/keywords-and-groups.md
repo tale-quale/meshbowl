@@ -269,14 +269,17 @@ only:
 ```
 1836 post(s): 1836 called, 0 cached, 1571 items (0.86 per post)
 keywords: 6.11 per item, 3 items with none; fragment mismatches: 2 (99.9% verified); dropped entities: 0
+keyword drops: 1 empty, 2 too long, 30 repeated, 4 names, 5 over the cap
 second try: 107 posts (3 for language, 5 for keywords), 104 accepted; 1 sentence still not Russian, 2 items left with Latin keywords only
 schema total: 1571 items, 100.0% verified, 6.08 keywords per item
 ```
 
 - "Keywords per item" counts the keywords as stored, after the drops.
 - Every drop rule has its own counter in the report of the run: empty, over 64 characters,
-  repeat, name, past the first 15. The counters are not printed. The keywords the model
-  wrote are the stored ones plus the five counters.
+  repeat, name, past the first 15. The line `keyword drops:` prints the five, directly
+  after the `keywords:` line, in every run that is not a dry run (ADR-139, built
+  2026-10-07). Nothing is stored. The keywords the model wrote are the stored ones plus
+  the five counters.
 - Migration `0006` creates the two tables in the live database.
 
 ### The corpus run, `canon_v6`

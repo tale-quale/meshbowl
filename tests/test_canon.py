@@ -1995,6 +1995,47 @@ def test_the_keywords_line_prints_the_mean_and_the_items_with_none(
     assert "domain" not in "\n".join(lines)
 
 
+def test_the_drops_line_stands_after_the_keywords_line(capsys: pytest.CaptureFixture[str]) -> None:
+    """One count per drop rule of ADR-128, in the order the rules run (ADR-139)."""
+    report = CanonReport(
+        counters=CanonCounters(
+            keywords_empty=1,
+            keywords_too_long=2,
+            keywords_repeated=30,
+            keywords_named=4,
+            keywords_over_cap=5,
+        )
+    )
+
+    _print_canon(report, dry_run=False)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].startswith("keywords: ")
+    assert lines[2] == "keyword drops: 1 empty, 2 too long, 30 repeated, 4 names, 5 over the cap"
+
+
+def test_the_drops_line_is_printed_when_nothing_was_dropped(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _print_canon(CanonReport(), dry_run=False)
+
+    assert (
+        "keyword drops: 0 empty, 0 too long, 0 repeated, 0 names, 0 over the cap"
+        in capsys.readouterr().out.splitlines()
+    )
+
+
+def test_a_dry_run_prints_no_drops_line(capsys: pytest.CaptureFixture[str]) -> None:
+    report = CanonReport(
+        estimated_cost_usd=0.0125,
+        counters=CanonCounters(keywords_empty=1, keywords_over_cap=5),
+    )
+
+    _print_canon(report, dry_run=True)
+
+    assert "keyword drops" not in capsys.readouterr().out
+
+
 async def test_the_pass_lines_print_the_keyword_numbers_of_the_run(
     loaded: AsyncSession,
     tmp_path: Path,
@@ -2009,7 +2050,7 @@ async def test_the_pass_lines_print_the_keyword_numbers_of_the_run(
     lines = await canon_run(capsys)
 
     assert lines[1].startswith("keywords: 3.00 per item, 0 items with none; ")
-    assert lines[2] == (
+    assert lines[3] == (
         f"second try: {FIXTURE_POSTS} posts (0 for language, {FIXTURE_POSTS} for keywords), "
         "0 accepted; 0 sentences still not Russian, "
         f"{FIXTURE_POSTS} items left with Latin keywords only"
@@ -2080,8 +2121,8 @@ async def test_a_refresh_that_gets_no_answer_counts_the_post_that_keeps_its_old_
     assert await export_news(loaded) == before
     lines = capsys.readouterr().out.splitlines()
     # One more line, directly after the `second try` line.
-    assert lines[3] == KEPT_LINE
-    assert lines[2].startswith("second try: ")
+    assert lines[4] == KEPT_LINE
+    assert lines[3].startswith("second try: ")
 
 
 async def test_a_failed_call_on_a_post_with_no_items_counts_nothing_and_prints_no_line(
@@ -2125,8 +2166,8 @@ async def test_a_failed_second_call_is_counted_and_the_first_answer_is_written(
     assert [entry["event"] for entry in logs].count("canon_second_call_failed") == 1
     lines = capsys.readouterr().out.splitlines()
     # One more line, directly after the `second try` line.
-    assert lines[2].startswith("second try: 1 posts")
-    assert lines[3] == "1 second call failed"
+    assert lines[3].startswith("second try: 1 posts")
+    assert lines[4] == "1 second call failed"
 
 
 @pytest.mark.parametrize(
@@ -2167,5 +2208,5 @@ def test_the_failed_line_is_in_the_plural_and_stands_before_the_kept_line(
     _print_canon(CanonReport(second_calls_failed=17, old_items_kept=1), dry_run=False)
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[2].startswith("second try: ")
-    assert lines[3:5] == ["17 second calls failed", KEPT_LINE]
+    assert lines[3].startswith("second try: ")
+    assert lines[4:6] == ["17 second calls failed", KEPT_LINE]

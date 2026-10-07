@@ -1400,3 +1400,18 @@ Search it by keyword and read only the matching item. Never read it whole.
   no failed call, every item of `public` has a vector, and the numbers are in
   `CHANGELOG.md`.
 
+- [x] **[phase 3]** `canon run` prints the drop counts of the keywords (ADR-139). It
+  waits on no other item.
+  - `_print_canon` in `cli.py`: one more line directly after the `keywords:` line, always
+    in a run that is not a dry run:
+    `keyword drops: <n> empty, <n> too long, <n> repeated, <n> names, <n> over the cap`,
+    read from `keywords_empty`, `keywords_too_long`, `keywords_repeated`, `keywords_named`
+    and `keywords_over_cap` of `report.counters`
+  - nothing is stored, and a dry run prints no such line
+  - tests in `tests/test_canon.py`: the line with five numbers set by hand, the line with
+    all five at 0, and no line in a dry run
+  - `docs/epics/keywords-and-groups.md` names the line where it lists what the canon run
+    reports
+  **Done when:** the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry
+  with the test count.
+
