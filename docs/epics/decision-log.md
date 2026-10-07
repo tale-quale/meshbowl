@@ -715,6 +715,10 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 **Short:** ADR-143 is built and tested, and proved by a replay of the cached answers into the scratch schema `adr143_check` under a ceiling of $0.05; `canon_v6` stays as the owner accepted it on 2026-10-06, with its 16 mixed keywords, until a full build is made for another reason; the owner's choice, 2026-10-07. Rejected: a new corpus `canon_v7` with vectors and a full `keywords build` now (about $0.13 for the judge, new numbers for every group and parent, and two new files for the owner to read, for 0.25% of the uses that the groups already place beside the right words).
 
+### ADR-145 — The posts that lose or gain items at a prompt change are not pursued · dropped
+
+**Short:** No work on the 48 posts that stopped producing items between `canon_v2` and `canon_v3`: a prompt change makes the model decide every post again, and each of the last three prompt changes moved 30 to 50 posts each way (48 and 30, 33 and 29, 34 and 45), while the one run with no prompt change moved 0 and 1; of the 1,836 posts with text, 1,288 give items in all six runs, 337 in none and 211 in some, mostly borderline posts of `whackdoor`, `provod` and `exploitex`; `whackdoor/31577` has an item again in `canon_v6`; the numbers are in the canonicalizer epic, the cause of a single flip stays unmeasured, and the event recall of ADR-040 is where a missed event shows; the owner's choice, 2026-10-07. Rejected: a run of the same prompt with the cache off (about $0.17 for the share of flips by chance, which decides nothing by itself); a second try for an empty answer (about 425 more calls per corpus run, more jokes become items, and it reverses ADR-081).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

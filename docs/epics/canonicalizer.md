@@ -219,6 +219,28 @@ already gone in `canon_v2`. Posts with an empty answer rose from 403 to 421 and
 `corpus load` into a scratch schema writes none until ADR-093; `canon_v3` got them from `seed_channels`
 run by hand. Full numbers are in `CHANGELOG.md`.
 
+**Measured, six runs, 2026-10-07.** 48 posts with items in `canon_v2` have none in
+`canon_v3`, and 30 do the reverse. That is the usual size of a prompt change, not an effect
+of rule 9 (ADR-145). Posts with text that lost and gained items, run to run:
+
+| From → to | Lost | Gained | Prompt changed |
+|---|---|---|---|
+| `canon_v1` → `canon_v2` | 28 | 92 | yes |
+| `canon_v2` → `canon_v3` | 48 | 30 | yes |
+| `canon_v3` → `canon_v4` | 0 | 1 | no |
+| `canon_v4` → `canon_v5` | 33 | 29 | yes |
+| `canon_v5` → `canon_v6` | 34 | 45 | yes |
+
+A changed prompt has a new cache key, so the model decides every post again; an unchanged
+prompt replays the stored answer. Of the 1,836 posts with text, 1,288 give items in all six
+runs, 337 in none, and 211 in some. Of the 211, 118 are posts of `whackdoor` (52), `provod`
+(41) and `exploitex` (25). 28 of the 211 were read: most are jokes, curiosities and
+promotion, and about a quarter touch AI or tech. 32 posts have no item in `canon_v6` and had
+items in three or more earlier runs; `neuroset_vidit/14001` is one of them. Of the 48, 25
+have no item in `canon_v6`, and 19 have none in any run after `canon_v2`; `whackdoor/31577`
+has an item again in `canon_v6`. What moved a single post — the rule, the links or chance —
+was not measured.
+
 A vocabulary change changes every cache key in the run. That is correct behaviour, not a
 bug — ADR-037 wants a prompt change to show its price before it runs.
 

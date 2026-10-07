@@ -47,17 +47,6 @@
   no single correct row. Observed 2026-10-04 while pricing the probe arms.
 
 
-- [phase 3] [owner] Between `canon_v2` and `canon_v3`, 48 posts stopped producing items and 30
-  started: empty answers rose from 403 to 421 and `domain=other` from 35.2% to 37.0%, while
-  the item total moved from 1,566 to 1,575. Lost posts by channel: `provod` 11, `whackdoor`
-  10, `exploitex` 7. `whackdoor/31577` (the Free Upscaler service) had one item in
-  `canon_v2` and has an empty answer in `canon_v3`. Whether rule 9, the missing links or
-  run-to-run variation moved them was not measured. Observed 2026-10-03.
-  Measured 2026-10-05: 29 of the 48 still have no item in `canon_v5`, `whackdoor/31577`
-  among them; between `canon_v3` and `canon_v5` 33 posts stopped producing items and 30
-  started.
-
-
 - [phase 3] [owner] A scratch schema made before migration `0006` has no `keywords` and no
   `news_keywords` table: `prepare_schema` in `cli.py` creates tables only when `posts` is
   missing from the schema. Under the search path `"<schema>", public` the name
