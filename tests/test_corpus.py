@@ -34,6 +34,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.cli import capture_window, cmd_corpus_load, main, prepare_schema
+from meshbowl.db.base import Base
 from meshbowl.db.models import Channel, ChannelAlias, Post
 from meshbowl.pipeline.canon import load_vocabulary, posts_in_scope
 from meshbowl.pipeline.canonicalizer import build_prompt
@@ -1415,6 +1416,89 @@ async def test_a_scratch_schema_name_must_be_a_plain_identifier(
     """The name goes into DDL, which no parameter binding can carry."""
     with pytest.raises(SystemExit):
         await prepare_schema(session, 'public"; DROP TABLE posts; --')
+
+
+# ------------------------------------------- an out-of-date scratch schema (ADR-148)
+
+OLD_SCHEMA = "schema_check_test"
+
+
+async def test_a_new_schema_is_created_and_passes_the_check_when_it_is_used_again(
+    session: AsyncSession,
+) -> None:
+    """A schema with no `posts` is new and gets its tables. The second call checks it."""
+    await prepare_schema(session, OLD_SCHEMA)
+    await prepare_schema(session, OLD_SCHEMA)
+
+    tables = await session.execute(
+        text("SELECT count(*) FROM information_schema.tables WHERE table_schema = :schema"),
+        {"schema": OLD_SCHEMA},
+    )
+    assert tables.scalar_one() == len(Base.metadata.tables)
+
+
+async def test_a_schema_with_a_table_missing_is_refused_and_the_line_names_it(
+    session: AsyncSession,
+) -> None:
+    """With `public` on the search path the name would resolve to the table of `public`."""
+    await prepare_schema(session, OLD_SCHEMA)
+    await session.execute(text(f"DROP TABLE {OLD_SCHEMA}.keyword_parents CASCADE"))
+
+    with pytest.raises(SystemExit) as caught:
+        await prepare_schema(session, OLD_SCHEMA)
+
+    assert str(caught.value) == (
+        "schema_check_test is out of date: no table keyword_parents. Nothing was run."
+    )
+
+
+async def test_a_schema_with_a_column_missing_is_refused_and_the_line_names_it(
+    session: AsyncSession,
+) -> None:
+    await prepare_schema(session, OLD_SCHEMA)
+    await session.execute(text(f"ALTER TABLE {OLD_SCHEMA}.facet_values DROP COLUMN label_en"))
+
+    with pytest.raises(SystemExit) as caught:
+        await prepare_schema(session, OLD_SCHEMA)
+
+    assert str(caught.value) == (
+        "schema_check_test is out of date: no column facet_values.label_en. Nothing was run."
+    )
+
+
+async def test_a_missing_table_and_a_missing_column_are_both_named_the_table_first(
+    session: AsyncSession,
+) -> None:
+    """Each list is sorted, and a column of a missing table is not named again."""
+    await prepare_schema(session, OLD_SCHEMA)
+    await session.execute(text(f"DROP TABLE {OLD_SCHEMA}.news_keywords CASCADE"))
+    await session.execute(text(f"DROP TABLE {OLD_SCHEMA}.keyword_parents CASCADE"))
+    await session.execute(text(f"ALTER TABLE {OLD_SCHEMA}.llm_calls DROP COLUMN billed_usd"))
+    await session.execute(text(f"ALTER TABLE {OLD_SCHEMA}.facet_values DROP COLUMN label_en"))
+
+    with pytest.raises(SystemExit) as caught:
+        await prepare_schema(session, OLD_SCHEMA)
+
+    assert str(caught.value) == (
+        "schema_check_test is out of date: no table keyword_parents, news_keywords; "
+        "no column facet_values.label_en, llm_calls.billed_usd. Nothing was run."
+    )
+
+
+async def test_a_schema_with_one_more_table_and_one_more_column_passes(
+    session: AsyncSession,
+) -> None:
+    """Every old schema holds `channels.backfilled_to_msg_id`, which `0005` dropped."""
+    await prepare_schema(session, OLD_SCHEMA)
+    await session.execute(
+        text(f"ALTER TABLE {OLD_SCHEMA}.channels ADD COLUMN backfilled_to_msg_id BIGINT")
+    )
+    await session.execute(text(f"CREATE TABLE {OLD_SCHEMA}.notes_of_a_session (id BIGINT)"))
+
+    await prepare_schema(session, OLD_SCHEMA)
+
+    path = (await session.execute(text("SHOW search_path"))).scalar_one()
+    assert path == f"{OLD_SCHEMA}, public"
 
 
 # ------------------------------------------------------------ load: aliases (ADR-093)

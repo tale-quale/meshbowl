@@ -339,8 +339,9 @@ got the tables of `0009`:
 ALTER TABLE canon_v6.llm_calls ADD COLUMN billed_usd NUMERIC(12, 8);
 ```
 
-No other scratch schema is changed. A command that calls a model against one of them
-fails at its first `llm_calls` row.
+No other scratch schema is changed. A command against one of them is refused at its
+start, with one line that names what the schema lacks (ADR-148). It does not get as far
+as its first `llm_calls` row.
 
 ### Errors and edge cases
 
@@ -442,8 +443,8 @@ tokens on any call, and its three calls paid the middle row of Google AI Studio.
 
 1. **A price rule the table does not know.** A provider can add a write fee or a tier.
    The check then names its pair on every run, until the row is corrected.
-2. **Old scratch schemas.** A command that calls a model against one fails at its first
-   `llm_calls` row. Only `canon_v6` is given the column.
+2. **Old scratch schemas.** A command against one is refused at its start, not at its
+   first `llm_calls` row (ADR-148). Only `canon_v6` is given the column.
 3. **Old and new sums do not compare.** For the same work, a cost from before this change
    is 20% to 80% above one from after it.
 

@@ -1,5 +1,56 @@
 # Changelog
 
+## 2026-10-07 — A command refuses a scratch schema that is out of date
+
+ADR-148. Design in `docs/epics/frozen-corpus.md`, "An out-of-date scratch schema". No model
+was called, and no schema was changed or deleted.
+
+### What changed
+
+- `prepare_schema` in `cli.py` checks a schema that already has `posts`. It compares the
+  schema with the models: every table by name, and every column of each table by name. The
+  names are read from `information_schema` for that schema alone.
+- A missing table or column stops the command with one line and exit code 1:
+
+  ```
+  canon_v5 is out of date: no table keyword_group_members, keyword_groups, keyword_parents, keywords, news_keywords; no column llm_calls.billed_usd. Nothing was run.
+  ```
+
+- The stop comes before the command reads, writes or calls a model. Before, a table name
+  the schema lacked resolved to the table of `public`, with no error.
+- A schema with no `posts` is new and gets its tables, as before. A table or a column the
+  models do not know passes. Types, constraints and indexes are not compared.
+- No flag, no migration, and no call site changed. Every command with `--schema` gets the
+  check: `corpus load`, `facets seed`, `canon run`, `canon export`, `canon probe`,
+  `embed run` and `keywords build`.
+
+### The live check
+
+Both runs called no model.
+
+| Command | Result |
+|---|---|
+| `canon export --schema canon_v5 --out <a temp file>` | exit 1, the line above, no file written |
+| `canon export --schema canon_v6 --out <a temp file>` | exit 0, 1,566 items; the file was deleted after |
+
+Read with the new rule, with no command run: 15 of the 16 scratch schemas are refused.
+14 lack the keyword tables. `adr143_check` lacks only `llm_calls.billed_usd`, the column
+of migration `0010`, as ADR-148 expected. `canon_v6` is the one scratch schema a command
+accepts.
+
+### Text and tests
+
+- The epic section lost "Designed, not built" and has the reading above.
+  `docs/epics/keywords-and-groups.md`, `docs/epics/llm-layer.md` and
+  `docs/epics/canonicalizer.md` say that a command against an old schema is refused at its
+  start.
+- Five new tests in `tests/test_corpus.py`, the table of the section: a new schema used
+  twice, a missing table, a missing column, both together, and a schema with one more
+  table and one more column.
+
+776 tests pass, up from 771, and 2 are deselected. `mypy src/meshbowl` exits 0 and both
+ruff checks pass.
+
 ## 2026-10-07 — Nine real calls prove that the table cost equals the bill
 
 ADR-146, ADR-147. Design in `docs/epics/llm-layer.md`, "The billed cost and the cached

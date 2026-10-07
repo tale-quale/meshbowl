@@ -89,8 +89,6 @@ configured database.
 
 #### An out-of-date scratch schema (ADR-148)
 
-**Designed, not built.**
-
 Alembic migrates `public` only, and `prepare_schema` creates tables only in a schema that
 has no `posts`. So a scratch schema keeps the shape of the day it was made. Under the
 search path `"<schema>", public` a table name the schema lacks resolves to the table of
@@ -102,6 +100,10 @@ Read on 2026-10-07: 16 scratch schemas, 14 of them out of date. Each of the 14 l
 `keyword_parents`; 13 lack `channel_gaps`; `canon_v1`, `corpus_scratch` and
 `fragment_fixture_20261001` also lack the column `facet_values.label_en`. Only `canon_v6`
 and `adr143_check` have every table and column. No command was run against an old one.
+
+Read again at the build, after migration `0010`: `adr143_check` lacks the column
+`llm_calls.billed_usd`, so it is refused too. `canon_v6` got that column by hand and is
+the one scratch schema a command accepts. 15 of the 16 are refused.
 
 The rule lives in `prepare_schema`, which every command with `--schema` calls: `corpus
 load`, `facets seed`, `canon run`, `canon export`, `canon probe`, `embed run` and

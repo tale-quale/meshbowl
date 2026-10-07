@@ -263,27 +263,69 @@ async def prepare_schema(session: AsyncSession, name: str) -> None:
     ADR-039 replays the pipeline into a throwaway schema so a run cannot disturb
     the working database. The name is interpolated into DDL, which no parameter
     binding can do, so it is constrained to a plain identifier first.
+
+    A schema that already has ``posts`` is checked against the models, by table and
+    column names, and a schema that lacks one stops the command here (ADR-148).
+    Alembic migrates ``public`` only, so a scratch schema keeps the shape of the day
+    it was made. With ``public`` on the search path, a table the schema lacks would
+    resolve to the table of that name in ``public``: the command would read ``news``
+    from the scratch schema and read, write or delete rows of ``public``, with no
+    error. The stop comes before anything is read, written or sent to a model.
     """
     if not SCHEMA_NAME.match(name):
         raise SystemExit(f"not a schema name: {name!r}")
     await session.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{name}"'))
-    # ``public`` stays on the path for the ``vector`` type; the scratch schema
-    # comes first, so every unqualified name resolves there.
-    await session.execute(text(f'SET search_path TO "{name}", public'))
 
     # ``create_all``'s own "does it exist?" check reads the whole search path, so
-    # it would find the tables in ``public`` and create nothing here. The check
-    # has to be against this schema alone.
-    present = await session.execute(
+    # it would find the tables in ``public`` and create nothing here. The names
+    # are read for this schema alone, never through the search path.
+    rows = await session.execute(
         text(
-            "SELECT 1 FROM information_schema.tables "
-            "WHERE table_schema = :schema AND table_name = 'posts'"
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE table_schema = :schema"
         ),
         {"schema": name},
     )
-    if present.scalar() is None:
+    present: dict[str, set[str]] = {}
+    for table, column in rows:
+        present.setdefault(table, set()).add(column)
+    is_new = "posts" not in present
+    if not is_new:
+        lacking = _schema_lacks(present)
+        if lacking:
+            raise SystemExit(f"{name} is out of date: {lacking}. Nothing was run.")
+
+    # ``public`` stays on the path for the ``vector`` type; the scratch schema
+    # comes first, so every unqualified name resolves there.
+    await session.execute(text(f'SET search_path TO "{name}", public'))
+    if is_new:
         connection = await session.connection()
         await connection.run_sync(lambda sync: Base.metadata.create_all(sync, checkfirst=False))
+
+
+def _schema_lacks(present: dict[str, set[str]]) -> str:
+    """What a schema lacks of the models: tables first, each list sorted.
+
+    Names only. A type, a constraint and an index are not compared, and a table or a
+    column the models do not know passes. Empty when nothing is missing.
+    """
+    tables: list[str] = []
+    columns: list[str] = []
+    for table in Base.metadata.sorted_tables:
+        if table.name not in present:
+            tables.append(table.name)
+            continue
+        columns.extend(
+            f"{table.name}.{column.name}"
+            for column in table.columns
+            if column.name not in present[table.name]
+        )
+    parts = []
+    if tables:
+        parts.append(f"no table {', '.join(sorted(tables))}")
+    if columns:
+        parts.append(f"no column {', '.join(sorted(columns))}")
+    return "; ".join(parts)
 
 
 async def cmd_corpus_load(snapshot_id: str, schema: str | None) -> int:

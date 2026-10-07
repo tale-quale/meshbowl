@@ -763,43 +763,6 @@ and did not price them.)*
 
 **Short:** `prepare_schema` compares an existing scratch schema with the tables and columns of the models, by name, and stops the command with one line that names the schema and what it lacks, before any read, write or model call; a new schema is created as before, a table or column the code does not know passes, no flag skips the check, read commands are refused too, and no schema is changed or deleted; the owner's choice, 2026-10-07. Rejected: a command that upgrades a schema (the old schemas record no version, and migration `0008` would delete the `domain` and `industry` rows that make them a record); `public` taken off the search path (the `vector` type lives there, and the failure would come at the first use of a table, which can be after paid model calls).
 
-Design in `docs/epics/frozen-corpus.md`, "An out-of-date scratch schema". From the
-`## Discovered` entry of 2026-10-06, seen again three times: a scratch schema made before a
-migration lacks its tables, and their names resolve to `public`.
-
-**Understanding.**
-
-- A command with `--schema` refuses a scratch schema that lacks a table or a column.
-- It exists because the missing name resolves to `public`, so a run can read, write or
-  delete rows there with no error. `keywords build` deletes every row of `keyword_parents`.
-- It is for the owner and for `/goal`, at every command with `--schema`.
-- The stop comes before any model call and before any write.
-- Old schemas stay in the database as records, read by SQL.
-- Success: `keywords build --schema canon_v5` stops with one line, and `public` is untouched.
-- Not a goal: an upgrade command, a change of the search path, a cleanup of old schemas.
-
-**Measured, 2026-10-07.** 16 scratch schemas; 14 are out of date, and each of the 14 lacks
-the five keyword tables. Three also lack `facet_values.label_en`. `canon_v6` and
-`adr143_check` are current. No command was run against an old one.
-
-**Assumptions.**
-
-- The check compares names only, not column types or constraints.
-- A table or a column the code does not know passes. All 14 old schemas hold one.
-- The schema is compared with the models, not with `public`.
-- A command that only reads gets no exception: its output would mix the schema with `public`.
-- `canon_v6` keeps its hand statement after each migration. The item of ADR-146 stays as
-  written; its statement already covers `canon_v6`.
-- `adr143_check` is refused after migration `0010`.
-- The design goes into the existing epic `frozen-corpus.md`, beside `--schema`.
-
-**Risks.** A changed column type passes the check; all 14 old schemas are caught by a
-missing table. `canon_v6` is refused after a migration until its hand statement is run. A
-test schema left in the database would fail a later test; none of the 16 is a test schema.
-
-*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Amends
-ADR-039, and the risk of ADR-146 about old scratch schemas.)*
-
 ### ADR-149 — The project reads its OpenRouter key from its own variable name · accepted
 
 **Short:** `Settings` takes the key only from `MESHBOWL_OPENROUTER_API_KEY`; the field itself is renamed to `meshbowl_openrouter_api_key`, so `OPENROUTER_API_KEY` is read neither from the shell nor from `.env`; `build_llm_provider` stops a command with one line when the key is empty, before anything else, a dry run and a cache replay included; the line in `.env` and `.env.example` gets the new name; the rule of `CLAUDE.md` keeps "the project's key only, it ends with `8c8`" and loses the step that clears the shell variable; the owner's choice, 2026-10-07. Rejected: `.env` wins over the shell for the key only (unusual behaviour, and the key can no longer be swapped from the shell for one run); `.env` wins for every setting (the `app` service of `docker-compose.yml` sets `POSTGRES_HOST` and `REDIS_URL` through the environment); nothing changes in the code (a command the owner starts by hand pays from the key of Jev with no sign, and one forgotten line does the same in a session); the field keeps its name and gains an alias (measured: with `populate_by_name` the shell variable `OPENROUTER_API_KEY` is still read, and without it `Settings(openrouter_api_key=...)` drops the argument with no error).

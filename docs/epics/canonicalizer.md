@@ -325,7 +325,8 @@ What is built now:
   `geo` only, so a database cannot hold an old axis.
 - A scratch schema is not migrated. One made before `0008` keeps its old rows, and
   `load_vocabulary` reads only the axes of `AXIS_KEYS`, so they reach no prompt and no new
-  item.
+  item. A command refuses a scratch schema that lacks a table or a column of the models
+  (ADR-148).
 - The downgrade creates the two axes again, empty. The old code then fills them from the
   cached answers; `keywords-and-groups.md`, "Step 3", has the price of going back.
 

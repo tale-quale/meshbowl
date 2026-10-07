@@ -2,29 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** A command refuses a scratch schema that is out of date (ADR-148). It
-  waits on no other item. Design: `docs/epics/frozen-corpus.md`, "An out-of-date scratch
-  schema".
-  - `cli.py`: `prepare_schema` checks a schema that already has `posts`, by the rule of
-    that section, and stops with the line of that section. A schema with no `posts` is
-    created as before. The docstring says what the check is for. No call site changes
-  - no flag, no migration, and no schema is changed or deleted
-  - tests: the table of that section, in `tests/test_corpus.py`
-  - a live check that calls no model:
-    `uv run python -m meshbowl.cli canon export --schema canon_v5 --out <a temp file>`
-    exits 1, prints the line and writes no file; the same command on `canon_v6` exits 0,
-    and its file is deleted after
-  - the epics: the section loses "Designed, not built". In
-    `docs/epics/keywords-and-groups.md` the bullet "A scratch schema with no
-    `keyword_parents` does not fail at step 7" and the row "A scratch schema has no
-    `keyword_parents`" say that the build is refused at its start. In
-    `docs/epics/llm-layer.md`, "Scratch schemas" and risk 2 of "Risks of this change" say
-    that a command against an old schema is refused at its start, not at its first
-    `llm_calls` row. In `docs/epics/canonicalizer.md` the bullet "A scratch schema is not
-    migrated" gains one sentence: a command refuses such a schema
-  **Done when:** the four checks of `CLAUDE.md` pass, the live check gave both results, and
-  `CHANGELOG.md` has the entry with the test count.
-
 - [ ] **[phase 3]** The project reads its OpenRouter key from its own variable name
   (ADR-149, which replaces the mechanism of ADR-138). It waits on no other item. Design:
   `docs/epics/llm-layer.md`, "The key".

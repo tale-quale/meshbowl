@@ -1048,10 +1048,12 @@ exactly here.
 - **The stage** has `timeout_s: 240` and `total_timeout_s: 240`, and `reasoning: true`.
   The provider name `google-ai-studio` is written as above. The first real calls were
   those of the run on `canon_v6`, and all 50 were answered by `Google AI Studio`.
-- **A scratch schema with no `keyword_parents` does not fail at step 7.** Read on
-  2026-10-07: under the search path `"<schema>", public` the name resolves to
-  `public.keyword_parents`, which migration `0009` created. 14 scratch schemas are so. No
-  build was made against one; `TODO.md ## Discovered` holds the fact.
+- **A build against a scratch schema with no `keyword_parents` is refused at its start**
+  (ADR-148). Read on 2026-10-07: under the search path `"<schema>", public` the name
+  resolves to `public.keyword_parents`, which migration `0009` created, so step 7 would
+  not fail. 14 scratch schemas are so. No build was made against one. `prepare_schema`
+  now stops the command with one line; see `frozen-corpus.md`, "An out-of-date scratch
+  schema".
 - **`parents.cut` is checked when the settings are built,** not only when the file is
   read. An equal cut is refused too.
 - **`--max-usd`** now says "start no model call once this much is spent".
@@ -1110,7 +1112,7 @@ trials had 0; neither of the two gives a parent. The file is
 | Two groups with one name are under different parents, or under none | Reported. Nothing is merged |
 | A group has no name | It can be in a parent. It is never merged |
 | `parents.cut` is not above `groups.cut` | The settings fail to load |
-| A scratch schema has no `keyword_parents` | The build fails at the write of step 7, as with any missing table |
+| A scratch schema has no `keyword_parents` | The build is refused at its start, with one line that names the table (ADR-148) |
 
 ### Testing of this step
 
