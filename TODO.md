@@ -2,6 +2,48 @@
 
 ## Now
 
+- [ ] **[phase 3]** A word of a keyword in two scripts is repaired or dropped (ADR-143).
+  It waits on no other item. Design: `docs/epics/keywords-and-groups.md`, "Mixed words".
+  - `normalize_keyword` in `pipeline/canonicalizer.py`: the repair is the last part of the
+    normal form. The word, the mixed word, the rule of the smaller script, the tie and the
+    two parts of the letter table are those of the section, letter for letter
+  - `_parse_keywords`: a keyword that still holds a mixed word is dropped, after "empty or
+    long" and before "repeats"
+  - `CanonCounters` gains two counts, summed like the others: keywords dropped as mixed,
+    and keywords the repair changed. A keyword is counted as repaired when the repair
+    changed its text, whatever a later step does with it
+  - `_print_canon` in `cli.py`: the line becomes
+    `keyword drops: <n> empty, <n> too long, <n> mixed, <n> repeated, <n> names, <n> over the cap; <n> repaired`
+  - a mixed keyword starts no second call, and `_check_keywords` is not changed
+  - tests: those of "Testing", "Mixed words (ADR-143)" in the epic, and the tests of the
+    `keyword drops:` line of ADR-139 follow the new line
+  - the epic: the section loses "Designed, not built", the numbered steps of "What code
+    does with the keywords of one item" hold the repair and the new drop, and the row of
+    "Errors and edge cases" loses "Designed"
+  **Done when:** the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry
+  with the test count.
+
+- [ ] **[phase 3]** The replay that proves the fix for mixed words (ADR-143, ADR-144). Only
+  after the item above. Design: `docs/epics/keywords-and-groups.md`, "Mixed words", "The
+  corpus".
+  - the key is checked in the same shell call as each command: it ends with `8c8` (ADR-138)
+  - the three commands of that section, in order, into the new scratch schema
+    `adr143_check`. No `embed run`, no `keywords build`, and `canon_v6` is not written to
+  - **stop and report, do not tune,** when `canon run` stops at the ceiling of $0.05, or
+    when `adr143_check.llm_calls` holds a call that was paid for. Never run it again with
+    a higher ceiling
+  - compare `adr143_check` with `canon_v6`, item by item, by channel, `msg_id` and `idx`,
+    with a throwaway script that is not committed: the same items, and every difference
+    in the keywords of an item is one of the 16 keywords of the table in the section.
+    **Stop and report** any other difference, with the post and the two keyword lists
+  - record in `CHANGELOG.md`, and as a "Measured" paragraph under the section of the epic:
+    the `keyword drops:` line of the run, the distinct keywords and the uses against the
+    expected 2,878 and 9,722, and the items of «связь» and «суд» against 30 and 14
+  - the schema `adr143_check` stays
+  **Done when:** no stored keyword of `adr143_check` holds a mixed word, «связь» is on 30
+  items, the comparison found no other difference, the run paid for no call, the numbers
+  are in `CHANGELOG.md` and in the epic, and the four checks of `CLAUDE.md` pass.
+
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -82,12 +124,3 @@
   key, which ends with `8c8`. With the variable set, `get_settings()` gives `26a`; with it
   cleared, `8c8`. Two brainstorming trials of 2026-10-06, 1,974 calls for $0.0193, were
   paid from `26a`. Which key paid for the runs of `canon_v6` was not checked.
-
-
-- [phase 3] 16 of the 2,888 keywords of `canon_v6` have a Latin letter and a Cyrillic
-  letter next to each other in one word: «sвязь», «cвязь», «sуд», «sудебная система»,
-  «aэропорт», «америкa», «алibaba», «криптовalyuta» and eight more. Each is its own
-  keyword beside the right word: «связь» is on 22 items, «sвязь» on 7 and «cвязь» on 1,
-  all three in the group «Международные связи». The normal form of `parse_items` and the
-  keyword check of ADR-128 let them through, because each has a Cyrillic letter. Seen in
-  `eval/groups/canon_v6_2026-10-07_parents.md`, proposal 3 of part 4. Read on 2026-10-07.

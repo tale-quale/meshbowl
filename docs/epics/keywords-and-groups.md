@@ -236,6 +236,85 @@ In `parse_items`, in this order:
 
 An item with no keyword left is kept and counted.
 
+### Mixed words
+
+ADR-143, ADR-144. Confirmed by the owner on 2026-10-07. **Designed, not built.** The five
+steps above are the code of today; this section says what changes.
+
+The model sometimes writes one word in two scripts: «sвязь», «aэропорт», «алibaba». Each
+is its own keyword beside the right word. Measured on `canon_v6`: 16 keywords on 24 items,
+24 of the 9,725 uses. Six have a Latin letter that looks like the Russian one, or the
+other way round (`drаm` with a Russian «а»). Seven have a Latin `s` or `l` for «с» or «л».
+Three are half translated.
+
+**The terms.** A *word* is a run of letters: a hyphen, a digit or a space ends it. A word
+is *mixed* when it holds a Latin letter `a` to `z` and a Russian letter «а» to «я». So
+«ai-агенты», «sim-карты» and «3d-печать» hold no mixed word, and nothing below touches
+them.
+
+**The repair** is the last part of the normal form of step 1, so it comes after the
+casefold and after `ё` to `е`. In each mixed word the letters are counted by script. The
+script with fewer letters gives way: each of its letters that the table holds is swapped,
+and a letter the table does not hold stays. With equal counts nothing is swapped.
+
+| Part | Direction | Pairs |
+|---|---|---|
+| Look-alike | both | `a`/«а», `c`/«с», `e`/«е», `o`/«о», `p`/«р», `x`/«х», `y`/«у» |
+| Sound-alike | Latin to Russian only | `s` → «с», `l` → «л» |
+
+The repair is in the normal form, so it also holds for the name a keyword is compared
+with in step 4, and a repaired keyword equal to an earlier one of the item is a repeat.
+
+**The drop** is a new step between "empty or long" and "repeats": a keyword that still
+holds a mixed word is dropped and counted. A mixed keyword never starts a second call.
+
+**The report.** `CanonCounters` gains two counts, and the `keyword drops:` line prints
+them: the keywords dropped as mixed, and the keywords the repair changed.
+
+```
+keyword drops: 1 empty, 2 too long, 3 mixed, 30 repeated, 4 names, 5 over the cap; 21 repaired
+```
+
+**Simulated on the stored keywords, 2026-10-07.** The rule changed the 16 mixed keywords
+of `canon_v6` and no other of the 2,888. 13 are repaired, on 21 items:
+
+| As stored | Repaired | Items | The right word had |
+|---|---|---|---|
+| «sвязь» | «связь» | 7 | 22 |
+| «cвязь» | «связь» | 1 | 22 |
+| «америкa» | «америка» | 2 | 1 |
+| «aэропорт» | «аэропорт» | 2 | 0 |
+| «sуд» | «суд» | 1 | 13 |
+| «sудебная практика» | «судебная практика» | 1 | 1 |
+| «sудебная система» | «судебная система» | 1 | 1 |
+| «россовыe фигуры» | «россовые фигуры» | 1 | 1 |
+| `drаm` | `dram` | 1 | 0 |
+| «lедяные пещеры» | «ледяные пещеры» | 1 | 0 |
+| «sпутниковый интернет» | «спутниковый интернет» | 1 | 0 |
+| «aэромобиль» | «аэромобиль» | 1 | 0 |
+| «sесть пятое поколение» | «сесть пятое поколение» | 1 | 0 |
+
+The last one stays a wrong word; the owner saw it and took the rule. Three are dropped,
+one item each: «алibaba», «колaborация», «криптовalyuta». No repaired keyword repeats a
+keyword of its own item. The four items that lose a keyword with a Russian letter keep at
+least four Russian keywords each, so none becomes an item with Latin keywords only. So the
+stored keywords of a replay are expected to be 2,878 distinct on 9,722 uses, with «связь»
+on 30 items and «суд» on 14. The live database has one mixed keyword, «иi-агенты»: one
+letter of each script, so it is dropped when `kod_ru` is canonicalized again.
+
+**The corpus (ADR-144).** `canon_v6` is not touched and no `keywords build` runs for this
+fix. The proof is a replay of the cached answers into a new scratch schema, `adr143_check`:
+
+1. `corpus load 2026-09-14_2026-09-27 --schema adr143_check`
+2. `facets seed --schema adr143_check`
+3. `canon run --schema adr143_check --max-usd 0.05`
+
+The answers of the `canon_v6` run are in the cache, so the run is expected to pay for no
+call. A run that stops at the ceiling means the prompt is no longer the one of 2026-10-06;
+it is reported to the owner and not run again with a higher ceiling. No `embed run` and no
+`keywords build` follow. The next full build of the corpus, made for any other reason,
+brings the repaired keywords into the groups.
+
 ### The keyword check and the second try
 
 An item **fails** when all three hold: it has at least one keyword, none of its keywords
@@ -1171,6 +1250,7 @@ embedder's `embed` gains an optional instruction.
 | The model returns no keyword for an item | The item is kept and counted. It has no group |
 | The model returns 40 keywords | The first 15 are kept, the rest counted |
 | A keyword is a name of the same item | Dropped and counted, for the kinds `company`, `product`, `person` |
+| A word of a keyword mixes Latin and Russian letters | Designed, ADR-143: repaired by the letter table. Still mixed after that: dropped and counted |
 | All keywords of an item are Latin, and the post is Russian | One second call for the post. If that answer does not win, the item stays as written and is counted |
 | The second call dies at the token cap | The first answer is stored. The run counts the failed second call (ADR-124) |
 | The second model writes 19 keywords with names among them | The same code applies: names are dropped, the first 15 stay |
@@ -1199,6 +1279,13 @@ limit on them, and rejects an answer that names `domain`. Latin-only keywords on
 post start exactly one second call; a post with no Russian starts none; a second answer
 with Latin-only keywords does not win; three reasons on one post still start one call. The
 pass output prints the new numbers.
+
+**Mixed words (ADR-143).** The repair in both directions, «cвязь» and `drаm`; `s` and `l`
+swapped in a word that is mostly Russian, and never the other way; a letter outside the
+table stays, and the keyword is dropped and counted; equal counts of the two scripts swap
+nothing; «ai-агенты» and «3d-печать» come out unchanged; a repaired keyword equal to an
+earlier one is counted as a repeat; a repaired keyword equal to a name of the item is
+dropped as a name; the `keyword drops:` line with the two new numbers.
 
 **Step 2.** A keyword with no item is deleted. Only keywords with no vector under the
 label are embedded, with the instruction passed on. The stored vector is not centred.
