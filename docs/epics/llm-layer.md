@@ -277,6 +277,27 @@ ones.
 
 The table holds no "cache write" price. No measured call was charged one.
 
+The live list holds three kinds of price the table has no place for, read on 2026-10-07.
+None of them is added (ADR-152). The check of ADR-146 names a pair the first time one of
+them moves a bill.
+
+- **A cache write price**, a fee for the call that makes a provider store the start of a
+  prompt. Alibaba lists 0.038 for `qwen/qwen3.7-flash`, above its `in` of 0.03, and 0.2
+  for `qwen/qwen3.8-flash`. Anthropic lists 2.5, and the middle row of Google AI Studio
+  0.041667. The 15 calls of "Measured" were billed the table price to the last digit,
+  first calls at Alibaba included.
+- **A price by prompt size.** Alibaba bills `qwen/qwen3.7-flash` at 0.1 / 0.4 with cache
+  read 0.02 from 32,000 prompt tokens, and at 0.2 / 0.8 with cache read 0.04 from 256,000.
+  That is 3.3 and 6.7 times the row. No other model of the table has such prices at its
+  pinned provider. The largest prompt of the paid calls stored is 3,036 tokens: 2,587 for
+  `canonicalizer`, 3,036 for `canonicalizer_retry`, 163 for `group_namer` and 432 for
+  `group_judge`. More channels give more calls of the same size, so only a stage that
+  puts many items into one prompt can reach the limit. The row is valid below 32,000
+  prompt tokens, and a comment on it says so.
+- **A field `discount`**: 0.3 on the DeepInfra row of `deepseek/deepseek-v4.1-flash` and
+  0.5 on the rows of Google AI Studio. Calls to both were billed the listed price to the
+  last digit, so the field does not change the bill of this project.
+
 ### The billed cost
 
 Every answer of OpenRouter carries `usage.cost`, in US dollars, with no extra request

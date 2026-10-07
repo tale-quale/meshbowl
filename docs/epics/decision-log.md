@@ -819,6 +819,43 @@ ADR-065, and the assumption of ADR-146 that a row holds the bill of one attempt.
 
 **Short:** No work on the row 0.01 in / 1.28 out, which matches neither endpoint its stages pin: read live on 2026-10-07, DeepInfra is 0.06 / 0.18 with cache read 0.015 and OpenInference is 0.0198 / 1.408 with cache read 0.0198, and the out price of OpenInference was 1.664 on 2026-10-04; no built stage uses the row, its three stages hold a placeholder model (ADR-113), and since ADR-146 a run names a wrong row on its first use; ADR-115 stands, with its comment in `configs/models.yaml` unchanged, and a new command that calls a model must print the billed check itself; the owner's choice, 2026-10-07. Rejected: the row set to the DeepInfra price (output priced 7.8 times too low, and the ceiling with it, when OpenInference answers); the row set to the higher number of the two (a DeepInfra call logged up to 7.8 times too high, and its pair named on every run).
 
+### ADR-152 — The price table gets no price by prompt size and no cache write price · accepted
+
+**Short:** The table keeps `in`, `out` and `cached`, and the three kinds of price the live list also holds are not added: a cache write price (no measured call was charged one), the higher prices Alibaba bills for `qwen/qwen3.7-flash` from 32,000 and from 256,000 prompt tokens (the largest prompt of about 10,500 stored paid calls has 3,036 tokens), and the field `discount` (calls to both providers that show one were billed the listed price to the last digit); a comment on the `qwen/qwen3.7-flash` row says it is valid below 32,000 prompt tokens, and the check of ADR-146 is the guard; the owner's choice, 2026-10-07. Rejected: the prices by prompt size added to the table now (a new price rule in code and more numbers kept by hand, for no call made today; the real bill is the same either way, and only the dry run and the ceiling of a stage not built yet would be right one run earlier).
+
+The facts and their numbers are in `docs/epics/llm-layer.md`, "The price row". From the
+`## Discovered` entry of 2026-10-07.
+
+**Understanding.**
+
+- The price table gets no new kind of price.
+- The live list shows three kinds the table cannot hold, and none touches a call made
+  today.
+- The table does not change what OpenRouter bills: it decides the logged cost and when
+  the ceiling stops a run.
+- More channels give more calls of the same size, not larger prompts. The canonicalizer
+  sends one post per call.
+- Success: the limit of the row is written where the price is, and the entry is closed.
+- Not a goal: prices by prompt size in code, a cache write price, a use of `discount`.
+
+**Assumptions.**
+
+- Only `qwen/qwen3.7-flash` has prices by prompt size, among the six models the table
+  prices for a pinned provider.
+- The comment of the file that says no row holds a cache write price stays.
+- `discount` is recorded in the epic and not in the config file.
+- The prompt size of the editor is not decided here. The comment on the row is what the
+  builder of that stage reads.
+
+**Risks.** A later stage that sends prompts of 32,000 tokens or more to Qwen3.7 Flash has
+a ceiling and a dry run up to 3.3 times too low on its first run, and 6.7 times from
+256,000 tokens; the check names the pair after that run. If Alibaba starts to charge the
+write price, the input of a first call costs 27% more, and the check names it only when
+the whole pair moves more than 5%.
+
+*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Follows
+ADR-146 and ADR-147.)*
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

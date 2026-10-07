@@ -31,6 +31,20 @@
   `public` is at `0011`, `canon_v6.llm_calls` has the column `paid_attempts`, and
   `CHANGELOG.md` has the entry with the test count.
 
+- [ ] **[phase 3]** The `qwen/qwen3.7-flash` price row says where it stops being valid
+  (ADR-152). It waits on no other item. Facts: `docs/epics/llm-layer.md`, "The price row".
+  - `configs/models.yaml`: a comment above the row `qwen/qwen3.7-flash`. It says that the
+    row is valid below 32,000 prompt tokens, that Alibaba bills 0.1 / 0.4 with cache read
+    0.02 from 32,000 prompt tokens and 0.2 / 0.8 with cache read 0.04 from 256,000, that
+    the table holds no such price (ADR-152), and the date of the reading
+  - read the three values again on the day of the build from
+    `https://openrouter.ai/api/v1/models/qwen/qwen3.7-flash/endpoints`, which calls no
+    model: the field `overrides` of the `pricing` of the Alibaba row. A live value that
+    differs is the one written, and the paragraph of the epic follows
+  - no number of a row, no code and no test changes, and this item makes no model call
+  **Done when:** the comment is in the file, the four checks of `CLAUDE.md` pass, and
+  `CHANGELOG.md` has the entry.
+
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -67,16 +81,6 @@
   The admin queue that would decide them is phase 8 work, so the evidence is piling up
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
-
-
-- [phase 3] The live endpoint list holds prices the table has no place for. Read on
-  2026-10-07. Alibaba lists a "cache write" price for `qwen/qwen3.7-flash`, 0.038, above
-  its `in` of 0.03, and 0.2 for `qwen/qwen3.8-flash`. It lists two more rows for
-  `qwen/qwen3.7-flash`: from 32,000 prompt tokens 0.1 / 0.4 with cache read 0.02, and from
-  256,000 prompt tokens 0.2 / 0.8 with cache read 0.04. Anthropic lists a cache write of
-  2.5, and the middle row of Google AI Studio 0.041667. The DeepInfra row of
-  `deepseek/deepseek-v4.1-flash` carries a field `discount: 0.3`; what it means was not
-  read. The six measured calls of ADR-147 were charged no write price.
 
 
 - [phase 3] `Probe._charge` stops at the first result that crosses the dollar ceiling —
