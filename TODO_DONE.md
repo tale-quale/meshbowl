@@ -1575,3 +1575,24 @@ Search it by keyword and read only the matching item. Never read it whole.
   `public` is at `0010`, `canon_v6.llm_calls` has the column `billed_usd`, and
   `CHANGELOG.md` has the entry with the test count.
 
+- [x] **[phase 3]** The proof on real calls that the table cost equals the bill (ADR-146,
+  ADR-147). Only after the item above. Design: `docs/epics/llm-layer.md`, "The billed cost
+  and the cached price".
+  - the key is checked in the same shell call as the script: it ends with `8c8` (ADR-138)
+  - a throwaway script that is not committed calls `OpenRouterProvider.complete` with no
+    `CachedProvider` around it. For each of the stages `group_namer`,
+    `canonicalizer_retry` and `group_judge` it sends one request three times in a row:
+    a system text of about 2,500 tokens that starts with a fresh random word, a user
+    text that asks for one word, an empty schema, and `max_output_tokens=300`. Nine
+    calls, under $0.02 by the table. Nothing is written to a database
+  - the nine results go into one `BilledCheck`
+  - **stop and report, do not tune,** when a pair differs, when a call carries no bill,
+    or when the second and third call of `group_namer` or of `canonicalizer_retry` report
+    no cached tokens. The item then stays unticked and says which. Whether `group_judge`
+    reports cached tokens is recorded and stops nothing
+  - record in `CHANGELOG.md`, and as a paragraph under "Measured" of that section: for
+    each of the nine calls the provider, the input, cached and output tokens, `cost_usd`
+    and `billed_usd`, and the lines the check prints
+  **Done when:** no pair differs, each of the nine calls carries a bill, the numbers are
+  in `CHANGELOG.md` and in the epic, and the four checks of `CLAUDE.md` pass.
+

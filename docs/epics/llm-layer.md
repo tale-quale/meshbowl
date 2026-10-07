@@ -415,6 +415,29 @@ The paid calls stored in the 17 schemas that hold `llm_calls`, by the table befo
 By the new rule the first row is about $0.60 and the second about $0.07. The bill of
 these calls was not stored, so these two figures are computed, not read.
 
+The proof after the build, 2026-10-07, with the project's key, $0.0070 in total. A
+throwaway script called `OpenRouterProvider.complete` with no cache around it. For each of
+three stages it sent one request three times in a row: a system text of about 2,500
+tokens that starts with a fresh random word, a user text that asks for one word, an empty
+schema and `max_output_tokens=300`. The nine results went into one `BilledCheck`:
+
+| Stage | Model, provider | Call | In | Cached | Out | `cost_usd` | `billed_usd` |
+|---|---|---|---|---|---|---|---|
+| `group_namer` | `qwen/qwen3.7-flash`, Alibaba | 1 | 2,699 | 0 | 1 | 0.0000811 | 0.0000811 |
+| | | 2 | 2,699 | 2,560 | 1 | 0.00001966 | 0.00001966 |
+| | | 3 | 2,699 | 2,560 | 1 | 0.00001966 | 0.00001966 |
+| `canonicalizer_retry` | `deepseek/deepseek-v4.1-flash`, DeepInfra | 1 | 2,414 | 0 | 2 | 0.0003388 | 0.0003388 |
+| | | 2 | 2,414 | 2,304 | 2 | 0.0000259168 | 0.0000259168 |
+| | | 3 | 2,414 | 2,304 | 2 | 0.0000259168 | 0.0000259168 |
+| `group_judge` | `google/gemini-3.8-flash`, Google AI Studio | 1 | 2,685 | 0 | 34 | 0.00214125 | 0.00214125 |
+| | | 2 | 2,685 | 0 | 54 | 0.00221625 | 0.00221625 |
+| | | 3 | 2,685 | 0 | 34 | 0.00214125 | 0.00214125 |
+
+Each of the nine table costs equals its bill to the last digit, and every call carried a
+bill. No pair differs, so the check printed one line: `billed $0.0070`. The sums of the
+three pairs are 0.00012042, 0.0003906336 and 0.00649875. `group_judge` reported no cached
+tokens on any call, and its three calls paid the middle row of Google AI Studio.
+
 ### Risks of this change
 
 1. **A price rule the table does not know.** A provider can add a write fee or a tier.

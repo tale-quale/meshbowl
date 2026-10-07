@@ -1,5 +1,49 @@
 # Changelog
 
+## 2026-10-07 — Nine real calls prove that the table cost equals the bill
+
+ADR-146, ADR-147. Design in `docs/epics/llm-layer.md`, "The billed cost and the cached
+price"; the same numbers are under "Measured" there. No code changed and no stop rule
+fired.
+
+The key was checked in the same shell call as the script: it ends with `8c8` (ADR-138). A
+throwaway script, not committed, called `OpenRouterProvider.complete` with no
+`CachedProvider` around it. For each of three stages it sent one request three times in a
+row: a system text of about 2,500 tokens that starts with a fresh random word, a user text
+that asks for one word, an empty schema and `max_output_tokens=300`. Nothing was written to
+a database. The nine results went into one `BilledCheck`.
+
+| Stage | Model, provider | Call | In | Cached | Out | `cost_usd` | `billed_usd` |
+|---|---|---|---|---|---|---|---|
+| `group_namer` | `qwen/qwen3.7-flash`, Alibaba | 1 | 2,699 | 0 | 1 | 0.0000811 | 0.0000811 |
+| | | 2 | 2,699 | 2,560 | 1 | 0.00001966 | 0.00001966 |
+| | | 3 | 2,699 | 2,560 | 1 | 0.00001966 | 0.00001966 |
+| `canonicalizer_retry` | `deepseek/deepseek-v4.1-flash`, DeepInfra | 1 | 2,414 | 0 | 2 | 0.0003388 | 0.0003388 |
+| | | 2 | 2,414 | 2,304 | 2 | 0.0000259168 | 0.0000259168 |
+| | | 3 | 2,414 | 2,304 | 2 | 0.0000259168 | 0.0000259168 |
+| `group_judge` | `google/gemini-3.8-flash`, Google AI Studio | 1 | 2,685 | 0 | 34 | 0.00214125 | 0.00214125 |
+| | | 2 | 2,685 | 0 | 54 | 0.00221625 | 0.00221625 |
+| | | 3 | 2,685 | 0 | 34 | 0.00214125 | 0.00214125 |
+
+The lines the check prints:
+
+```
+billed $0.0070
+```
+
+- Each of the nine table costs equals its bill to the last digit. Every call carried a
+  bill, and every call ended with status `ok`.
+- No pair differs. The sums by table and by bill: 0.00012042 at Alibaba, 0.0003906336 at
+  DeepInfra and 0.00649875 at Google AI Studio. Together $0.0070, under the $0.02 of the
+  plan.
+- The second and third call of `group_namer` and of `canonicalizer_retry` reported cached
+  tokens: 2,560 and 2,304.
+- `group_judge` reported no cached tokens on any of its three calls. This is recorded and
+  stops nothing. Its calls paid the middle row, 0.75 / 3.75.
+
+771 tests pass, as before, and 2 are deselected. `mypy src/meshbowl` exits 0 and both ruff
+checks pass.
+
 ## 2026-10-07 — A price row holds the cached price, and every call stores the billed cost
 
 ADR-146, ADR-147. Design in `docs/epics/llm-layer.md`, "The billed cost and the cached
