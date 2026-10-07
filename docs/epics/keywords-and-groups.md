@@ -9,6 +9,10 @@ the corpus run `canon_v6` passed its stop rules. Step 2, `keywords build`, is bu
 `TODO.md ## Discovered` holds. Step 3 is not built yet. The
 decisions are ADR-125 to ADR-133 in `decision-log.md`. This file is the design.
 
+**Status, 2026-10-07:** step 4 answers those three notes: parents above groups, a merge of
+groups with one name, and the rules for filters. The owner confirmed it after a design
+review. It is not built. Its decisions are ADR-134 to ADR-137.
+
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). The
 vectors come from the local embedding model (`embedder.md`).
 
@@ -388,7 +392,8 @@ not use a name of a company or a product.
 
 The cache keys on that list. A group whose 15 words did not change keeps its name for
 free. A failed call leaves the name empty; the build counts it and the next build asks
-again. Two groups can get one name. The build reports that and changes nothing.
+again. Two groups can get one name. The build reports that and changes nothing. Step 4
+changes this for groups under one parent: see "Merge".
 
 ### An item's groups
 
@@ -586,8 +591,463 @@ has no such answer and costs about $0.10 per 1,000 posts. `canon_v5` is never to
 
 ---
 
+## Step 4 — parents and merged groups, and the rules for filters
+
+Confirmed by the owner on 2026-10-07, after a design review. Not built. ADR-134 to ADR-137.
+It answers the owner's three notes on the groups of `canon_v6`:
+
+1. «Налоги и пошлины» belongs under «Финансы и экономика». A digest on the wide topic must
+   bring the items of the narrow ones.
+2. One name sat on several groups: «Игровая индустрия» on three, «Кибербезопасность» on two.
+3. A keyword with no group should narrow a group, like «ИИ» + «россия».
+
+This step builds the parents and the merge. For filters it fixes the rules only; phase 6
+builds them, when a topic has its set of items.
+
+### Words used in this step
+
+| Word | Meaning |
+|---|---|
+| proposal | The groups that fall into one cluster when the tree of step 2 is cut wider |
+| judge | Gemini 3.8 Flash, stage `group_judge`. It checks a proposal |
+| parent | At least two groups that share one section of a news site, with a Russian name. Computed, never written by hand. One level: a parent has no parent |
+| filter | What narrows a group or a parent: a country, an action or a keyword |
+
+### What a build does after the names
+
+Steps 1 to 8 of step 2 stay, with one change: the write of step 7 also deletes every row of
+`keyword_parents`. The old step 9, "check and report", moves to the end. The new steps:
+
+9. **Propose.** Cluster the head once more: the same centred vectors, average linkage,
+   cosine distance, cut at `parents.cut`. A group is placed by the keywords that formed it,
+   those with `from_head` true. They sit in one cluster of step 5, and average-linkage
+   clusters nest, so a group falls whole into one wider cluster. A wider cluster that holds
+   at least two groups is a proposal.
+10. **Judge.** Each proposal is asked twice. In order 1 the groups come by item count,
+    largest first, ties by group number. Order 2 is the reverse. The judge reads the
+    `parents.judge_keywords` most used keywords of each group, most used first, ties in
+    code-point order. It reads no group name. The two calls of one proposal start
+    together. The proposals go one at a time, in the order of their first group's number.
+    The provider retries a call as it does for every stage.
+11. **Keep.** A group stays when neither answer lists it as outside. A proposal with at
+    least two groups that stay is a parent. Its name is the label of answer 1, or of answer
+    2 when the first is blank. When both are blank, the proposal gives no parent.
+12. **Merge.** Inside one parent, groups with the same name become one group. Names are
+    compared casefolded, with one space between words. The merged group holds all keywords
+    of its groups and keeps the name. It takes the place of the group with the lowest
+    group number, in the numbering of step 2. Each keyword keeps its `from_head`. No model
+    is asked. A group with no name is never merged. A parent left with one group is
+    deleted, and that group has no parent.
+13. **Write.** One transaction: the members of merged groups move, the emptied rows go,
+    `keyword_count` and `item_count` are counted again, the parents are inserted and each
+    group gets its `parent_id`.
+14. **Check and report.** The three checks of step 2 are counted on the groups as written,
+    after the merge.
+
+Between step 7 and step 13 the database holds the new groups with no parent and no merge.
+Nothing reads the tables then. Phase 9 has to keep it so.
+
+The judge calls go through the cached provider and count against `--max-usd`, like the
+naming calls. With no flag the ceiling is `budget.max_usd_per_run`, $2.00 today. Once the
+ceiling is reached, no judge call starts, and a proposal that was not judged gives no
+parent. Each call gets an `llm_calls` row with `ref_table='keyword_parents'` and an empty
+`ref_id`, which the column allows: a rejected proposal has no row to point at.
+
+"The same keywords and the same settings give the same groups" of step 2 now needs one
+more thing: the same model answers. A failed judge call means no parent, and with no
+parent there is no merge.
+
+### The judge
+
+Stage `group_judge` in `configs/models.yaml`: `google/gemini-3.8-flash`, provider
+`google-ai-studio`, no fallback, structured outputs, temperature 0, thinking on, 6,000
+output tokens, 240 seconds for a read and for the whole attempt. The price row is 0.75 in
+and 3.75 out. No dated id of this model is listed, so the id is the floating one, as with
+Qwen3.7 Flash (ADR-069). The stage pays with the project's own key, like every stage
+(ADR-138).
+
+The instruction, as it was tried:
+
+```
+The input is several groups of topic keywords from a news archive, numbered from 1. Each
+group is a list of its most used keywords, most used first. A computation put these groups
+together as sub-sections of one section of a news site. Check that. The test: a reader who
+asks for a digest of the section expects the news of every group in it. A section as wide
+as "technology", "society", "business", "culture" or "internet" is too wide: it is not a
+common section. In "outside", give the numbers of the groups that do not belong to one such
+section with the others. Give an empty list when all of them belong together. When the
+groups share no such section, give all the numbers. In "label_ru", name the common section
+of the groups that stay: a Russian label of one to three words, or an empty string when
+none stay.
+```
+
+The answer is `{"outside": [integer, …], "label_ru": "…"}`. A number that names no group
+is ignored. The input, with a blank line between groups:
+
+```
+Group 1:
+<keyword>
+<keyword>
+
+Group 2:
+<keyword>
+```
+
+### What was measured
+
+Trials on `canon_v6`, 2026-10-06 and 2026-10-07. The raw provider was used: no cache
+entry, no `llm_calls` row, no table written. "Agree" means: the same groups are outside in
+both orders. Every cost here is counted from the price table, not read from a bill.
+
+**Trial 1: Qwen3.7 Flash, thinking off, three kinds of question.** 1,974 calls for $0.0193.
+These calls were paid from the wrong key (ADR-138).
+
+| Question | Result |
+|---|---|
+| One pair: "same, part of, or separate?" 173 near pairs | The order changed the answer on 20% of the pairs, and on 28% when the group names were shown. Finance and taxes: "separate" |
+| One pair: "together, yes or no?" The same pairs | The orders agree on 89%. Finance and taxes: "no" |
+| A whole proposal: "which groups are outside?" | The orders agree on 14 of 23 proposals at cut 0.80 |
+| 60 pairs of far groups, as a control | "Separate" on all 60, in every form of the question |
+
+So a pair question is not usable, and the main model is not a stable judge.
+
+**Trial 2: four models, the whole-proposal question in a loose form.** The 23 proposals of
+cut 0.80, twice each, thinking on. The loose form has no test of the reader and no list of
+sections that are too wide.
+
+| Model | Agree | Parents kept by step 11 | Cost of 46 calls |
+|---|---|---|---|
+| `qwen/qwen3.7-flash` | 13 of 23 | 11 with 29 groups | $0.0119 |
+| `google/gemini-3.8-flash` | 23 of 23 | 19 with 46 groups | $0.0803 |
+| `openai/gpt-6.1-sol` | 21 of 23 | 20 with 48 groups | $0.0600 |
+| `meta/muse-spark-1.3` | 22 of 23 | 18 | $0.3905 |
+
+- Every model kept finance with taxes, the four game groups and the two «Кибербезопасность».
+- GPT-6.1 Sol kept «Сбои и ошибки» with «Дорожные происшествия». It named up to 7 parents
+  «Технологии»; Muse Spark 1.3 up to 8. Gemini's names differ: «Экономика и финансы»,
+  «Компьютерное железо», «Электроника и гаджеты».
+- Muse Spark needs an age confirmation on the OpenRouter account. Without it every call
+  is refused with HTTP 403.
+
+**Trial 3: Gemini 3.8 Flash, the strict instruction above, three cuts.** The three cuts
+give 55 different proposals, so 110 calls: $0.2822 for 36,670 input and 67,910 output
+tokens, thinking included. No call failed. The largest proposal held 12 groups.
+
+| Cut | Proposals | Agree | Parents kept | Groups in them |
+|---|---|---|---|---|
+| 0.80 | 23 | 23 | 13 | 33 |
+| 0.85 | 29 | 29 | 15 | 42 |
+| 0.90 | 22 | 19 | 13 | 39 |
+
+The loose form kept 19 parents at cut 0.80. The strict form drops six of them, like
+«Технологии и инновации» with «Робототехника» and «Криптовалюты» with «Цифровые технологии».
+
+**Where the proposals appear.** Read from the tree in steps of 0.005, with no model call:
+
+| Cut | New proposals |
+|---|---|
+| 0.805 | «Мобильные устройства», «Электроника и техника», «Компьютерное оборудование», «Технологии дисплеев» as one; «Автопром» with «Авиация и дроны»; «Научные исследования» with «Наука и космос» |
+| 0.810 | «Фотография и обработка» with «Компьютерная графика» |
+| 0.820 | «Кибербезопасность» (both) with «Преступления и мошенничество»; «Обновления и бета-тесты» with «Модификации и адаптация»; «Торговля и продажи» with «Промышленность и производство»; two more |
+| 0.845 | «Автопром», «Авиация и дроны», «Логистика и перевозки», «Транспорт и логистика» as one |
+
+At cut 0.85 the judge kept the three proposals of 0.820 that are named here, and the owner
+and the designer doubt all three. The second one was named «Видеоигры», a name another
+parent already had.
+
+**The cut is 0.815.** It takes the proposals of 0.805 and stops before those of 0.820. It
+has 25 proposals. Trial 3 judged 24 of them as the same sets of groups. The last one,
+«Автопром» with «Авиация и дроны», was judged on 2026-10-07: kept in both orders, named
+«Транспорт». So the two answers agree on all 25, and 14 give a parent:
+
+| Parent | Groups | Left outside by the judge |
+|---|---|---|
+| «Экономика» | Финансы и экономика, Цены и тарифы, Финансовые операции, Налоги и пошлины, Расходы бюджета | |
+| «Видеоигры» | Игровая индустрия (three groups), Игровые консоли | |
+| «Электроника и гаджеты» | Мобильные устройства, Электроника и техника, Компьютерное оборудование, Технологии дисплеев | |
+| «Кино» | Кинематограф, Аниме и мультфильмы, Кино и билеты | |
+| «Закон и право» | Право и закон, Судебная система, Преступность и право | |
+| «Искусственный интеллект» | Искусственный интеллект, Языковые модели | Нейронауки |
+| «Программное обеспечение» | Программное обеспечение, Операционные системы | Технологии |
+| «Кибербезопасность» | Кибербезопасность (two groups) | |
+| «Отдых и развлечения» | Отдых и путешествия, Культура и шоу | |
+| «Наука» | Научные исследования, Наука и космос | |
+| «Транспорт» | Автопром, Авиация и дроны | |
+| «Транспорт и логистика» | Логистика и перевозки, Транспорт и логистика | |
+| «Здоровье» | Здоровье и медицина, Психическое здоровье | |
+| «Животные» | Животные и питомцы, Животные и насекомые | |
+
+The 11 proposals with no parent: «Технологии и инновации» with «Робототехника»;
+«Регулирование и контроль» with «Санкции и ограничения»; «Мессенджеры и соцсети» with
+«Чат-боты и голосовые помощники»; «Цифровые сервисы» with «Мобильная связь»; «Сбои и
+ошибки» with «Дорожные происшествия»; «Открытый исходный код» with «Доступ к контенту»;
+«Международные связи» with «Интеграция и совместимость»; «Криптовалюты» with «Цифровые
+технологии»; «Пользователи и клиенты» with «Фанаты и аудитория»; «Военные конфликты» with
+«Спорт и соревнования»; «Фотография и обработка» with «Компьютерная графика».
+
+After the merge: the three «Игровая индустрия» are one group of 64 keywords and 210 items.
+The two «Кибербезопасность» are one group of 35 keywords and 196 items; their parent then
+has one group and is deleted. So `canon_v6` has 97 groups and 13 parents, with 33 groups
+in them.
+
+Not chosen: cut 0.80 has no «Наука», splits the gadgets in two parents and leaves cars and
+aviation alone. Cut 0.85 has one «Транспорт» over four groups, and the three doubted
+parents. Cut 0.90 puts «Банковский сектор» under finance, but one proposal of 12 tech
+groups gets no parent there, and the answers differ on 3 of 22 proposals. With 0.815
+«Банковский сектор» has no parent.
+
+**The cache does not make the judge rare.** Measured 2026-10-07 with no model call: the
+groups and the proposals were built for each day of the corpus, from the items up to that
+day, at the proposal cut 0.85.
+
+| Items up to | Items | Groups | Proposals | Proposals with both prompts as on the day before | Groups with the name prompt as on the day before |
+|---|---|---|---|---|---|
+| 2026-09-24 | 1,294 | 92 | 29 | 0 | 15 |
+| 2026-09-25 | 1,415 | 95 | 29 | 2 | 31 |
+| 2026-09-26 | 1,503 | 99 | 29 | 3 | 37 |
+| 2026-09-27 | 1,566 | 100 | 29 | 4 | 39 |
+
+One day of new posts changes almost every judge prompt. A build with new items pays for
+nearly all its judge calls: 50 calls at this size, about $0.13. One build a day is about $4
+a month. The corpus grew 5% to 10% a day here; a larger database was not measured.
+
+### The parent in phase 6
+
+The parent is a new node. «Финансы и экономика» stays a group beside «Налоги и пошлины»,
+and both are under «Экономика». A digest on the parent brings the items of all its groups.
+A digest on the group «Финансы и экономика» alone does not bring the tax items.
+
+`keyword_parents.item_count` counts the items that carry a keyword of any group of the
+parent, as `keyword_groups.item_count` does for a group. `group_count` counts the groups
+after the merge.
+
+For one item, the share in a parent is: its keywords in any group of the parent, over all
+its keywords. A keyword is in one group, so the counts of `item_groups` add up. Phase 6
+writes that function when it reads it, and sets the bar a topic asks for. A topic on a
+parent is tied to keywords, like a topic on a group. When the group of those keywords has
+no parent in a build, the topic selects that group alone.
+
+### Filters: the rules, built in phase 6
+
+The owner's choices (ADR-137). Nothing of this is built in step 4.
+
+- **A group or a parent is narrowed only by what its own items carry.**
+- **Countries** come from the `geo` values of those items. **Actions** come from their
+  `event_type` values.
+- **Keywords.** Any keyword that those items carry and that is not the group's own, or of
+  any group of the parent. A keyword of another group counts as one word, not as that
+  group.
+- **Nothing is hidden.** A country can be offered as a field value and as a keyword. Hiding
+  the keyword would lose items: «китай» is on 28 items, and only 17 of them carry `geo`
+  `cn`.
+
+Phase 6 fixes the rest with its own measurement: which items a topic holds, the least
+number of items a filter keyword needs, the length of the list, and its order.
+
+Measured on `canon_v6`, 2026-10-06, before the merge, on the items whose main group it is:
+
+| Main group | Items | Keywords on 3 or more of them | Of those, in no group | Items reached |
+|---|---|---|---|---|
+| Искусственный интеллект | 226 | 75 | 18 | 208 by any, 92 by a keyword with no group |
+| Игровая индустрия (largest) | 109 | 38 | 16 | 98 by any, 44 by a keyword with no group |
+
+Most useful words sit in some group already: «безопасность», «релиз», «обновление». The
+most used ones are wide: «технологии» is on 98 of the 226. What a list of the 20 most used
+looks like was not measured.
+
+A country or an action is a keyword only by accident, because rule 10 asks for subjects:
+
+| What | As a keyword | In the field | In both |
+|---|---|---|---|
+| Russia | «россия», 68 items | `geo` `ru`, 589 items | 66 |
+| USA | «сша», 18 | `geo` `us`, 114 | 15 |
+| China | «китай», 28 | `geo` `cn`, 30 | 17 |
+| Release | «релиз», 34 | `event_type` `release`, 776 | 28 |
+| Update | «обновление», 45 | `event_type` `update`, 79 | 23 |
+
+The fields have their own limit: `geo` has no Japan, and «япония» is a keyword on 11 items.
+
+### Tables and settings
+
+| Table | Columns | Notes |
+|---|---|---|
+| `keyword_parents` | `id`, `label_ru`, `group_count`, `item_count`, `created_at` | Replaced whole by every build. Numbers are new at every build |
+| `keyword_groups` | gains `parent_id` | Nullable. Set to null when the parent is deleted |
+
+One migration, `0009`, after `0008` of step 3.
+
+`configs/keywords.yaml` gains:
+
+```yaml
+parents:
+  cut: 0.815           # from the trials of 2026-10-07 on canon_v6; must be above groups.cut
+  judge_keywords: 10   # fixed
+```
+
+### The report
+
+The `groups:` line loses its last part. A new line follows it. The numbers are those
+expected on `canon_v6`.
+
+```
+groups: 100 at cut 0.65, 468 of 702 head keywords inside, 1054 more joined
+parents: 25 proposed at cut 0.815, 13 kept with 33 groups, 0 with two different answers; 3 groups merged away, 97 left; 0 names shared by 0 parents, 0 names shared by 0 groups
+```
+
+- "Kept" and "with … groups" are counted after the merge.
+- "Names shared by groups" counts the groups that still share a name. Before, the line
+  counted the names: it printed `2 names used twice` for five groups.
+- The `model calls:` line counts the calls of both stages.
+- Two more lines, each only when it applies: `2 proposals were not judged: a call failed`
+  and `3 proposals were not judged: the dollar ceiling`. A log event names the first
+  keyword of each group of such a proposal.
+
+The exit code is 1 when a judge call failed or the ceiling left a proposal with no answer,
+besides the reasons of step 2.
+
+### The run on `canon_v6` and the file
+
+`keywords build --schema canon_v6 --max-usd 0.50`. The schema was made before this step.
+So a throwaway script first runs the statements of migration `0009` in it, with the search
+path of the schema. The build pays for 50 judge calls, about $0.13.
+
+**Stop and report, do not tune,** when any of these is true:
+
+- more than 10% of the judge calls failed;
+- the two answers differ on more than 10% of the proposals. The trials had 0 of 25;
+- fewer than 12 of the 14 parents of the table above are found again with the same groups,
+  counted before the merge. This is the repeat on another day, which no trial measured;
+- the group of «налоги» and the group of «финансы» share no parent;
+- more than one group is named «Игровая индустрия», or more than one «Кибербезопасность»;
+- a check of the build fails.
+
+Recorded with no bar: calls, tokens, cost and seconds of the judge; each parent that came
+out differently from the table.
+
+`eval/groups/canon_v6_<date>_parents.md`, committed, written once by a throwaway script
+through the functions of the module:
+
+1. One page: the numbers of the report and each stop rule, `ok` or `FAILED`.
+2. Every parent: both names, its groups, its items.
+3. Every merge: the groups that became one, with keywords and items.
+4. Every proposal that gave no parent, with both answers.
+5. The names that are still shared.
+
+There is no yes-or-no gate: this step deletes nothing. The owner reads the file, and notes
+go to `TODO.md ## Discovered`.
+
+### Errors and edge cases of this step
+
+| Situation | Behaviour |
+|---|---|
+| No group, or one group | No proposal, no judge call, no parent |
+| A judge call fails | Its proposal gives no parent, and so no merge. The build counts it and exits with 1. The next build asks again |
+| A proposal fails at every build, at the token cap | The same: counted and logged at every build, exit code 1. Not seen in 112 calls |
+| The dollar ceiling is reached, in the naming or in the judging | No further model call starts. Proposals not judged give no parent. Exit code 1 |
+| The two answers differ | Step 11 decides: only groups that both answers keep stay. The build counts the proposal |
+| Both labels are blank | No parent. Not a failure |
+| Two parents get one name | Reported. Nothing is merged |
+| Two groups with one name are under different parents, or under none | Reported. Nothing is merged |
+| A group has no name | It can be in a parent. It is never merged |
+| `parents.cut` is not above `groups.cut` | The settings fail to load |
+| A scratch schema has no `keyword_parents` | The build fails at the write of step 7, as with any missing table |
+
+### Testing of this step
+
+No test calls a real model. The fake provider serves the judge's answers.
+
+Groups that fall together at the wider cut form a proposal; a group alone forms none. A
+keyword that joined a group does not place it. Each proposal is asked twice, in the two
+orders, with ten keywords per group and no name. A group that one answer puts outside is
+not kept. A proposal with one group left gives no parent. The name is that of answer 1,
+and of answer 2 when the first is blank; two blank labels give no parent and exit code 0.
+Groups with one name under one parent become one: keywords united, counts right,
+`from_head` kept, the lowest group number kept, no model call. Names that differ only by
+case merge. Groups with one name under different parents stay. A parent left with one
+group is deleted. The checks are counted after the merge. A second build of the same data
+asks the judge nothing. A failed call gives no parent, no merge and exit code 1. The
+ceiling stops further calls, and the report says how many proposals were not judged. A
+build deletes the parents of the build before it. The report prints the new line, with
+the counts after the merge. The settings refuse a `parents.cut` at or under `groups.cut`.
+The migration agrees with the models.
+
+### Rejected in this step
+
+- **Parents from the computation alone.** Cut 0.80 gives 23, with «Военные конфликты»
+  beside «Спорт и соревнования».
+- **Parents from shared items.** It puts «Мобильные устройства» under «Технологии и
+  инновации».
+- **The owner decides each parent.** A list kept by hand, which the owner rejected in
+  ADR-125.
+- **The judge reads one pair.** The order changes the answer, and finance with taxes came
+  out "separate".
+- **Qwen3.7 Flash as the judge,** with or without thinking: 13 and 14 of 23.
+- **GPT-6.1 Sol and Muse Spark 1.3.** Less stable, and they name many parents «Технологии».
+  Muse Spark costs five times more.
+- **The loose question.** It keeps parents that are only "tech in general".
+- **Cuts 0.80, 0.85 and 0.90.** See "The cut is 0.815".
+- **Three cuts, from wide to narrow.** It could bring «Банковский сектор» under finance.
+  It is three times the calls and a rule that was not measured as a whole.
+- **Different names for groups with one name,** and **leaving them.** The owner chose the
+  merge. The split is weak: the second «Игровая индустрия» also holds «индустрия» and
+  «отрасль».
+- **Merging parents with one name.** At cut 0.85 it would put «Обновления и бета-тесты»
+  into the games parent.
+- **A check on parents at every build.** A small database has none, and that is right.
+- **Only keywords with no group as filters.** «релиз» and «обновление» could never
+  narrow, and under half of the «ИИ» items could be reached.
+- **Countries and actions from keywords alone.** «ИИ» + «россия» would find one Russian
+  item in nine.
+- **The model always writes the country as a keyword.** It changes rule 10, so the corpus
+  runs again, and it repeats `geo`.
+- **Hiding a keyword that a field covers.** The field does not cover it: see «китай».
+- **The filter function and `item_parents` built now.** Nothing reads them before phase 6,
+  and phase 6 has not yet said which items a topic holds.
+- **A parent as a row of `keyword_groups`.** A group row with no keyword would break what
+  the table means.
+
+### Risks of this step
+
+1. **The judge is paid at nearly every build.** See the cache measurement. Phase 9 chooses
+   how often `keywords build` runs with this price in view. A build after every sweep
+   would cost about $6 a day at this size.
+2. **A parent can come and go.** Nearly every build asks again, and an answer can change.
+   Then a digest on that topic gets wider or narrower between builds, and nothing tells
+   the reader.
+3. **A merge can come and go.** It needs a parent and equal names. A failed judge call, a
+   changed answer, or a new name for one of the groups undoes it: on `canon_v6` about 210
+   items would then change their main group. Only 39 of 100 groups kept their name prompt
+   over one day.
+4. **One corpus and one reader.** No label says a parent is right. "Agree" measures the
+   order, not the truth. The cut was fitted on the same 25 proposals the run then checks.
+5. **The cut is fitted closely.** 0.815 sits between two steps of this one tree. As the
+   database grows the tree changes, a proposal can get too wide, and the judge then gives
+   no parent at all for it. The judge is the guard, not the cut.
+6. **A repeat was not measured.** The trials changed the order, not the day, and the model
+   id is floating. The run on `canon_v6` is the first repeat, behind a stop rule.
+7. **One endpoint name, three prices.** `google-ai-studio` serves this model at 0.375 /
+   1.875, 0.75 / 3.75 and 1.35 / 6.75. The trials did not read which tier answered. The
+   price table has the middle row, so the real spend can be up to 1.8 times what
+   `llm_calls` and `--max-usd` count.
+8. **Thinking is most of the cost.** 67,910 output tokens for 110 small answers. The
+   level of thinking is the model's default and is not pinned.
+9. **A user's word can land on the group, not on the parent.** «финансы» is a keyword of
+   the group «Финансы и экономика». Whether a query means the group or its parent is the
+   query parser's question, in phase 8.
+
+---
+
 ## What later phases get
 
+- **Step 4 for phase 6.** A topic can select by a parent, by the share of "The parent in
+  phase 6". It is tied to keywords, like a topic on a group, because parent numbers change
+  at every build. Phase 6 also builds the filters, by the rules of "Filters: the rules,
+  built in phase 6".
+- **Step 4 for phase 8.** The bot offers the filters of a group or a parent. Whether a
+  user's words mean a group or its parent is the query parser's question.
+- **Step 4 for phase 9.** The judge is paid at nearly every build, about $0.13 at the size
+  of the corpus. The schedule of `keywords build` is chosen with that price in view, and
+  nothing may read the group tables while a build runs.
 - **Phase 5, clustering of events.** Nothing changes. Whether it leaves out items with no
   group is its own question.
 - **Phase 6, digest.** A topic selects items by keywords, by the group that holds given
@@ -709,7 +1169,8 @@ axes is left, and the downgrade brings the two axes back, empty.
 | ADR-021, near-duplicate check and backfill | Not needed for subjects: nothing is promoted, and the join replaces the backfill |
 | ADR-064, unknown `domain` becomes `other` | Ends with the axis. An item with no fitting subject has no group. The fallbacks of `event_type` and `geo` stay |
 | ADR-110, the language check | Gains a twin for keywords |
-| ADR-004, LLMs at four stages | One small stage joins, `group_namer`. It is still a pipeline |
+| ADR-004, LLMs at four stages | One small stage joins, `group_namer`. It is still a pipeline. Step 4 adds `group_judge`, on a sixth model and a new vendor |
+| ADR-129, groups built from nothing | Step 4: two groups with one name under one parent are merged, where the build only reported them. The written groups now depend on the judge's answers too. The group tables gain parents |
 
 ---
 
@@ -773,6 +1234,7 @@ axes is left, and the downgrade brings the two axes back, empty.
 ## Out of scope
 
 No topic catalogue and no change to `topics`. No query parser. No admin tools for groups.
-No schedule. No groups inside groups. No change to the clustering of events (phase 5). No
+No schedule. No groups inside groups in steps 1 to 3; step 4 adds one level of parents. No
+change to the clustering of events (phase 5). No
 change to `event_type` and `geo`. No change to the channel list. No keywords for the 13
 channels of the live database that are not canonicalized.

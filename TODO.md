@@ -25,6 +25,53 @@
   no failed call, every item of `public` has a vector, and the numbers are in
   `CHANGELOG.md`.
 
+- [ ] **[phase 3]** `keywords build` gains parents and the merge of groups with one name
+  (ADR-134, ADR-135, ADR-136). Only after the item above, because its migration follows
+  `0008`. Design: `docs/epics/keywords-and-groups.md`, "Step 4": "What a build does after
+  the names", "The judge", "Tables and settings", "The report", "Errors and edge cases of
+  this step".
+  - `src/meshbowl/pipeline/keywords.py`: the write of step 7 also deletes every row of
+    `keyword_parents`; then steps 9 to 14. The parts that compute take arrays and need no
+    database: the proposals, the keep rule of step 11, the merge of step 12
+  - `db/models.py`: the table `keyword_parents` and `keyword_groups.parent_id`, nullable,
+    set to null when the parent is deleted; a new migration `0009`
+  - `configs/keywords.yaml`: the block `parents:` with `cut: 0.815` and
+    `judge_keywords: 10`. The settings fail to load when `parents.cut` is not above
+    `groups.cut`
+  - `configs/models.yaml`: the price row of `google/gemini-3.8-flash`, 0.75 in and 3.75
+    out, and the stage `group_judge` with the settings of "The judge". The instruction and
+    the input are word for word those of the epic
+  - the judge calls go through the cached provider, get an `llm_calls` row with
+    `ref_table='keyword_parents'` and no `ref_id`, and count against `--max-usd`. At the
+    ceiling no judge call starts
+  - `cli.py`: the two lines of "The report", the two lines for proposals that were not
+    judged, and exit code 1 for a failed judge call or a proposal the ceiling left unasked
+  - no filter function and no `item_parents`: phase 6 builds them (ADR-137)
+  - tests: the list under "Testing of this step". No test calls a real model, and this
+    item makes no model call at all
+  - `alembic upgrade head` on `public`. No `keywords build` on `public` in this item
+  **Done when:** the four checks of `CLAUDE.md` pass, `uv run alembic check` exits 0,
+  `public` is at `0009`, and `CHANGELOG.md` has the entry with the test count.
+
+- [ ] **[phase 3]** The parents of `canon_v6` are built and written down for the owner
+  (ADR-134, ADR-135, ADR-136). Only after the item above. Design:
+  `docs/epics/keywords-and-groups.md`, "The run on `canon_v6` and the file".
+  - before any command that can call a model: clear `OPENROUTER_API_KEY` in the same
+    shell call and check that the key ends with `8c8`, as `CLAUDE.md` says (ADR-138)
+  - `canon_v6` was made before migration `0009`: a throwaway script runs the statements
+    of that migration in it, with the search path of the schema
+  - `keywords build --schema canon_v6 --max-usd 0.50`, once
+  - **stop and report, do not tune,** when one of the six stop rules of "Stop and report,
+    do not tune" in that section is true. The item then stays unticked and says which rule
+  - record in `CHANGELOG.md`: the report of the build, the numbers of "Recorded with no
+    bar", and how each part of the file was computed
+  - write `eval/groups/canon_v6_<date>_parents.md` with the five parts of that section, by
+    a throwaway script that is not committed
+  - there is no yes-or-no gate: the owner reads the file later, and notes go to
+    `## Discovered`
+  **Done when:** the file is committed, the numbers are in `CHANGELOG.md`, and no stop
+  rule fired.
+
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -117,27 +164,10 @@
   Seen 2026-10-06.
 
 
-- [phase 3] [owner] The owner's notes on the groups of `canon_v6`, given with the yes on
-  2026-10-06. The owner wants them designed next. Three points, with what
-  `eval/groups/canon_v6_2026-10-06.md` shows.
-  1. **Groups under groups.** The owner: «Налоги и пошлины» (15 keywords, 31 items) is a
-     subgroup of «Финансы и экономика» (25 keywords, 92 items), and a digest on «Финансы и
-     экономика» must bring the items of its subgroups too. Today the groups are flat, a
-     keyword is in one group or in none, and the epic lists "groups inside groups" under
-     "Out of scope". «Банковский сектор» (25 keywords, 61 items) is also a separate group.
-  2. **Groups with one name.** «Игровая индустрия» names three groups (186, 43 and 35
-     items) and «Кибербезопасность» names two (193 and 36 items). The owner thinks of
-     merging such groups into one, and wants a designed workflow for it, because it can
-     happen again at any build. Today the build reports the repeat and changes nothing,
-     and group numbers are new at every build (ADR-129). The report line counts names and
-     not groups: it printed `2 names used twice` for these five groups.
-  3. **Keywords with no group narrow a main group.** 1,366 of the 2,888 keywords are in no
-     group, and the owner is fine with that. The owner: the user picks a main group like
-     «ИИ» and then sees more filters, built from the keywords that the items of that group
-     carry beside the group's own keywords, like «ИИ» + «россия» or «Игровая индустрия» +
-     «разработка». So a group is narrowed only by what its own items carry: «ИИ» is never
-     narrowed by a subgroup of «Психология». The owner sees two kinds among these keywords,
-     countries and actions. In the file: «россия» 68 items, «китай» 28, «сша» 18, «япония»
-     11; «разработка» 81, «тестирование» 33. Two of the owner's examples are in a group
-     today: «релиз» (34) in «Релизы и анонсы» (77 items, main group of none) and
-     «обновление» (45) in «Обновления и бета-тесты» (65 items, main group of 2).
+- [phase 3] The project's commands take the OpenRouter key of the shell, not the key of
+  `.env`. `Settings` in `config.py` reads `.env` through pydantic-settings, where an
+  environment variable wins over the file. Read on 2026-10-06: the user variable
+  `OPENROUTER_API_KEY` ends with `26a` and is the key of Jev; `.env` holds the project's
+  key, which ends with `8c8`. With the variable set, `get_settings()` gives `26a`; with it
+  cleared, `8c8`. Two brainstorming trials of 2026-10-06, 1,974 calls for $0.0193, were
+  paid from `26a`. Which key paid for the runs of `canon_v6` was not checked.

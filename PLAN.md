@@ -77,8 +77,8 @@ ADR-094 gives a post with an unverified quote a second try on DeepSeek V4.1 Flas
 Flash stays the model for every post (ADR-095). Shipped 2026-10-04, corpus re-run in
 `canon_v4`: 1,593 items, 99.9% verified, `domain=other` 37.5%, second calls $0.0358.
 ADR-125 to ADR-133 replace `domain` and `industry` by free keywords and computed groups
-(`docs/epics/keywords-and-groups.md`). Done 2026-10-06: `canon_v6`, 1,566 items, and
-`keywords build`, 100 groups; the owner said yes to the groups. Open: step 3, the old axes.
+(`docs/epics/keywords-and-groups.md`); `canon_v6` has 1,566 items and 100 groups, accepted
+2026-10-06. Open: step 3, the old axes; step 4, parents and merged names (ADR-134 to 136).
 
 ## Phase 4 — Vertical slice · done
 
@@ -145,5 +145,5 @@ personalization, Telethon, Go.
 - Monthly digests are deferred until a month of corpus exists (ADR-027).
 - Batch endpoints are skipped in v1 but the interface stays batch-capable (ADR-034).
 - Phase 5 still decides whether clustering leaves out items with no group (ADR-125).
-- Group numbers change at every build, so a phase 6 topic is tied to keywords, not to a
-  group number (ADR-129).
+- Group and parent numbers change at every build, so a phase 6 topic is tied to keywords
+  (ADR-129). Phase 6 builds the filters (ADR-137); phase 9 schedules the paid judge (ADR-135).
