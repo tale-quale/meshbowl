@@ -48,6 +48,7 @@ from meshbowl.pipeline.canon import (
     VocabularyNotSeeded,
     entities_by_news,
     facets_by_news,
+    keywords_by_news,
     load_vocabulary,
     own_usernames_by_channel,
 )
@@ -169,6 +170,7 @@ async def baseline_answers(
     news_ids = [news.id for news in rows]
     facets = await facets_by_news(session, news_ids) if news_ids else {}
     entities = await entities_by_news(session, news_ids) if news_ids else {}
+    keywords = await keywords_by_news(session, news_ids) if news_ids else {}
     out: dict[int, list[dict[str, object]]] = {}
     for news in rows:
         out.setdefault(news.post_id, []).append(
@@ -181,6 +183,7 @@ async def baseline_answers(
                 "geo": news.geo,
                 "facets": facets.get(news.id, []),
                 "entities": entities.get(news.id, []),
+                "keywords": keywords.get(news.id, []),
             }
         )
     return out
@@ -325,7 +328,11 @@ def _parsed_items(
 
 
 def _item(item: NewsItem) -> dict[str, object]:
-    """One parsed item, with facets and entities sorted the way the export sorts them."""
+    """One parsed item, with facets and entities sorted the way the export sorts them.
+
+    Keywords are not sorted: they keep the order the model wrote them in, as the export
+    keeps the stored order (ADR-142).
+    """
     return {
         "idx": item.idx,
         "canonical_sentence": item.canonical_sentence,
@@ -348,6 +355,7 @@ def _item(item: NewsItem) -> dict[str, object]:
                 item.entities, key=lambda entity: (entity.kind, entity.name_normalized)
             )
         ],
+        "keywords": list(item.keywords),
     }
 
 

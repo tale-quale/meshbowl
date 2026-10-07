@@ -1427,3 +1427,19 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass, `uv run pytest` reports no skipped
   test of `tests/test_keywords.py`, and `CHANGELOG.md` has the entry with the test count.
 
+- [x] **[phase 3]** `canon probe` lines carry the keywords of each item (ADR-142). It
+  waits on no other item.
+  - `pipeline/probe.py`: `_item` adds `"keywords"`, the keywords of the parsed item in the
+    order the model wrote them; `baseline_answers` adds `"keywords"` from
+    `keywords_by_news`, and an item with no keyword gets an empty list
+  - the docstring of `_item` says that keywords keep the written order, where facets and
+    entities are sorted
+  - `eval/probes/2026-09-14_2026-09-27_2026-10-04.jsonl` is not rewritten, and this item
+    runs no `canon probe` and calls no model
+  - tests in `tests/test_probe.py`: an arm line and a baseline line carry the keywords in
+    the written order, and an item with none carries `[]`
+  - `docs/epics/canonicalizer.md` names `keywords` where it describes a probe line, if it
+    lists the keys of an item
+  **Done when:** the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry
+  with the test count.
+

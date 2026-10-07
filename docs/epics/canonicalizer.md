@@ -773,8 +773,11 @@ because a reasoning answer runs about 5.1x longer.
 
 **The output file is the deliverable.** `eval/probes/<snapshot>_<date>.jsonl` carries, per
 post and arm: the gate that fired, the model, the provider, the reasoning flag, the raw
-response, the parsed items with facets and entities, whether each fragment verified, usage,
-cost and latency — plus this stage's own baseline answer for the same post. A later session
+response, the parsed items with facets, entities and keywords, whether each fragment
+verified, usage, cost and latency — plus this stage's own baseline answer for the same post.
+An item's `keywords` keep the order the model wrote them in, in the arm's answer and in the
+baseline, and an item with none carries `[]` (ADR-142). The file of 2026-10-04 was written
+before that and has no such key. A later session
 should need that one file and nothing else. It is committed, unlike `eval/exports/`: 150 posts
 times three arms does not grow with the channel count, and it is the evidence behind a model
 decision.

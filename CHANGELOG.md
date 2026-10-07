@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-10-07 — `canon probe` lines carry the keywords of each item
+
+ADR-142. Each item of a probe line now has the key `keywords`, in the arm's answer and in
+the baseline. So a new probe file has the shape of the export.
+
+- The keywords keep the order the model wrote them in. Facets and entities stay sorted.
+- An item with no keyword carries `[]`.
+- `eval/probes/2026-09-14_2026-09-27_2026-10-04.jsonl` was not rewritten. No `canon probe`
+  ran, and no model was called.
+- Two new tests: an arm line and a baseline line, each with one item in an order that is
+  not the alphabet's and one item with no keyword.
+- `docs/epics/canonicalizer.md`, "The probe", names the key.
+
+670 tests pass, and 2 are deselected.
+
 ## 2026-10-07 — The tests of `keywords build` run without the `embed` extra
 
 ADR-141. `scikit-learn>=1.4` is now also in the `dev` dependency group of `pyproject.toml`,

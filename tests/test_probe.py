@@ -36,19 +36,48 @@ from meshbowl.pipeline.probe import (
     write_probe,
 )
 from tests.conftest import FakeAnswer, FakeProvider
-from tests.test_canon import FIXTURE_POSTS, add_alias, cached, fixture_snapshot
+from tests.test_canon import (
+    FIXTURE_POSTS,
+    KEYWORDS,
+    QUOTE_IN_NO_POST,
+    add_alias,
+    answer,
+    cached,
+    fixture_snapshot,
+    news_item,
+)
 from tests.test_canon import TWO_UNVERIFIED as TWO_ITEMS
+
+#: An order the model wrote that is not the order of the alphabet.
+WRITTEN_KEYWORDS = ("технологии", "безопасность", "искусственный интеллект")
+
+#: Two unverified items again: the first with keywords, the second with none.
+WITH_AND_WITHOUT_KEYWORDS = answer(
+    news_item(
+        "Компания выпустила новую модель.",
+        keywords=WRITTEN_KEYWORDS,
+        fragment=QUOTE_IN_NO_POST,
+    ),
+    news_item(
+        "Регулятор ограничил использование моделей.",
+        keywords=(),
+        fragment=QUOTE_IN_NO_POST,
+    ),
+)
+
+
+async def canonicalize(session: AsyncSession, root: Path, content: str) -> None:
+    """Load the fixture snapshot, seed it, and give every post the same answer."""
+    await load_snapshot(session, fixture_snapshot())
+    await seed_facets(session, Vocabulary.load())
+    fake = FakeProvider(FakeAnswer(content=content))
+    await Canonicalize(cached(fake, root), session, routing=Routing.load()).run()
 
 
 @pytest_asyncio.fixture
 async def canonicalized(committing_session: AsyncSession, tmp_path: Path) -> AsyncSession:
     """The fixture snapshot, seeded, with two unverified items on every post."""
-    await load_snapshot(committing_session, fixture_snapshot())
-    await seed_facets(committing_session, Vocabulary.load())
-    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
-    await Canonicalize(
-        cached(fake, tmp_path / "canon"), committing_session, routing=Routing.load()
-    ).run()
+    await canonicalize(committing_session, tmp_path / "canon", TWO_ITEMS)
     return committing_session
 
 
@@ -202,6 +231,34 @@ async def test_a_line_carries_the_arm_answer_and_the_stage_baseline(
         item["canonical_sentence"] for item in line["items"]
     ]
     assert line["baseline"]["items"][0]["fragment"] is None
+
+
+async def test_an_arm_line_carries_the_keywords_in_the_written_order(
+    canonicalized: AsyncSession, tmp_path: Path
+) -> None:
+    """Not sorted like facets and entities, and an item with none carries `[]` (ADR-142)."""
+    fake = FakeProvider(FakeAnswer(content=WITH_AND_WITHOUT_KEYWORDS))
+    _report, payload = await probe(canonicalized, fake, tmp_path / "probe").run(limit=1)
+    line = json.loads(payload.decode("utf-8").splitlines()[0])
+
+    assert [item["keywords"] for item in line["items"]] == [list(WRITTEN_KEYWORDS), []]
+
+
+async def test_a_baseline_line_carries_the_keywords_in_the_written_order(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    """What the stage stored, in the stored order, as the export gives it (ADR-142)."""
+    await canonicalize(committing_session, tmp_path / "canon", WITH_AND_WITHOUT_KEYWORDS)
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    _report, payload = await probe(committing_session, fake, tmp_path / "probe").run(limit=1)
+    line = json.loads(payload.decode("utf-8").splitlines()[0])
+
+    assert [item["keywords"] for item in line["baseline"]["items"]] == [
+        list(WRITTEN_KEYWORDS),
+        [],
+    ]
+    # The arm answered with the keywords of the other answer, and the two do not mix.
+    assert [item["keywords"] for item in line["items"]] == [list(KEYWORDS), list(KEYWORDS)]
 
 
 async def test_a_failed_call_still_writes_its_line(
