@@ -27,6 +27,7 @@ import math
 import random
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -175,6 +176,10 @@ class FakeAnswer:
     ``content`` is the body as a model would return it -- a string, so a test can hand
     over something that fails the schema on purpose. ``raises`` stands for a transport
     that never answered.
+
+    ``billed_usd`` is what OpenRouter billed. Left out, the bill equals the table cost,
+    which is what a right price row gives. ``unbilled`` stands for an answer that carried
+    no bill at all.
     """
 
     content: str = "{}"
@@ -183,6 +188,8 @@ class FakeAnswer:
     status: str = "ok"
     error: str | None = None
     raises: Exception | None = None
+    billed_usd: Decimal | None = None
+    unbilled: bool = False
 
 
 class FakeProvider:
@@ -234,6 +241,8 @@ class FakeProvider:
         if answer.raises is not None:
             raise answer.raises
         stage = self.routing.stage(request.stage)
+        cost = self.routing.price(stage.model, answer.usage)
+        billed = cost if answer.billed_usd is None else answer.billed_usd
         return LLMResult(
             stage=request.stage,
             content=answer.content,
@@ -243,9 +252,10 @@ class FakeProvider:
             latency_ms=1,
             from_cache=False,
             prompt_sha256=prompt_sha256(request),
-            cost_usd=self.routing.price(stage.model, answer.usage),
+            cost_usd=cost,
             status=answer.status,
             error=answer.error,
+            billed_usd=None if answer.unbilled else billed,
         )
 
     async def complete_many(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:

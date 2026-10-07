@@ -1,8 +1,8 @@
 """The LLM provider contract: a request in, a priced and logged result out.
 
-Design in ``docs/epics/llm-layer.md``; the decisions are ADR-033, ADR-034, ADR-037
-and ADR-065. This module mirrors ``sources/base.py``: a few frozen dataclasses and a
-Protocol, and nothing that talks to the network or to a database.
+Design in ``docs/epics/llm-layer.md``; the decisions are ADR-033, ADR-034, ADR-037,
+ADR-065, ADR-146 and ADR-147. This module mirrors ``sources/base.py``: a few frozen
+dataclasses and a Protocol, and nothing that talks to the network or to a database.
 
 Five stages will call a model, and each one needs the same four things — the right
 model pinned to the right provider, a cached response so a re-run is free, a logged
@@ -61,8 +61,9 @@ class LLMUsage:
     """Tokens as the provider counted them.
 
     ``cached_tokens`` is the share of ``input_tokens`` the provider served from its
-    own prompt cache. It is recorded, not priced: the price table has one input rate,
-    and inventing a discount we cannot verify would make the cost history fiction.
+    own prompt cache. It is priced at the ``cached`` rate of the model's price row, and
+    at the input rate where the row has none (ADR-147). That is the rule the bill
+    follows: measured on six calls, to the last digit.
     """
 
     input_tokens: int = 0
@@ -77,6 +78,11 @@ class LLMResult:
     ``cost_usd`` is always computed from ``usage`` and the local price table, never
     read from whatever number the provider reported. A provider that renames its cost
     field would otherwise turn the whole cost history into silent zeros.
+
+    ``billed_usd`` is what OpenRouter billed for the same attempt the tokens come from,
+    so the two costs describe one answer (ADR-146). It is a check on the price row,
+    never the source of a cost. ``None`` means the answer carried no bill; a cache hit
+    reports 0, like its ``cost_usd``.
     """
 
     stage: str
@@ -90,6 +96,7 @@ class LLMResult:
     cost_usd: Decimal
     status: str = OK
     error: str | None = None
+    billed_usd: Decimal | None = None
 
     @property
     def ok(self) -> bool:
@@ -231,3 +238,92 @@ class CallCounts:
         if not result.ok:
             self.failures += 1
         self.cost_usd += result.cost_usd
+
+
+BILLED_TOLERANCE = Decimal("0.05")
+"""How far the billed sum of a pair may be from its table sum before the pair is named."""
+
+
+@dataclass(frozen=True, slots=True)
+class BilledPair:
+    """One model at the provider that answered, with both sums of its billed calls."""
+
+    model: str
+    provider: str | None
+    table_usd: Decimal
+    billed_usd: Decimal
+
+    @property
+    def differs(self) -> bool:
+        """More than the tolerance apart, in either direction, or billed with a table
+        sum of zero."""
+        if not self.table_usd:
+            return bool(self.billed_usd)
+        return abs(self.billed_usd - self.table_usd) > self.table_usd * BILLED_TOLERANCE
+
+    def line(self) -> str:
+        where = f"{self.model} at {self.provider or 'an unnamed provider'}"
+        sums = f"table ${self.table_usd:.4f}, billed ${self.billed_usd:.4f}"
+        if not self.table_usd:
+            # No share can be given of a table sum of zero.
+            return f"price row differs: {where}, {sums}"
+        share = (self.billed_usd - self.table_usd) / self.table_usd
+        return f"price row differs: {where}, {sums} ({share:+.1%})"
+
+
+@dataclass(slots=True)
+class BilledCheck:
+    """The table cost of a run against what OpenRouter billed for it (ADR-146).
+
+    A run feeds it every result it charges to the dollar ceiling. One model is served
+    through many providers at many prices, and a price moves, so a wrong price row was
+    silent. Here it is named on the first run. The check prints and nothing more: the
+    table stays the one source of ``cost_usd`` and of the ceiling.
+
+    Cache hits are ignored: they were paid for in another run. A pair is compared over
+    the results that carry a bill, so a call with no bill cannot make its pair differ;
+    it is counted instead, when it has tokens.
+    """
+
+    billed_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    #: Results with tokens and no bill.
+    unbilled: int = 0
+    _table: dict[tuple[str, str], Decimal] = field(default_factory=dict)
+    _billed: dict[tuple[str, str], Decimal] = field(default_factory=dict)
+
+    def add(self, result: LLMResult) -> None:
+        if result.from_cache:
+            return
+        if result.billed_usd is None:
+            if result.usage.input_tokens or result.usage.output_tokens:
+                self.unbilled += 1
+            return
+        pair = (result.model, result.provider or "")
+        self._table[pair] = self._table.get(pair, Decimal(0)) + result.cost_usd
+        self._billed[pair] = self._billed.get(pair, Decimal(0)) + result.billed_usd
+        self.billed_usd += result.billed_usd
+
+    @property
+    def pairs(self) -> list[BilledPair]:
+        """Every pair that carried a bill, in the order of model and provider."""
+        return [
+            BilledPair(
+                model=model,
+                provider=provider or None,
+                table_usd=self._table[model, provider],
+                billed_usd=self._billed[model, provider],
+            )
+            for model, provider in sorted(self._table)
+        ]
+
+    def lines(self) -> list[str]:
+        """What a command prints after its cost line.
+
+        The billed sum always, then one line per pair that differs, then the count of
+        paid calls with no bill when there is one.
+        """
+        lines = [f"billed ${self.billed_usd:.4f}"]
+        lines.extend(pair.line() for pair in self.pairs if pair.differs)
+        if self.unbilled:
+            lines.append(f"{self.unbilled} paid call(s) carried no billed cost")
+        return lines

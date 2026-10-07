@@ -10,16 +10,20 @@ run writes has a null fragment. That is what gives gate 1 something to select.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 import pytest_asyncio
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meshbowl.cli import _print_probe
 from meshbowl.db.base import Base
 from meshbowl.db.models import Channel, News, Post
+from meshbowl.llm.base import LLMRequest, LLMResult
 from meshbowl.llm.routing import Routing
 from meshbowl.pipeline.canon import Canonicalize
 from meshbowl.pipeline.corpus import load_snapshot
@@ -324,6 +328,37 @@ async def test_the_dollar_ceiling_stops_the_run_with_whole_posts_only(
     assert not report.ok
     assert 0 < report.posts < FIXTURE_POSTS
     assert payload.count(b"\n") == report.posts * len(PROBE_ARMS)
+
+
+async def test_the_report_prints_the_billed_lines_after_its_cost_line(
+    canonicalized: AsyncSession, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One arm is billed twice its table cost, and one carries no bill (ADR-146)."""
+
+    class Billing(FakeProvider):
+        async def complete(self, request: LLMRequest) -> LLMResult:
+            result = await super().complete(request)
+            if request.stage == "probe_deepseek41":
+                return replace(result, billed_usd=result.cost_usd * 2)
+            if request.stage == "probe_qwen38":
+                return replace(result, billed_usd=None)
+            return result
+
+    fake = Billing(FakeAnswer(content=TWO_ITEMS))
+    report, _payload = await probe(canonicalized, fake, tmp_path / "probe").run(limit=1)
+    _print_probe(report, tmp_path / "out.jsonl")
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-4:] == [
+        # By the table: 0.000244, 0.000224 and 0.000056 for the three arms.
+        "cost $0.0005",
+        # The bills: none, 0.000448 and 0.000056.
+        "billed $0.0005",
+        "price row differs: deepseek/deepseek-v4.1-flash at DeepInfra, "
+        "table $0.0002, billed $0.0004 (+100.0%)",
+        "1 paid call(s) carried no billed cost",
+    ]
+    assert report.ok
 
 
 # -------------------------------------------------------------------------------- file

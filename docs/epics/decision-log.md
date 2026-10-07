@@ -304,40 +304,6 @@ a pause, is covered by ADR-106.
 
 **Short:** The LLM cache is a `CachedProvider` decorator; every call writes one `llm_calls` row, cache hits too; only validated answers are cached; prices live in one map keyed by model id. Rejected: a cache inside the provider or inside each stage; the provider's reported cost. Amended by ADR-146 and ADR-147: the billed cost is stored beside the table cost as a check, and a price row holds a price for cached input.
 
-`CachedProvider` wraps any `LLMProvider` and satisfies the same Protocol, so the cache is
-composed in at the call site — `CachedProvider(OpenRouterProvider(...))` — rather than
-built into the provider or into each stage. Every call writes one `llm_calls` row,
-**cache hits included**, with `from_cache=true` and `cost_usd=0`. The provider never
-writes that row: it returns an `LLMResult` and the caller inserts it, adding `ref_table`
-and `ref_id`.
-
-**Why a decorator.** Five stages will call a model. A cache inside `OpenRouterProvider`
-could not be tested without stubbing HTTP, and a cache inside each stage would be written
-five times with five subtly different keys. As a decorator, the arbiter, editor, renderer
-and query parser all get free replay without knowing a cache exists, and a test either
-swaps the inner provider for a fake or keeps the cache and asserts the inner provider was
-never reached.
-
-**Why cache hits are logged too.** "The second run costs nothing" is the phase 3 exit
-criterion. Unlogged hits make it unverifiable, and the cache-hit rate is the first number
-to look at when a replay unexpectedly costs money. A hit reports the stored token counts
-with zero cost and a latency measured on the file read, so both "what did this run cost"
-and "what would it have cost cold" stay answerable.
-
-**Only a validated answer is cached.** A response is written after it parses as JSON and
-passes the request schema. Transport errors, 429s, 5xx and schema-invalid bodies are
-never stored, or the first bad afternoon would be frozen into every later replay.
-
-**Prices move out of the stage entries.** `configs/models.yaml` declares `price_in` and
-`price_out` on three of six stages, and the three without them run the same model as the
-canonicalizer. Prices become a `prices:` map keyed by model id; stages keep routing only.
-Cost is always computed from that table and never read from the provider's reported
-figure, so a renamed provider field cannot turn the cost history into silent zeros. A
-stage naming a model with no price raises at load time.
-
-*(Accepted 2026-09-29, from the phase 3 brainstorming session. Implements ADR-037;
-follows ADR-033.)*
-
 ### ADR-066 — A canonicalization run is concurrent, capped in dollars, and replaces per post · accepted
 
 **Short:** `canon run` sends 8 requests in flight, stops at `--max-usd`, replaces news per post in a transaction, and recomputes tag-candidate counts. Rejected: sequential calls (90 minutes); replace per snapshot (wipes other channels); incremented counts. Amended by ADR-076: the 8 are a sliding window, not groups.

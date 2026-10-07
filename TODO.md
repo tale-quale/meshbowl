@@ -2,49 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** A price row holds the price of cached input, and every call stores the
-  cost OpenRouter billed (ADR-146, ADR-147). It waits on no other item. Design:
-  `docs/epics/llm-layer.md`, "The billed cost and the cached price".
-  - `llm/routing.py`: `Price` gains the optional cached price, and `Price.of` follows the
-    rule of "The price row", with cached input capped at the input tokens. `_price` reads
-    `cached` and raises, naming the model, for a value that is not a number or is below zero
-  - `configs/models.yaml`: `cached` on the rows that the table of "The price row" gives a
-    value, and none on `deepseek/deepseek-v4-flash-0731`. Read each value again on the day
-    of the build from `https://openrouter.ai/api/v1/models/<model id>/endpoints`, which
-    calls no model, from the row of the pinned provider with the `in` and `out` of the
-    price row. A live value that differs from the epic's table is the one written, and
-    the epic's table follows. No `in` and no `out` is changed here: a row whose live `in`
-    or `out` differs goes to `## Discovered`. The header of the block says what `cached`
-    is. The comment of `google/gemini-3.8-flash` says that a small call of 2026-10-07 paid
-    the middle row, and that the check of ADR-146 names a call billed at another
-  - `llm/base.py`: `LLMResult.billed_usd: Decimal | None = None`; `BilledCheck` and
-    `BILLED_TOLERANCE` beside `CallCounts`, as "The check" says. The docstrings of
-    `LLMUsage` and `LLMResult` follow the two decisions
-  - `llm/openrouter.py`: the bill is read from `usage.cost` by the rules of "The billed
-    cost", carried by `_Attempt`, and the result holds the bill of the last attempt
-  - `llm/cache.py`: a hit reports `billed_usd = 0`. The cache file and `CACHE_VERSION` do
-    not change
-  - `db/models.py`: `LLMCall.billed_usd`, `Numeric(12, 8)`, nullable; a new migration
-    `0010`; `record_calls` in `llm/log.py` writes it, as a string like `cost_usd`
-  - `pipeline/canon.py`, `pipeline/keywords.py`, `pipeline/probe.py`: each report gains a
-    `BilledCheck`, fed in the place that charges the dollar ceiling. `cli.py` prints the
-    lines of "The check" after `cost $...` of `canon run` and of `canon probe`, and after
-    `model calls: ...` of `keywords build`. No exit code changes
-  - the dollar ceiling, `--dry-run` and the committed probe file are not changed, and no
-    stored row is rewritten
-  - tests: the table of "Testing of this change". No test calls a real model, and this
-    item makes no model call at all
-  - `alembic upgrade head` on `public`, and the one statement of "Scratch schemas" on
-    `canon_v6`. No other scratch schema is changed
-  - the epic: the section loses "Designed, not built"; "The shapes" gains `billed_usd`;
-    "Prices move to their own block", "What a hit reports", "`llm_calls`" and the row
-    "Cost arithmetic" of "Testing" say what the section says. Risk 7 of "Risks of this
-    step" in `docs/epics/keywords-and-groups.md` gains one sentence: a small call of
-    2026-10-07 paid the middle row, and a run now names a call billed at another
-  **Done when:** the four checks of `CLAUDE.md` pass, `uv run alembic check` exits 0,
-  `public` is at `0010`, `canon_v6.llm_calls` has the column `billed_usd`, and
-  `CHANGELOG.md` has the entry with the test count.
-
 - [ ] **[phase 3]** The proof on real calls that the table cost equals the bill (ADR-146,
   ADR-147). Only after the item above. Design: `docs/epics/llm-layer.md`, "The billed cost
   and the cached price".
@@ -158,3 +115,26 @@
   ceiling. Read in the code on 2026-10-07. How many such attempts the stored runs had is
   not known: only the log line `llm_retry` names them. ADR-146 stores the bill of the
   last attempt, so `billed_usd` leaves them out in the same way.
+
+
+- [phase 3] The price row of `deepseek/deepseek-v4-flash-0731` is 0.01 / 1.28 and matches
+  no live endpoint its stages pin — `configs/models.yaml`. Read on 2026-10-07 from the
+  endpoint list: DeepInfra is 0.06 / 0.18 with cache read 0.015, and OpenInference is
+  0.0198 / 1.408 with cache read 0.0198. The comment above the row gives OpenInference as
+  0.0198 / 1.664, read on 2026-10-04. No built stage uses the row (ADR-115).
+
+
+- [phase 3] The live endpoint list holds prices the table has no place for. Read on
+  2026-10-07. Alibaba lists a "cache write" price for `qwen/qwen3.7-flash`, 0.038, above
+  its `in` of 0.03, and 0.2 for `qwen/qwen3.8-flash`. It lists two more rows for
+  `qwen/qwen3.7-flash`: from 32,000 prompt tokens 0.1 / 0.4 with cache read 0.02, and from
+  256,000 prompt tokens 0.2 / 0.8 with cache read 0.04. Anthropic lists a cache write of
+  2.5, and the middle row of Google AI Studio 0.041667. The DeepInfra row of
+  `deepseek/deepseek-v4.1-flash` carries a field `discount: 0.3`; what it means was not
+  read. The six measured calls of ADR-147 were charged no write price.
+
+
+- [phase 3] `Probe._charge` stops at the first result that crosses the dollar ceiling —
+  `pipeline/probe.py`. The later results of that chunk are in the file and in the counts
+  of their arms, but not in the `cost $` line, and since ADR-146 not in the billed check.
+  Read in the code on 2026-10-07. Its docstring says it charges a whole chunk.

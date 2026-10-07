@@ -66,7 +66,7 @@ from meshbowl.db.models import (
     KeywordParent,
     NewsKeyword,
 )
-from meshbowl.llm.base import LLMProvider, LLMRequest, LLMResult, parse_answer
+from meshbowl.llm.base import BilledCheck, LLMProvider, LLMRequest, LLMResult, parse_answer
 from meshbowl.llm.log import record_calls
 from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
 from meshbowl.pipeline.embedder import (
@@ -898,6 +898,8 @@ class BuildReport:
     #: Groups that were not asked about, because the dollar ceiling was reached first.
     names_not_asked: int = 0
     cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    #: The table cost of the charged calls against what OpenRouter billed (ADR-146).
+    billed: BilledCheck = field(default_factory=BilledCheck)
     budget_exceeded: bool = False
 
     # The parents (ADR-134 to ADR-136). ``groups`` above counts the groups at the cut,
@@ -1152,6 +1154,7 @@ class Build:
             report.budget_exceeded = True
             log.warning("keywords_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
         report.cost_usd = self._budget.spent
+        report.billed.add(result)
         if not result.from_cache:
             report.calls += 1
 

@@ -37,6 +37,7 @@ async def record_calls(
 
     ``cost_usd`` goes in as a string: the column is ``Numeric(12, 8)`` and routing it
     through a float would round a fraction of a cent away before Postgres ever sees it.
+    ``billed_usd`` goes in the same way, and an answer with no bill stays null (ADR-146).
     """
     if not results:
         return
@@ -52,6 +53,7 @@ async def record_calls(
                 output_tokens=result.usage.output_tokens,
                 cached_tokens=result.usage.cached_tokens,
                 cost_usd=str(result.cost_usd),
+                billed_usd=None if result.billed_usd is None else str(result.billed_usd),
                 latency_ms=result.latency_ms,
                 status=result.status,
                 error=result.error,

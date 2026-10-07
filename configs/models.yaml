@@ -16,29 +16,40 @@
 version: 1
 
 prices:                                    # USD per million tokens
+  # `in` is fresh input and `out` is output. `cached` is input the provider served from
+  # its own prompt cache: the start of a prompt it saw a moment ago, billed at its "cache
+  # read" price (ADR-147). This is not `eval/llm_cache/`. A row without `cached` prices
+  # that input at `in`. Each `cached` was read on 2026-10-07 from
+  # `https://openrouter.ai/api/v1/models/<model id>/endpoints`, from the row of the
+  # provider the stage pins. No row holds a "cache write" price: no measured call was
+  # charged one. A run prints what OpenRouter billed and names a model and provider whose
+  # bill is more than 5% away from this table (ADR-146).
+  #
   # Re-verified against the live OpenRouter model list on 2026-09-30. The
   # deepseek-v4-flash-0731 output rate was recorded as 0.18 and is really 1.28 --- 7.1x
   # low, which understated every cost this project had logged (ADR-069). Sonnet 5 and
   # gpt-5-nano were checked against the same response and were already right.
-  qwen/qwen3.7-flash:              {in: 0.03,  out: 0.13}
+  qwen/qwen3.7-flash:              {in: 0.03,  out: 0.13,  cached: 0.006}
   # The next row, 0.01 / 1.28, matches neither endpoint its stages pin: DeepInfra is
   # 0.06 / 0.18 and OpenInference is 0.0198 / 1.664, read live on 2026-10-04. Verify it
-  # again before a stage uses it (ADR-115).
+  # again before a stage uses it (ADR-115). It has no `cached`: its two providers have
+  # two prices.
   deepseek/deepseek-v4-flash-0731: {in: 0.01,  out: 1.28}
-  anthropic/claude-sonnet-5:       {in: 2.0,   out: 10.0}
-  openai/gpt-5-nano:               {in: 0.05,  out: 0.40}
+  anthropic/claude-sonnet-5:       {in: 2.0,   out: 10.0,  cached: 0.2}
+  # OpenAI serves this model at two prices. This is the 0.05 / 0.40 row.
+  openai/gpt-5-nano:               {in: 0.05,  out: 0.40,  cached: 0.005}
   # The two probe challengers (ADR-072), verified against the live endpoint list on
   # 2026-10-04. Qwen3.8 Flash has one endpoint, Alibaba. DeepSeek V4.1 Flash has 31,
   # from 0.003 to 0.45 in and 0.18 to 3.12 out, so the model list's headline rate
   # (0.30 / 1.20) is not what a pinned call pays: this row is DeepInfra's, the endpoint
   # `probe_deepseek41` is pinned to.
-  qwen/qwen3.8-flash:              {in: 0.15,  out: 0.47}
-  deepseek/deepseek-v4.1-flash:    {in: 0.14,  out: 0.42}
+  qwen/qwen3.8-flash:              {in: 0.15,  out: 0.47,  cached: 0.016}
+  deepseek/deepseek-v4.1-flash:    {in: 0.14,  out: 0.42,  cached: 0.0042}
   # The judge of `keywords build` (ADR-135). `google-ai-studio` serves this model at
-  # three prices: 0.375 / 1.875, 0.75 / 3.75 and 1.35 / 6.75. This is the middle row, and
-  # the trials did not read which one answered, so the real spend can be up to 1.8 times
-  # what `llm_calls` and `--max-usd` count.
-  google/gemini-3.8-flash:         {in: 0.75,  out: 3.75}
+  # three prices: 0.375 / 1.875, 0.75 / 3.75 and 1.35 / 6.75. This is the middle row. A
+  # small call of 2026-10-07 paid this row. The trials did not read which row answered,
+  # and a call can be billed at another: the check of ADR-146 then names it.
+  google/gemini-3.8-flash:         {in: 0.75,  out: 3.75,  cached: 0.075}
 
 budget:
   # The ceiling for one command that calls a model, overridable with --max-usd.

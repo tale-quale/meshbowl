@@ -776,6 +776,9 @@ class LLMCall(Base):
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cached_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cost_usd: Mapped[float | None] = mapped_column(Numeric(12, 8))
+    #: What OpenRouter billed, beside the table cost above (ADR-146). Null on an answer
+    #: with no bill, and on every row from before migration ``0010``.
+    billed_usd: Mapped[float | None] = mapped_column(Numeric(12, 8))
     latency_ms: Mapped[int | None] = mapped_column(Integer)
 
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="ok")

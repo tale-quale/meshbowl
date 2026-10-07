@@ -23,6 +23,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -1152,6 +1153,8 @@ async def test_the_command_prints_the_five_report_lines_and_exits_zero(
         "0 groups merged away, 2 left; 0 names shared by 0 parents, 0 names shared by 0 groups",
         "items: 13 with keywords; with a group 76.9% ok; largest main group 38.5% ok; 2 groups ok",
         "model calls: 2 for $0.0001, 0 names from the cache",
+        # The bill equals the table cost, so no pair is named (ADR-146).
+        "billed $0.0001",
     ]
 
 
@@ -1180,9 +1183,10 @@ async def test_a_failed_name_is_printed_and_gives_exit_code_one(
     assert await cmd_keywords_build(None, None, False) == 1
 
     lines = capsys.readouterr().out.splitlines()
-    # One more line, directly after the `model calls` line.
-    assert lines[-2:] == [
+    # One more line, directly after the `model calls` line and its `billed` line.
+    assert lines[-3:] == [
         "model calls: 2 for $0.0001, 0 names from the cache",
+        "billed $0.0001",
         "1 group has no name: its naming call failed",
     ]
 
@@ -1227,6 +1231,7 @@ async def test_a_second_command_embeds_nothing_and_prints_no_loading_line(
         "0 groups merged away, 2 left; 0 names shared by 0 parents, 0 names shared by 0 groups",
         "items: 13 with keywords; with a group 76.9% ok; largest main group 38.5% ok; 2 groups ok",
         "model calls: 0 for $0.0000, 2 names from the cache",
+        "billed $0.0000",
     ]
 
 
@@ -1310,6 +1315,7 @@ def test_the_report_lines_read_as_the_design_shows_them(capsys: pytest.CaptureFi
         "items: 1560 with keywords; with a group 96.0% ok; largest main group 17.2% ok; "
         "28 groups ok",
         "model calls: 4 for $0.0001, 27 names from the cache",
+        "billed $0.0000",
     ]
 
 
@@ -2148,6 +2154,7 @@ async def test_the_command_prints_the_parents_line_with_the_counts_after_the_mer
         "items: 19 with keywords; with a group 100.0% ok; largest main group 47.4% ok; 4 groups ok",
         # Five naming calls and four judge calls.
         "model calls: 9 for $0.0063, 0 names from the cache",
+        "billed $0.0063",
     ]
 
 
@@ -2172,10 +2179,39 @@ async def test_a_failed_judge_call_is_printed_and_gives_exit_code_one(
     assert await cmd_keywords_build(None, None, False) == 1
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[-2:] == [
+    assert lines[-3:] == [
         # The failed call was made and is counted, like the three that answered.
         "model calls: 9 for $0.0063, 0 names from the cache",
+        "billed $0.0063",
         "1 proposal was not judged: a call failed",
+    ]
+
+
+async def test_the_command_prints_the_billed_lines_after_the_model_calls_line(
+    family: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A judge call is billed twice its table cost. A naming call carries no bill (ADR-146)."""
+
+    class Billing(Judge):
+        async def complete(self, request: LLMRequest) -> LLMResult:
+            result = await super().complete(request)
+            if request.stage == kw.JUDGE_STAGE:
+                return replace(result, billed_usd=result.cost_usd * 2)
+            return replace(result, billed_usd=None)
+
+    run_family_command(family, monkeypatch, Billing())
+
+    # No line of the check changes the exit code.
+    assert await cmd_keywords_build(None, None, False) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-4:] == [
+        # Five naming calls and four judge calls, by the table.
+        "model calls: 9 for $0.0063, 0 names from the cache",
+        "billed $0.0120",
+        "price row differs: google/gemini-3.8-flash at DeepInfra, "
+        "table $0.0060, billed $0.0120 (+100.0%)",
+        "5 paid call(s) carried no billed cost",
     ]
 
 

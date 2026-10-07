@@ -28,7 +28,15 @@ from structlog.testing import capture_logs
 
 from meshbowl.config import Settings
 from meshbowl.db.models import LLMCall
-from meshbowl.llm.base import LLMRequest, LLMUsage, parse_answer, prompt_sha256
+from meshbowl.llm.base import (
+    BILLED_TOLERANCE,
+    BilledCheck,
+    LLMRequest,
+    LLMResult,
+    LLMUsage,
+    parse_answer,
+    prompt_sha256,
+)
 from meshbowl.llm.cache import CachedProvider, cache_key, cache_path
 from meshbowl.llm.log import record_calls
 from meshbowl.llm.openrouter import MAX_ATTEMPTS, OpenRouterProvider, build_body
@@ -151,11 +159,66 @@ def test_cost_matches_a_hand_computed_figure(routing: Routing) -> None:
     ) == Decimal("1.29")
 
 
-def test_cached_tokens_are_recorded_but_not_discounted(routing: Routing) -> None:
-    """The price table has one input rate; inventing a discount would be fiction."""
-    plain = routing.price("openai/gpt-5-nano", LLMUsage(input_tokens=1_000))
-    with_cache = routing.price("openai/gpt-5-nano", LLMUsage(input_tokens=1_000, cached_tokens=900))
-    assert plain == with_cache == Decimal("0.00005")
+#: The six calls of 2026-10-07, from "Measured" in the epic: the model, the input, cached
+#: and output tokens, and what OpenRouter billed. Qwen3.7 Flash answered at Alibaba and
+#: DeepSeek V4.1 Flash at DeepInfra, the providers their stages pin.
+MEASURED_CALLS = [
+    ("qwen/qwen3.7-flash", 2_575, 0, 1, "0.00007738"),
+    ("qwen/qwen3.7-flash", 2_575, 2_560, 1, "0.00001594"),
+    ("qwen/qwen3.7-flash", 2_575, 2_560, 1, "0.00001594"),
+    ("deepseek/deepseek-v4.1-flash", 2_553, 0, 2, "0.00035826"),
+    ("deepseek/deepseek-v4.1-flash", 2_553, 2_432, 2, "0.0000279944"),
+    ("deepseek/deepseek-v4.1-flash", 2_553, 2_432, 2, "0.0000279944"),
+]
+
+
+@pytest.mark.parametrize(("model", "sent", "cached", "written", "billed"), MEASURED_CALLS)
+def test_the_table_cost_of_a_measured_call_equals_its_bill(
+    routing: Routing, model: str, sent: int, cached: int, written: int, billed: str
+) -> None:
+    """Fresh input at `in`, cached input at `cached`, output at `out` (ADR-147)."""
+    usage = LLMUsage(input_tokens=sent, output_tokens=written, cached_tokens=cached)
+
+    assert routing.price(model, usage) == Decimal(billed)
+
+
+def test_a_row_without_a_cached_price_prices_cached_input_at_the_input_rate(
+    routing: Routing,
+) -> None:
+    """This model has two providers at two prices, so its row has no `cached` (ADR-115)."""
+    model = "deepseek/deepseek-v4-flash-0731"
+    assert routing.prices[model].cached_per_mtok is None
+
+    plain = routing.price(model, LLMUsage(input_tokens=1_000))
+    with_cache = routing.price(model, LLMUsage(input_tokens=1_000, cached_tokens=900))
+
+    assert plain == with_cache == Decimal("0.00001")
+
+
+@pytest.mark.parametrize("cached", ["cheap", "-0.001", "true"])
+def test_a_bad_cached_price_raises_at_load_naming_the_model(tmp_path: Path, cached: str) -> None:
+    """Not a number, below zero, and a boolean, which YAML reads from `true`."""
+    path = tmp_path / "models.yaml"
+    path.write_text(
+        "version: 1\n"
+        "prices:\n"
+        f"  known/model: {{in: 1.0, out: 2.0, cached: {cached}}}\n"
+        "stages:\n"
+        "  canonicalizer: {model: known/model}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="known/model"):
+        Routing.load(path)
+
+
+def test_cached_tokens_above_the_input_are_capped_at_the_input(routing: Routing) -> None:
+    model = "qwen/qwen3.7-flash"
+    over = LLMUsage(input_tokens=1_000, output_tokens=10, cached_tokens=5_000)
+    all_cached = LLMUsage(input_tokens=1_000, output_tokens=10, cached_tokens=1_000)
+
+    # 1000 * 0.006/1e6 + 10 * 0.13/1e6 = 0.000006 + 0.0000013
+    assert routing.price(model, over) == routing.price(model, all_cached) == Decimal("0.0000073")
 
 
 def test_an_unpriced_model_raises_rather_than_costing_nothing(routing: Routing) -> None:
@@ -379,6 +442,79 @@ async def test_a_good_answer_comes_back_priced_and_attributed(routing: Routing) 
     assert result.stage == CANONICALIZER
 
 
+async def test_the_bill_of_an_answer_reaches_the_result(routing: Routing) -> None:
+    """`usage.cost` of the answer, as a `Decimal` and not through a float (ADR-146)."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_envelope(ANSWER, cost=0.00001594))
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert result.ok
+    assert result.billed_usd == Decimal("0.00001594")
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        pytest.param({}, id="no field"),
+        pytest.param({"cost": "0.5"}, id="a string"),
+        pytest.param({"cost": True}, id="a boolean"),
+        pytest.param({"cost": -0.5}, id="a negative number"),
+    ],
+)
+async def test_an_answer_with_no_usable_bill_gives_none(
+    routing: Routing, usage: dict[str, Any]
+) -> None:
+    """The bill is never guessed: a zero would hide a missing one."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        envelope = _envelope(ANSWER)
+        envelope["usage"].update(usage)
+        return httpx.Response(200, json=envelope)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert result.ok
+    assert result.billed_usd is None
+
+
+async def test_the_result_holds_the_bill_of_the_last_attempt(routing: Routing) -> None:
+    """Like the tokens, so the two costs of a row describe the same answer."""
+    replies = [
+        httpx.Response(200, json=_envelope(json.dumps({"other": 1}), cost=0.5)),
+        httpx.Response(200, json=_envelope(ANSWER, cost=0.25)),
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert result.ok
+    assert replies == []
+    assert result.billed_usd == Decimal("0.25")
+
+
+async def test_a_response_cut_at_the_cap_keeps_its_bill(routing: Routing) -> None:
+    """A failed call that was answered was paid for: its tokens and its bill are kept."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        envelope = _envelope('{"items": [{"canonical_sen', prompt=1_200, completion=4_000, cost=0.5)
+        envelope["choices"][0]["finish_reason"] = "length"
+        return httpx.Response(200, json=envelope)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert not result.ok
+    assert result.usage.output_tokens == 4_000
+    assert result.billed_usd == Decimal("0.5")
+
+
 async def test_a_5xx_is_retried_and_then_succeeds(routing: Routing) -> None:
     replies = [
         httpx.Response(503, text="upstream down"),
@@ -595,6 +731,21 @@ async def test_a_hit_reports_the_stored_tokens_so_the_cold_cost_stays_answerable
     assert provider.cold_cost([first, hit]) == Decimal("0.000150")
 
 
+async def test_a_hit_bills_nothing(routing: Routing, cache_root: Path) -> None:
+    """The file does not hold the bill, so a replay stays byte-identical (ADR-146)."""
+    inner = FakeProvider(FakeAnswer(content=ANSWER, billed_usd=Decimal("0.5")), routing=routing)
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+
+    first = await provider.complete(make_request())
+    hit = await provider.complete(make_request())
+
+    assert first.billed_usd == Decimal("0.5")
+    assert hit.from_cache is True
+    assert hit.billed_usd == Decimal(0)
+    stored = json.loads(provider.path(make_request()).read_text(encoding="utf-8"))
+    assert set(stored) == {"v", "content", "model", "provider", "usage"}
+
+
 async def test_the_cache_file_is_sharded_by_the_first_two_characters(
     routing: Routing, cache_root: Path
 ) -> None:
@@ -664,21 +815,157 @@ async def test_an_error_is_logged_with_its_message(session: AsyncSession, routin
     assert row.error == "HTTP 429: slow down"
 
 
+async def test_the_row_holds_the_bill_and_null_stays_null(
+    session: AsyncSession, routing: Routing
+) -> None:
+    provider = FakeProvider(
+        [
+            FakeAnswer(content=ANSWER, billed_usd=Decimal("0.00001594")),
+            FakeAnswer(content=ANSWER, unbilled=True),
+        ],
+        routing=routing,
+    )
+    results = [await provider.complete(make_request(f"post {n}")) for n in range(2)]
+
+    await record_calls(session, results, "posts", 42)
+
+    rows = (await session.execute(select(LLMCall).order_by(LLMCall.id))).scalars().all()
+    assert [row.billed_usd for row in rows] == [Decimal("0.00001594"), None]
+    assert all(row.cost_usd > 0 for row in rows)
+
+
 async def test_logging_nothing_writes_nothing(session: AsyncSession) -> None:
     await record_calls(session, [], "posts", 1)
 
     assert (await session.execute(select(func.count()).select_from(LLMCall))).scalar_one() == 0
 
 
+# ---------------------------------------------------------------------- the billed check
+
+QWEN = "qwen/qwen3.7-flash"
+DEEPSEEK = "deepseek/deepseek-v4.1-flash"
+
+
+def paid(
+    table: str,
+    billed: str | None,
+    *,
+    model: str = QWEN,
+    provider: str | None = "Alibaba",
+    from_cache: bool = False,
+    usage: LLMUsage | None = None,
+) -> LLMResult:
+    """One result with the two costs set by hand, which is all the check reads."""
+    return LLMResult(
+        stage=CANONICALIZER,
+        content=ANSWER,
+        usage=LLMUsage(input_tokens=1_000, output_tokens=200) if usage is None else usage,
+        model=model,
+        provider=provider,
+        latency_ms=1,
+        from_cache=from_cache,
+        prompt_sha256="0" * 64,
+        cost_usd=Decimal(table),
+        billed_usd=None if billed is None else Decimal(billed),
+    )
+
+
+def check_of(*results: LLMResult) -> BilledCheck:
+    check = BilledCheck()
+    for result in results:
+        check.add(result)
+    return check
+
+
+def test_the_check_is_quiet_when_the_sums_are_equal() -> None:
+    """A pair is compared by its sums: one call above and one below is no difference."""
+    check = check_of(paid("0.10", "0.13"), paid("0.10", "0.07"))
+
+    assert check.billed_usd == Decimal("0.20")
+    assert check.lines() == ["billed $0.2000"]
+
+
+def test_the_check_is_quiet_when_the_sums_are_5_percent_apart() -> None:
+    """More than 5% names a pair. Exactly 5%, in either direction, does not."""
+    assert Decimal("0.05") == BILLED_TOLERANCE
+    check = check_of(
+        paid("1.00", "1.05", provider="Alibaba"),
+        paid("1.00", "0.95", provider="DeepInfra"),
+    )
+
+    assert not any(pair.differs for pair in check.pairs)
+    assert check.lines() == ["billed $2.0000"]
+
+
+def test_the_check_names_a_pair_above_5_percent_in_each_direction_with_both_sums() -> None:
+    """In the order of model and provider. One model at two providers is two pairs."""
+    check = check_of(
+        paid("0.0500", "0.0400"),
+        paid("0.0500", "0.0400"),
+        paid("0.0358", "0.0471", model=DEEPSEEK, provider="DeepInfra"),
+        paid("0.0100", "0.0100", model=DEEPSEEK, provider="Sail Research"),
+    )
+
+    assert check.lines() == [
+        "billed $0.1371",
+        # The line of the epic, word for word.
+        "price row differs: deepseek/deepseek-v4.1-flash at DeepInfra, "
+        "table $0.0358, billed $0.0471 (+31.6%)",
+        "price row differs: qwen/qwen3.7-flash at Alibaba, table $0.1000, billed $0.0800 (-20.0%)",
+    ]
+
+
+def test_the_check_names_a_bill_against_a_table_sum_of_zero() -> None:
+    """No share can be given of zero, so the line carries the two sums only."""
+    check = check_of(paid("0", "0.0123"), paid("0", "0", model=DEEPSEEK))
+
+    assert check.lines() == [
+        "billed $0.0123",
+        "price row differs: qwen/qwen3.7-flash at Alibaba, table $0.0000, billed $0.0123",
+    ]
+
+
+def test_the_check_ignores_cache_hits() -> None:
+    """A run with hits only prints the one line. A hit adds to no pair, whatever it holds."""
+    check = check_of(
+        paid("0", "0", from_cache=True),
+        paid("0", None, from_cache=True),
+        paid("0", "9", from_cache=True),
+    )
+
+    assert check.pairs == []
+    assert check.lines() == ["billed $0.0000"]
+
+
+def test_the_check_counts_a_call_with_tokens_and_no_bill() -> None:
+    """A failed call with no answer has no tokens and no bill, and is not counted."""
+    check = check_of(
+        paid("0.0001", None),
+        paid("0", None, provider=None, usage=LLMUsage()),
+    )
+
+    assert check.unbilled == 1
+    assert check.pairs == []
+    assert check.lines() == ["billed $0.0000", "1 paid call(s) carried no billed cost"]
+
+
 # ------------------------------------------------------------------------------ helpers
 
 
-def _envelope(content: str, *, prompt: int = 1_000, completion: int = 200) -> dict[str, Any]:
-    """An OpenRouter chat-completions response, trimmed to what we read."""
+def _envelope(
+    content: str, *, prompt: int = 1_000, completion: int = 200, cost: float | None = None
+) -> dict[str, Any]:
+    """An OpenRouter chat-completions response, trimmed to what we read.
+
+    ``cost`` is what OpenRouter billed. Left out, the answer carries no bill.
+    """
+    usage: dict[str, Any] = {"prompt_tokens": prompt, "completion_tokens": completion}
+    if cost is not None:
+        usage["cost"] = cost
     return {
         "choices": [{"message": {"role": "assistant", "content": content}}],
         "provider": "DeepInfra",
-        "usage": {"prompt_tokens": prompt, "completion_tokens": completion},
+        "usage": usage,
     }
 
 

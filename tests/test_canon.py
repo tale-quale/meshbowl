@@ -2240,3 +2240,48 @@ def test_the_failed_line_is_in_the_plural_and_stands_before_the_kept_line(
     lines = capsys.readouterr().out.splitlines()
     assert lines[3].startswith("second try: ")
     assert lines[4:6] == ["17 second calls failed", KEPT_LINE]
+
+
+# ------------------------------------------------------------- the billed cost (ADR-146)
+
+
+async def test_a_run_prints_the_billed_lines_after_its_cost_line(
+    loaded: AsyncSession, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The first call is billed half above its table cost. The second carries no bill."""
+    first = FakeAnswer(
+        content=UNVERIFIED_FIRST,
+        usage=LLMUsage(input_tokens=1_000_000),
+        billed_usd=Decimal("0.045"),
+    )
+    fake = StagedProvider(first, FakeAnswer(content=VERIFIED_SECOND, unbilled=True))
+
+    report = await canonicalizer(loaded, fake, concurrency=1).run(limit=1)
+    _print_canon(report, dry_run=False)
+
+    lines = capsys.readouterr().out.splitlines()
+    # The table cost of both calls: 0.03 for the first and 0.000224 for the second.
+    assert lines[-4].startswith("cost $0.0302, ")
+    assert lines[-3:] == [
+        "billed $0.0450",
+        "price row differs: qwen/qwen3.7-flash at DeepInfra, "
+        "table $0.0300, billed $0.0450 (+50.0%)",
+        "1 paid call(s) carried no billed cost",
+    ]
+    assert report.ok
+
+
+async def test_a_replayed_run_bills_nothing_and_names_no_pair(
+    loaded: AsyncSession, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hit was paid for in another run, so it is in no pair, whatever that run was billed."""
+    dear = FakeAnswer(content=THREE_AND_ONE, billed_usd=Decimal("0.045"))
+    await canonicalizer(loaded, cached(FakeProvider(dear), tmp_path)).run()
+
+    report = await canonicalizer(loaded, cached(FakeProvider(dear), tmp_path)).run(refresh=True)
+    _print_canon(report, dry_run=False)
+
+    assert report.cache_hits == FIXTURE_POSTS
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2].startswith("cost $0.0000, ")
+    assert lines[-1] == "billed $0.0000"

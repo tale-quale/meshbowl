@@ -67,6 +67,7 @@ from meshbowl.db.models import (
 )
 from meshbowl.llm.base import (
     DEFAULT_CONCURRENCY,
+    BilledCheck,
     LLMProvider,
     LLMRequest,
     LLMResult,
@@ -574,6 +575,8 @@ class CanonReport:
     skipped: dict[str, int] = field(default_factory=dict)
     counters: CanonCounters = field(default_factory=CanonCounters)
     cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    #: The table cost of the charged calls against what OpenRouter billed (ADR-146).
+    billed: BilledCheck = field(default_factory=BilledCheck)
     estimated_cost_usd: Decimal | None = None
     budget_exceeded: bool = False
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -837,6 +840,7 @@ class Canonicalize:
             log.warning("canon_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
             within_budget = False
         report.cost_usd = self._budget.spent
+        report.billed.add(result)
 
         if result.from_cache:
             report.cache_hits += 1

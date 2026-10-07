@@ -1,6 +1,7 @@
 """``configs/models.yaml`` in: which model each stage gets, and what it costs.
 
-Design in ``docs/epics/llm-layer.md``; the decisions are ADR-033, ADR-065, ADR-066.
+Design in ``docs/epics/llm-layer.md``; the decisions are ADR-033, ADR-065, ADR-066,
+ADR-146 and ADR-147.
 
 Three rules live here, and each one exists because the quiet failure is worse than
 the loud one.
@@ -10,7 +11,9 @@ as a zero. A stage that costs nothing is indistinguishable from a stage nobody r
 
 **Cost is computed from this table only.** Never from a figure the provider reports.
 A renamed field on their side would turn the cost history into silent zeros, and
-nobody reads a cost dashboard closely enough to notice it going flat.
+nobody reads a cost dashboard closely enough to notice it going flat. The cost
+OpenRouter billed is stored beside it and compared with it (ADR-146): a check, never
+the source.
 
 **The ceiling is a hard stop, exactly like the daily request budget.** Its job is to
 bound the damage from a prompt edit that makes the model verbose, and a warning does
@@ -19,6 +22,7 @@ not bound anything. Cache hits cost zero, so a replay can never trip it.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -50,10 +54,21 @@ class Price:
 
     input_per_mtok: Decimal
     output_per_mtok: Decimal
+    #: Input the provider served from its own prompt cache (ADR-147). ``None`` prices
+    #: that input at ``input_per_mtok``, as every row did before.
+    cached_per_mtok: Decimal | None = None
 
     def of(self, usage: LLMUsage) -> Decimal:
+        """The table cost, by the rule of the bill: fresh input, cached input, output.
+
+        Cached input is capped at the input tokens, so a provider that reports more of
+        it than it was sent cannot push the fresh part below zero.
+        """
+        cached = min(usage.cached_tokens, usage.input_tokens)
+        cached_rate = self.input_per_mtok if self.cached_per_mtok is None else self.cached_per_mtok
         return (
-            Decimal(usage.input_tokens) * self.input_per_mtok
+            Decimal(usage.input_tokens - cached) * self.input_per_mtok
+            + Decimal(cached) * cached_rate
             + Decimal(usage.output_tokens) * self.output_per_mtok
         ) / PER_MILLION
 
@@ -137,9 +152,20 @@ class Routing:
 def _price(model: str, entry: Any) -> Price:
     if not isinstance(entry, dict) or "in" not in entry or "out" not in entry:
         raise ValueError(f"price for {model!r} needs both `in` and `out`")
+    cached = entry.get("cached")
+    if cached is not None and (
+        isinstance(cached, bool)
+        or not isinstance(cached, (int, float))
+        or not math.isfinite(cached)
+        or cached < 0
+    ):
+        raise ValueError(
+            f"price for {model!r} has a `cached` that is not a number at or above zero: {cached!r}"
+        )
     return Price(
         input_per_mtok=Decimal(str(entry["in"])),
         output_per_mtok=Decimal(str(entry["out"])),
+        cached_per_mtok=None if cached is None else Decimal(str(cached)),
     )
 
 

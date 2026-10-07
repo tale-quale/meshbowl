@@ -1188,7 +1188,8 @@ The migration agrees with the models.
 7. **One endpoint name, three prices.** `google-ai-studio` serves this model at 0.375 /
    1.875, 0.75 / 3.75 and 1.35 / 6.75. The trials did not read which tier answered. The
    price table has the middle row, so the real spend can be up to 1.8 times what
-   `llm_calls` and `--max-usd` count.
+   `llm_calls` and `--max-usd` count. A small call of 2026-10-07 paid the middle row, and
+   a run now names a call billed at another (ADR-146).
 8. **Thinking is most of the cost.** 67,910 output tokens for 110 small answers. The
    level of thinking is the model's default and is not pinned.
 9. **A user's word can land on the group, not on the parent.** «финансы» is a keyword of

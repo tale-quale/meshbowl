@@ -1,5 +1,80 @@
 # Changelog
 
+## 2026-10-07 — A price row holds the cached price, and every call stores the billed cost
+
+ADR-146, ADR-147. Design in `docs/epics/llm-layer.md`, "The billed cost and the cached
+price". No model was called.
+
+### What changed
+
+- **The table cost follows the rule of the bill.** A row of `prices:` may hold `cached`, the
+  price of input the provider served from its own prompt cache. The cost is fresh input at
+  `in`, cached input at `cached`, and output at `out`. A row without `cached` prices that
+  input at `in`, as before. Cached input is capped at the input tokens. A `cached` that is
+  not a number, or is below zero, stops the load and names the model.
+- **Every call stores what OpenRouter billed.** `LLMResult.billed_usd` is read from
+  `usage.cost` of the answer, from the same attempt as the tokens. An answer with no usable
+  bill gives null, never 0. A hit in `eval/llm_cache/` reports 0. The cache file and
+  `CACHE_VERSION` did not change.
+- **`llm_calls.billed_usd`**, `Numeric(12, 8)`, nullable, by migration `0010`. No stored row
+  was rewritten: a row from before holds null.
+- **A run compares the two costs.** `BilledCheck` in `llm/base.py` is fed in the place that
+  charges the dollar ceiling. `canon run` and `canon probe` print its lines after `cost $...`,
+  and `keywords build` after `model calls: ...`:
+
+  ```
+  billed $0.1312
+  price row differs: deepseek/deepseek-v4.1-flash at DeepInfra, table $0.0358, billed $0.0471 (+31.6%)
+  3 paid call(s) carried no billed cost
+  ```
+
+  The first line is always printed. The second names a model and provider whose billed sum
+  is more than 5% from its table sum. The third counts calls with tokens and no bill. No
+  line changes an exit code. A pair with a bill and a table sum of zero is named with the
+  two sums and no percent.
+- The dollar ceiling, `--dry-run` and the committed probe file did not change. The ceiling
+  still counts the table cost.
+
+### The prices
+
+Each value was read again on 2026-10-07 from
+`https://openrouter.ai/api/v1/models/<model id>/endpoints`, from the row of the pinned
+provider. Every `cached` was the value of the epic's table. The `in` and `out` of each of
+these rows were the live ones, so no `in` and no `out` changed.
+
+| Model | Provider | `cached` |
+|---|---|---|
+| `qwen/qwen3.7-flash` | Alibaba | 0.006 |
+| `deepseek/deepseek-v4.1-flash` | DeepInfra | 0.0042 |
+| `google/gemini-3.8-flash` | Google AI Studio, the 0.75 / 3.75 row | 0.075 |
+| `anthropic/claude-sonnet-5` | Anthropic | 0.2 |
+| `openai/gpt-5-nano` | OpenAI, the 0.05 / 0.40 row | 0.005 |
+| `qwen/qwen3.8-flash` | Alibaba | 0.016, new in the epic's table |
+| `deepseek/deepseek-v4-flash-0731` | two providers at two prices | none (ADR-115) |
+
+### The databases
+
+- `uv run alembic upgrade head` moved `public` from `0009` to `0010`. `uv run alembic check`
+  exits 0.
+- `canon_v6` got the column by the one hand statement of "Scratch schemas". Its 2,250 rows
+  of `llm_calls` hold null in it. No other scratch schema was changed: of the 17 schemas
+  with `llm_calls`, two have the column.
+
+### Text and tests
+
+- The epic section lost "Designed, not built". "The shapes", "Prices move to their own
+  block", "What a hit reports", "`llm_calls`" and the row "Cost arithmetic" follow. Risk 7
+  of "Risks of this step" in `docs/epics/keywords-and-groups.md` has the new sentence.
+- 30 new tests, the table of "Testing of this change": 26 in `tests/test_llm.py`, two in
+  `tests/test_canon.py`, one in `tests/test_keywords.py` and one in `tests/test_probe.py`.
+  The six measured calls of the epic are fixtures: each table cost equals its bill.
+- One older test is gone. It said that cached tokens are not discounted, which ADR-147
+  reverses. Six older tests of `keywords build` gained the `billed` line.
+- `FakeProvider` bills the table cost unless a test says otherwise.
+
+771 tests pass, up from 742, and 2 are deselected. `mypy src/meshbowl` exits 0 and both
+ruff checks pass.
+
 ## 2026-10-07 — The replay proves the fix for mixed words: `adr143_check`
 
 ADR-143, ADR-144. Design in `docs/epics/keywords-and-groups.md`, "Mixed words", "The

@@ -22,7 +22,8 @@ ADR-037 wants a prompt change to show its price before it runs.
 **Only a schema-valid answer is stored.** Never an error, a 429 or an unparseable
 body. Otherwise the first bad afternoon would freeze into every later replay.
 
-**A hit reports the stored tokens with zero cost.** So "what did this run cost" is the
+**A hit reports the stored tokens with zero cost, and a bill of zero.** The file does
+not hold the bill of the first call (ADR-146). So "what did this run cost" is the
 sum of ``cost_usd``, and "what would it have cost cold" is those tokens priced again.
 A hit that reported no tokens would lose the second question; one that replayed the
 original latency would make a free run look slow.
@@ -112,6 +113,7 @@ class CachedProvider:
                 from_cache=True,
                 prompt_sha256=prompt_sha256(request),
                 cost_usd=Decimal(0),
+                billed_usd=Decimal(0),
             )
 
         result = await self._inner.complete(request)

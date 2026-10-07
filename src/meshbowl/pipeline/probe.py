@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meshbowl.db.models import Channel, News, Post
 from meshbowl.llm.base import (
     DEFAULT_CONCURRENCY,
+    BilledCheck,
     CallCounts,
     LLMProvider,
     LLMResult,
@@ -101,6 +102,8 @@ class ProbeReport:
     posts: int = 0
     lines: int = 0
     cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    #: The table cost of the charged calls against what OpenRouter billed (ADR-146).
+    billed: BilledCheck = field(default_factory=BilledCheck)
     budget_exceeded: bool = False
 
     @property
@@ -268,6 +271,7 @@ class Probe:
         """Charge a whole chunk, failed calls included. False when the budget says stop."""
         try:
             for result in results:
+                report.billed.add(result)
                 self._budget.charge(result.cost_usd)
         except BudgetExceeded as exc:
             report.budget_exceeded = True

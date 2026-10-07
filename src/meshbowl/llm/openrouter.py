@@ -1,7 +1,7 @@
 """OpenRouter over httpx — implementation #1 of :class:`LLMProvider`.
 
-Design in ``docs/epics/llm-layer.md``, sections "Pinning" and "Errors and retries";
-the decisions are ADR-033 and ADR-065.
+Design in ``docs/epics/llm-layer.md``, sections "Pinning", "The billed cost" and
+"Errors and retries"; the decisions are ADR-033, ADR-065 and ADR-146.
 
 Everything this module sends is pinned, and each pin exists because the unpinned
 version is quietly wrong:
@@ -25,10 +25,12 @@ post it was about.
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -70,6 +72,8 @@ class _Attempt:
 
     content: str = ""
     usage: LLMUsage = field(default_factory=LLMUsage)
+    #: What OpenRouter billed for this round trip: the bill of the tokens above.
+    billed_usd: Decimal | None = None
     provider: str | None = None
     error: str | None = None
     retryable: bool = True
@@ -157,6 +161,9 @@ class OpenRouterProvider:
             cost_usd=self._routing.price(stage.model, attempt.usage),
             status=OK if attempt.ok else ERROR,
             error=attempt.error,
+            # The bill of the last attempt, like the tokens: the two costs of a row
+            # describe the same answer (ADR-146).
+            billed_usd=attempt.billed_usd,
         )
 
     async def complete_many(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:
@@ -197,9 +204,15 @@ class OpenRouterProvider:
 
         content = _content_of(payload)
         usage = _usage_of(payload)
+        billed = _billed_of(payload)
         provider = _text_or_none(payload.get("provider"))
         if content is None:
-            return _Attempt(usage=usage, provider=provider, error="no message content in response")
+            return _Attempt(
+                usage=usage,
+                billed_usd=billed,
+                provider=provider,
+                error="no message content in response",
+            )
 
         if _finish_reason_of(payload) == "length":
             # Our own cap cut this off, so it will be cut off again at the same place.
@@ -207,6 +220,7 @@ class OpenRouterProvider:
             return _Attempt(
                 content=content,
                 usage=usage,
+                billed_usd=billed,
                 provider=provider,
                 error=f"response hit the {output_cap(stage, request)}-token cap",
                 retryable=False,
@@ -214,8 +228,14 @@ class OpenRouterProvider:
 
         parsed = parse_answer(content, request.schema)
         if not parsed.ok:
-            return _Attempt(content=content, usage=usage, provider=provider, error=parsed.error)
-        return _Attempt(content=content, usage=usage, provider=provider)
+            return _Attempt(
+                content=content,
+                usage=usage,
+                billed_usd=billed,
+                provider=provider,
+                error=parsed.error,
+            )
+        return _Attempt(content=content, usage=usage, billed_usd=billed, provider=provider)
 
 
 def make_client(settings: Settings) -> httpx.AsyncClient:
@@ -302,6 +322,21 @@ def _usage_of(payload: Any) -> LLMUsage:
         output_tokens=_int_or_zero(raw.get("completion_tokens")),
         cached_tokens=_int_or_zero(cached),
     )
+
+
+def _billed_of(payload: Any) -> Decimal | None:
+    """What OpenRouter billed for this answer, in US dollars: ``usage.cost``.
+
+    ``None`` for anything that is not a number at or above zero. The bill is never
+    guessed: the run counts a missing one, and a zero would hide it (ADR-146).
+    """
+    raw = payload.get("usage") if isinstance(payload, dict) else None
+    cost = raw.get("cost") if isinstance(raw, dict) else None
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+        return None
+    if not math.isfinite(cost) or cost < 0:
+        return None
+    return Decimal(str(cost))
 
 
 def _int_or_zero(value: Any) -> int:

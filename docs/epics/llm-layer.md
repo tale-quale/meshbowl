@@ -58,9 +58,10 @@ class LLMResult:
     latency_ms: int
     from_cache: bool
     prompt_sha256: str
-    cost_usd: Decimal
+    cost_usd: Decimal             # from the tokens and the price table
     status: str = "ok"
     error: str | None = None
+    billed_usd: Decimal | None = None   # what OpenRouter billed; a check (ADR-146)
 ```
 
 `LLMResult` carries every column of `llm_calls` except `ref_table`, `ref_id` and
@@ -121,6 +122,11 @@ Cost is always computed here, from tokens and this table — never read from wha
 number the provider returns. A provider that changes its reported field name would
 otherwise turn the cost history into silent zeros.
 
+A row may also hold `cached`, the price of input the provider served from its own prompt
+cache (ADR-147). The cost OpenRouter billed is stored beside the table cost and compared
+with it (ADR-146). It is a check, never the source. See "The billed cost and the cached
+price".
+
 ---
 
 ## The cache
@@ -152,11 +158,12 @@ was never called.
 ### What a hit reports
 
 A cache hit returns the stored `content` and the stored token counts, with
-`from_cache=True`, `cost_usd=0`, and `latency_ms` measured on the file read rather than
-replayed from the original call.
+`from_cache=True`, `cost_usd=0`, `billed_usd=0`, and `latency_ms` measured on the file
+read rather than replayed from the original call. The file does not hold the bill of the
+first call (ADR-146).
 
 Both questions stay answerable: what this run cost is the sum of `cost_usd`, and what
-it would have cost cold is the tokens priced again. A hit that reported the original
+it would have cost cold is the tokens priced again, by the rule of ADR-147. A hit that reported the original
 latency would make the run look slow for no reason; a hit that reported no tokens would
 lose the second question.
 
@@ -174,6 +181,10 @@ cached. Otherwise the first bad afternoon would be frozen into every later repla
 Every call writes one row. **Cache hits too**, with `from_cache=true` and zero cost.
 Without those rows the cache-hit rate is invisible, and "the second run costs nothing"
 becomes a claim nobody can check.
+
+A row holds two costs (ADR-146). `cost_usd` is the table cost. `billed_usd` is what
+OpenRouter billed for the same answer. It is null when the answer carried no bill, and on
+every row from before migration `0010`. A hit holds 0 in both.
 
 The provider does not write the row. It returns an `LLMResult` and the caller writes
 it, adding `ref_table` and `ref_id` for the object the call was about — `posts` and the
@@ -209,7 +220,7 @@ catching.
 
 ## The billed cost and the cached price
 
-Designed, not built. ADR-146 and ADR-147.
+ADR-146 and ADR-147.
 
 ### Why
 
@@ -249,8 +260,10 @@ cost   = ((input_tokens - cached) * in + cached * cached_price + output_tokens *
 `cached` is optional. A row without it prices cached input at `in`, as before. A `cached`
 that is not a number, or is below zero, fails at load time.
 
-The values are read from the live OpenRouter endpoint list when the change is built, from
-the row of the provider the stage pins. Read on 2026-10-07:
+The values are read from the live OpenRouter endpoint list, from the row of the provider
+the stage pins. Read on 2026-10-07, and read again at the build on the same day: every
+value was the same, and the `in` and `out` of every row with a `cached` were the live
+ones.
 
 | Model | Provider | `cached` |
 |---|---|---|
@@ -259,7 +272,7 @@ the row of the provider the stage pins. Read on 2026-10-07:
 | `google/gemini-3.8-flash` | Google AI Studio, the 0.75 / 3.75 row | 0.075 |
 | `anthropic/claude-sonnet-5` | Anthropic | 0.2 |
 | `openai/gpt-5-nano` | OpenAI, the 0.05 / 0.40 row | 0.005 |
-| `qwen/qwen3.8-flash` | Alibaba | read at build |
+| `qwen/qwen3.8-flash` | Alibaba | 0.016 |
 | `deepseek/deepseek-v4-flash-0731` | DeepInfra and OpenInference | none: two prices (ADR-115) |
 
 The table holds no "cache write" price. No measured call was charged one.
@@ -339,6 +352,7 @@ fails at its first `llm_calls` row.
 | `cached_tokens` above `input_tokens` | Cached input is capped at the input tokens |
 | Two providers answered for one model | Two pairs, each compared with the same row |
 | A run with cache hits only | `billed $0.0000`, and no other line |
+| A pair with a bill and a table sum of zero | Its line gives the two sums and no percent |
 
 ### Testing of this change
 
@@ -542,7 +556,7 @@ No test in this repository calls a real model.
 | The key covers what it should | Changing temperature, schema or model changes the key; changing nothing does not |
 | Errors are not cached | Inner provider fails, then succeeds; assert the failure left no file |
 | Pinning reaches the wire | Assert the request body carries `provider.order` and `allow_fallbacks: false` |
-| Cost arithmetic | Known token counts against the price table, compared to a hand-computed figure |
+| Cost arithmetic | Known token counts against the price table, compared to a hand-computed figure; cached input at the `cached` price, with six measured calls whose table cost equals the bill (ADR-147) |
 | A hit still logs | One `llm_calls` row per call, `from_cache` true on the second |
 | The ceiling stops a run | Fake provider returning expensive usage; assert the run stops and the exit is non-zero |
 | Schema validation | A response missing a required field is retried, then recorded as an error |

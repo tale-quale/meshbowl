@@ -24,7 +24,7 @@ from meshbowl.config import get_settings
 from meshbowl.db.base import Base
 from meshbowl.db.models import Channel  # noqa: F401  (import registers all tables)
 from meshbowl.db.session import dispose_engine, session_scope
-from meshbowl.llm.base import DEFAULT_CONCURRENCY
+from meshbowl.llm.base import DEFAULT_CONCURRENCY, BilledCheck
 from meshbowl.llm.cache import CachedProvider
 from meshbowl.llm.openrouter import OpenRouterProvider
 from meshbowl.llm.routing import Routing
@@ -453,8 +453,20 @@ def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | N
     if report.candidates_removed:
         print(f"{report.candidates_removed} stale pending tag candidate(s) removed")
     print(f"\ncost ${report.cost_usd:.4f}, {report.duration_s:.0f}s")
+    _print_billed(report.billed)
     if report.budget_exceeded:
         print("stopped: the dollar ceiling for this run is spent — raise --max-usd to finish")
+
+
+def _print_billed(check: BilledCheck) -> None:
+    """What OpenRouter billed, under the cost line of a command that calls a model.
+
+    The cost line above it is the table cost. A model and provider whose billed sum is
+    more than 5% away from its table sum is named here, so a wrong price row shows on
+    the first run. No line changes an exit code (ADR-146).
+    """
+    for line in check.lines():
+        print(line)
 
 
 def _print_skipped(report: CanonReport) -> None:
@@ -509,6 +521,7 @@ def _print_probe(report: ProbeReport, target: Path) -> None:
         )
     print(f"\n{report.lines} line(s) -> {target}")
     print(f"cost ${report.cost_usd:.4f}")
+    _print_billed(report.billed)
     if report.budget_exceeded:
         print("stopped: the dollar ceiling for this run is spent — raise --max-usd to finish")
 
@@ -676,6 +689,7 @@ def _print_keywords(report: BuildReport) -> None:
         f"model calls: {report.calls} for ${report.cost_usd:.4f}, "
         f"{report.names_from_cache} names from the cache"
     )
+    _print_billed(report.billed)
     failed = report.names_failed
     if failed:
         # The group is written with no name, and the next build asks again.
