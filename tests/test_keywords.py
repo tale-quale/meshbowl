@@ -9,8 +9,8 @@ names. No test calls a real model, except the one at the bottom that carries the
 Every vector is set by hand, so each test chooses its similarities. An area is one axis of
 the space, and a keyword of that area leans on its axis and on one axis of its own.
 
-The clustering needs `scikit-learn`, which comes with the `embed` extra. Without it this
-module is skipped, and the skip names the command that installs it.
+The clustering needs `scikit-learn`. The `dev` dependency group brings it, so this module
+always runs and is never skipped (ADR-141).
 """
 
 from __future__ import annotations
@@ -81,10 +81,6 @@ from meshbowl.pipeline.keywords import (
     sweep_cuts,
 )
 from tests.conftest import FAKE_EMBEDDER_LABEL, FakeAnswer, FakeEmbedder, FakeProvider
-
-pytest.importorskip(
-    "sklearn", reason="the clustering needs the `embed` extra: uv sync --extra embed"
-)
 
 FIXTURE_SNAPSHOT = "fixture_2026-09-21_2026-09-24"
 

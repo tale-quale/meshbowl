@@ -475,8 +475,9 @@ said more exactly here.
   `MAX_KEYWORDS_PER_ITEM` in code. A test holds the two numbers together.
 - **`numpy`** is named in the dependencies beside `scikit-learn` in the `embed` extra: the
   module imports both. `numpy` was installed already, through `pgvector`.
-- **The tests of the build need `scikit-learn`.** Without the `embed` extra the test module
-  is skipped, and the skip names the command that installs it.
+- **The tests of the build need `scikit-learn`.** The `dev` dependency group brings it, so
+  a plain `uv run pytest` always runs them and the module has no skip (ADR-141). The
+  `embed` extra keeps its own line, for the build itself.
 
 Measured with the real model on 20 keywords of four areas, 2026-10-06: with the instruction
 and the centring, two keywords of one area have a median similarity of 0.19, and two of

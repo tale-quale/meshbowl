@@ -49,18 +49,6 @@
   **Done when:** the file is committed, the numbers are in `CHANGELOG.md`, and no stop
   rule fired.
 
-- [ ] **[phase 3]** The tests of `keywords build` run without the `embed` extra (ADR-141).
-  It waits on no other item.
-  - `pyproject.toml`: `scikit-learn>=1.4` also in the `dev` dependency group, with a
-    comment that says why; the line in the `embed` extra stays. `uv lock` brings `uv.lock`
-    up to date
-  - `tests/test_keywords.py`: the `pytest.importorskip` of `sklearn` is removed, and the
-    last paragraph of the module docstring follows
-  - `docs/epics/keywords-and-groups.md`: the line "The tests of the build need
-    `scikit-learn`" says that the `dev` group brings it
-  **Done when:** the four checks of `CLAUDE.md` pass, `uv run pytest` reports no skipped
-  test of `tests/test_keywords.py`, and `CHANGELOG.md` has the entry with the test count.
-
 - [ ] **[phase 3]** `canon probe` lines carry the keywords of each item (ADR-142). It
   waits on no other item.
   - `pipeline/probe.py`: `_item` adds `"keywords"`, the keywords of the parsed item in the

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-10-07 — The tests of `keywords build` run without the `embed` extra
+
+ADR-141. `scikit-learn>=1.4` is now also in the `dev` dependency group of `pyproject.toml`,
+and `uv.lock` follows. The `embed` extra keeps its line. `tests/test_keywords.py` no longer
+skips itself when `sklearn` is missing, so the test gate cannot pass with its 63 tests not
+run.
+
+- `uv run pytest -rs` reports no skipped test. `tests/test_keywords.py` alone: 63 passed,
+  1 deselected (the test with the marker `model`).
+- Not measured: a run on a machine with no `embed` extra. This machine has the extra, and
+  a plain `uv sync` would remove about 4 GB to prove it.
+- `docs/epics/keywords-and-groups.md` says that the `dev` group brings `scikit-learn`.
+
+668 tests pass, and 2 are deselected.
+
 ## 2026-10-07 — `canon run` prints the drop counts of the keywords
 
 ADR-139. A run that is not a dry run prints one more line, directly after the `keywords:`
