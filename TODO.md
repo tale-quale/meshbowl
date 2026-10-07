@@ -2,6 +2,23 @@
 
 ## Now
 
+- [ ] **[phase 3]** The provider of a retried call is the last one that named itself
+  (ADR-154). It waits on no other item. Design: `docs/epics/llm-layer.md`, "The provider of
+  a retried call".
+  - `llm/openrouter.py`: in `complete`, a local `provider`, null at the start, takes
+    `attempt.provider` after each attempt that named one, and the result gets it in place
+    of `attempt.provider`. `content`, `status` and `error` stay those of the last attempt.
+    The module docstring says the rule
+  - `llm/base.py`, `llm/cache.py`, `llm/log.py`, `db/models.py`, the three pipelines and
+    `cli.py` are not changed. No column, no migration, no statement on a scratch schema,
+    and no stored row is rewritten
+  - tests: the six rows of "Testing of this change", in `tests/test_llm.py`. No test calls
+    a real model, and this item makes no model call at all
+  - the epic: the section loses "Designed, not built"; the two sentences named in "The
+    text that follows" say the rule
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry with
+  the test count.
+
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -38,15 +55,3 @@
   The admin queue that would decide them is phase 8 work, so the evidence is piling up
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
-
-
-- [phase 3] [owner] A call whose paid answer is followed by attempts with no answer stores tokens
-  and a bill with a null provider — `llm/openrouter.py`, `complete`. The provider of a row
-  is the one of the last attempt (ADR-150), and an HTTP error status names none. Observed
-  2026-10-07 on a mock transport, with no model call: a not-JSON answer of Alibaba and
-  then two HTTP 503 gave `provider=None`, 1,000 + 200 tokens, `billed_usd=0.25`,
-  `paid_attempts=1`. `BilledCheck` puts that call into the pair of the model at "an
-  unnamed provider", not into the pair of Alibaba. The table of "Errors and edge cases"
-  of the section has no row for this case.
-
-

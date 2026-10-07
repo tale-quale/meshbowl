@@ -703,7 +703,7 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 ### ADR-150 — A retried call stores the sum of its attempts, in one row · accepted
 
-**Short:** The result of a call holds the tokens, the table cost and the bill summed over every attempt whose answer reported tokens, so `llm_calls`, the cost line and the dollar ceiling count them all; one call still writes one row, and the new column `paid_attempts` says how many attempts are in the sum; the answer text, the provider and the error stay those of the last attempt; old rows are not rewritten; the owner's choice, 2026-10-07. Rejected: one row per attempt, with a status `retried` (every row would describe one real answer, but "one row per call" ends, three commands must charge and store the extra rows, and a query that counts rows as calls must skip them); no change (the measured loss is about $0.02 of $1.15, but the ceiling stays blind in a run where every call is retried, the run it was built for).
+**Short:** The result of a call holds the tokens, the table cost and the bill summed over every attempt whose answer reported tokens, so `llm_calls`, the cost line and the dollar ceiling count them all; one call still writes one row, and the new column `paid_attempts` says how many attempts are in the sum; the answer text, the provider and the error stay those of the last attempt; old rows are not rewritten; the owner's choice, 2026-10-07. Rejected: one row per attempt, with a status `retried` (every row would describe one real answer, but "one row per call" ends, three commands must charge and store the extra rows, and a query that counts rows as calls must skip them); no change (the measured loss is about $0.02 of $1.15, but the ceiling stays blind in a run where every call is retried, the run it was built for). Amended by ADR-154: the provider of the row is that of the last attempt that named one, not that of the last attempt.
 
 ### ADR-151 — The `deepseek/deepseek-v4-flash-0731` price row is not corrected now · dropped
 
@@ -716,6 +716,46 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 ### ADR-153 — `canon probe` charges every call of the chunk that crosses the ceiling · accepted
 
 **Short:** `Probe._charge` adds every result of a chunk to the dollar ceiling and to the billed check, also the results after the one that crosses the ceiling, and the run stops after that chunk as before; so the `cost $` line of a stopped run equals the sum of its three arms, and the billed check holds every call that is in the file; the epic and the docstring already said so, and `canon run` and `keywords build` already charge every call they keep; the owner's choice, 2026-10-07. Rejected: leaving the code and correcting the docstring (the calls are paid and are in the file, so the cost line of a stopped run would stay up to 23 calls low, and the billed check of ADR-146 would compare a part of the run).
+
+### ADR-154 — The provider of a retried call is the last one that named itself · accepted
+
+**Short:** Decided by the model (review fact:decisions): the provider of a result is the provider of the last attempt that named one, and it is null only when no attempt of the call named a provider; so a paid answer of Alibaba followed by two HTTP 503 stores `Alibaba` beside its tokens and its bill, and `BilledCheck` puts the call into the pair of Alibaba; the answer text, the status and the error stay those of the last attempt, and no column, no migration and no stored row changes; measured 2026-10-07, no row of the 17 schemas has tokens and a null provider. Rejected: the provider of the last counted attempt (the column would mean "who was paid" with tokens and "who answered last" without, a good answer with no tokens would be cached under the name of another answer, and a counted answer with no name would still erase an earlier name; review objections S2, S4, S8); no code change, with one more row in the edge table (the bill stays at "an unnamed provider", and the pair of the real provider is compared without that call); `BilledCheck` fills a null provider from the provider order of the stage (a guess, and a stage may list two providers).
+
+**Understanding.**
+
+- A call makes up to three attempts. The row takes its tokens and its bill from the attempts that were answered with tokens (ADR-150).
+- The row took its provider from the last attempt. An attempt with no answer names none.
+- So a paid answer followed by attempts with no answer gave a row with money and a null provider.
+- The billed check of ADR-146 then compared the pair of the real provider without that call.
+- The fix must not add a column, a report line or a paid call. It must not rewrite a row.
+- Not a goal: one row per attempt, or a row that says which attempt gave the error.
+
+**Assumptions.** No owner confirmed them.
+
+- The column `provider` means "the last provider that answered this call".
+- A row may hold a provider name beside an error of a later attempt. The epic lists it as a risk.
+- With two providers in one call, the pair of the last one takes all the sums, as ADR-150 already says. No built stage lists two providers; the three unbuilt stages do (ADR-115).
+- How often the case happens is not known. The measurement says only that no row needs a repair.
+
+**Review, 2026-10-07.** One Skeptic helper read the epic; the designer played the
+Constraint Guardian and the User Advocate, and was the Arbiter. Verdict: REVISE, applied
+once. The rule changed from "the last counted attempt" to "the last attempt that named a
+provider", and the second check of the script answered `review` again.
+
+| # | objection | outcome |
+|---|---|---|
+| S1 | "the sums and the provider come from the same attempts" is false with two providers, and stages do list two | accepted: the sentence is gone; the epic says that the pair of the last provider takes all the sums, and where two providers can happen |
+| S2 | "its row is the same as today" was wrong for a good answer with no tokens after a counted one; that row is `ok` and is cached under another answer's name | accepted: the rule changed, so an `ok` row holds the provider of its own answer |
+| S3 | two sentences of the epic stay false | accepted: the section names them and the docstring, and the build changes them |
+| S4 | the column gets two meanings, so a count of errors by provider is uneven | accepted in part: the new rule has one meaning; the uneven count stays and is risk 1 |
+| S5 | `paid_attempts` is not a sign of such a row | accepted: the sentence is gone; the epic points to the log line `llm_retry` |
+| S6 | the two rows where the rule matters had no test, and one test title said the opposite | accepted: two tests added, the title changed |
+| S7 | zero stored rows is no evidence of rarity | accepted: "Measured" and risk 3 say so |
+| S8 | a counted answer with no name still left money and no name; and is the rule worth it at all | accepted in part: the new rule keeps an earlier name; the rule stays, at three lines of code |
+| G1 | the rule must be stated in one place per file | accepted: "The text that follows" lists the three places |
+| A1 | "Alibaba" beside "HTTP 503" can be read as "Alibaba returned 503" | accepted: risk 1 says how to read the row |
+
+*(Decided 2026-10-07 by an auto design session, from the `[phase 3]` queue entry. Amends ADR-150.)*
 
 ## Evaluation
 

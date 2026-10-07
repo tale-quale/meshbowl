@@ -620,6 +620,141 @@ log line `llm_retry` named them, and it was not kept.
 
 ---
 
+## The provider of a retried call
+
+Status: decided by the model, 2026-10-07.
+
+ADR-154, which amends one clause of ADR-150: which attempt gives the row its provider.
+Designed, not built.
+
+### Why
+
+A row takes its tokens and its bill from the counted attempts, and its provider from the
+last attempt (ADR-150). An attempt with no answer names no provider: an HTTP error status,
+a transport error, a deadline, an envelope that is not JSON. When such an attempt is the
+last one, the row holds money and no name, though an earlier attempt gave one.
+
+Observed 2026-10-07 on a mock transport, with no model call. An answer of Alibaba that was
+not JSON, with 1,000 + 200 tokens and a bill of $0.25, and then two HTTP 503:
+
+| Field | Value |
+|---|---|
+| `provider` | null |
+| `input_tokens`, `output_tokens` | 1,000, 200 |
+| `billed_usd` | 0.25 |
+| `paid_attempts` | 1 |
+| `status`, `error` | `error`, `HTTP 503: …` |
+
+`BilledCheck` builds its pairs from the provider of the result. So that call went into the
+pair of the model at "an unnamed provider", and the pair of Alibaba was compared without
+it. A query of `llm_calls` by provider loses the money of the row in the same way.
+
+### The rule
+
+The provider of a result is the provider of the **last attempt that named one**. It is
+null only when no attempt of the call named a provider.
+
+The column has one meaning: the last provider that answered this call. An attempt with no
+answer no longer erases the name an earlier attempt gave.
+
+`content`, `status` and `error` stay those of the last attempt. `latency_ms` is the whole
+call.
+
+In `complete` this is one local variable beside `counted`, set in the loop after each
+attempt and passed to the result in place of `attempt.provider`:
+
+```python
+if attempt.provider:
+    provider = attempt.provider
+```
+
+### What does not change
+
+- A call whose last attempt named a provider. Its row is the same as today.
+- `BilledCheck`, `CallCounts`, `record_calls`, the three commands and their reports.
+- `llm_calls`: no column and no migration. No scratch schema needs a statement.
+- Which attempts are counted, and the three sums (ADR-150).
+- The cache file and `CACHE_VERSION`. An error is never cached. A good answer that names no
+  provider, after an attempt that named one, is stored with that name and not with null.
+- One provider per row. With two providers in one call the row names the last one and its
+  pair takes all the sums, as ADR-150 says. The three unbuilt stages list two providers
+  (ADR-115), so this can happen there. No built stage lists two.
+- No stored row is rewritten. None has the shape, see "Measured".
+
+### Errors and edge cases
+
+| Situation | Behaviour |
+|---|---|
+| A paid answer, then attempts with no answer | The provider of the paid answer; status `error` with the message of the last attempt |
+| A paid answer, then an error status that is not retried, such as an HTTP 400 | The same |
+| Two answers of two providers, then an attempt with no answer | The provider of the second answer, and its pair takes both sums, as in ADR-150 |
+| An attempt with no answer, then a good answer | The provider of the good answer, as today |
+| No attempt was answered | Null, as today; no tokens and no bill, so the call is in no pair |
+| An answer that names no provider, after one that named one | The earlier name |
+| An answer with no tokens, after a counted one of another provider | The provider of the later answer, the one of the content; its pair takes the sums, as with two providers in ADR-150 |
+| An HTTP 200 with no message content that names a provider | It names the row, like any answer |
+
+### The text that follows
+
+The build changes these sentences, which the rule makes false:
+
+- "`llm_calls`": "The status, the error and the provider are those of the last attempt."
+- "A retried call counts every attempt", "The rule": "`content`, `provider`, `status` and
+  `error` stay those of the last attempt."
+- The docstring of the module `llm/openrouter.py`, which says the same.
+
+The row "Two attempts answered by two providers" of that section stays true.
+
+### Testing of this change
+
+No test calls a real model.
+
+| What | How |
+|---|---|
+| The paid answer names the row | An answer of `Alibaba` that is not JSON, with tokens and a bill, then two HTTP 503: the provider is `Alibaba`, the tokens and the bill are those of the one answer, `paid_attempts` is 1, the status is `error` and the error starts with `HTTP 503` |
+| The check finds the pair | That result fed to a `BilledCheck`: one pair, at `Alibaba`, and no pair with a null provider |
+| No answer names nothing | The existing test of three transport errors also asserts that the provider is null |
+| The last name wins | The existing test "A retried answer is summed", with two provider names: the result holds the second |
+| An earlier name is kept | An answer of `Alibaba` that is not JSON, then a good answer with tokens and no `provider` field: the provider is `Alibaba`, the status is `ok`, `paid_attempts` is 2 |
+| An answer with no tokens names the row | An answer of `Alibaba` that is not JSON, with tokens, then a good answer of `DeepInfra` with no `usage`: the provider is `DeepInfra`, the content is the good one, the tokens are those of the first, `paid_attempts` is 1 |
+
+### Measured
+
+2026-10-07, from the 17 schemas that hold `llm_calls`, with no model call. No row has
+tokens and a null provider. 18 rows have a null provider and are not cache hits: the 18
+calls of `sail_research` that got no answer, with no tokens.
+
+This says that no row needs a repair. It does not say how rare the case is. Before ADR-150
+a row took its tokens from the last attempt too, so the shape could not be stored. Only
+`public` and `canon_v6` can hold it, since the same day.
+
+### Options not picked
+
+- **The last counted attempt.** The provider would say who was paid for the tokens. But
+  the column then means "who was paid" on a row with tokens and "who answered last" on a
+  row without. A good answer with no tokens would be stored, and cached, under the name of
+  another answer. And a counted answer with no name would still erase an earlier name. The
+  review of 2026-10-07 found all three.
+- **No code change, one more row in the edge table.** The bill stays at "an unnamed
+  provider", and the pair of the real provider is compared without that call.
+- **`BilledCheck` fills a null provider from the provider order of the stage.** A guess,
+  and a stage may list two providers.
+
+### Risks of this change
+
+1. **The error and the provider can be of two attempts.** A row can read "Alibaba" beside
+   "HTTP 503". The 503 is what the last attempt got, and nothing in the row says which
+   host failed. So a count of errors by provider is not exact: the same 503 with no
+   earlier answer leaves a null. The log line `llm_retry` holds the error of each attempt.
+2. **A pair can hold a call that failed.** The pair of a provider now takes the money of a
+   call with the status `error`. That is the purpose: that provider billed it. A call
+   truncated at the cap is in its pair already.
+3. **How often it happens is not known.** It needs a paid bad answer and then an attempt
+   with no answer, in one call. The cost of the rule is three lines of code and four
+   tests, and no report changes for any other call.
+
+---
+
 ## The key
 
 ADR-149, which keeps the rule of ADR-138 and replaces its mechanism.
