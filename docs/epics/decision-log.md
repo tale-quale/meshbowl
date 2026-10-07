@@ -773,6 +773,10 @@ owner's notes. Extends ADR-129; lifts "No groups inside groups" of that design.)
 
 **Short:** Decided by the model (Jev 0.72): `scikit-learn` also joins the `dev` dependency group in `pyproject.toml`, so `uv run pytest` always runs the 63 tests of `tests/test_keywords.py`, and the skip of the module is removed; the `embed` extra keeps its line. Rejected: leaving the skip (the test gate of `CLAUDE.md` then passes with 63 tests not run).
 
+### ADR-142 — `canon probe` lines carry the keywords of each item · accepted
+
+**Short:** `_item` and `baseline_answers` in `pipeline/probe.py` add the key `keywords` to each item, in the order the model wrote them, as the export does, so a new probe file has the shape of the export; the committed probe file of 2026-10-04 is not rewritten; the owner's confirmation of the model's proposal, 2026-10-07. Rejected: leaving the lines without keywords and correcting only the docstring.
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

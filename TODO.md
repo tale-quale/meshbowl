@@ -99,6 +99,22 @@
   **Done when:** the four checks of `CLAUDE.md` pass, `uv run pytest` reports no skipped
   test of `tests/test_keywords.py`, and `CHANGELOG.md` has the entry with the test count.
 
+- [ ] **[phase 3]** `canon probe` lines carry the keywords of each item (ADR-142). It
+  waits on no other item.
+  - `pipeline/probe.py`: `_item` adds `"keywords"`, the keywords of the parsed item in the
+    order the model wrote them; `baseline_answers` adds `"keywords"` from
+    `keywords_by_news`, and an item with no keyword gets an empty list
+  - the docstring of `_item` says that keywords keep the written order, where facets and
+    entities are sorted
+  - `eval/probes/2026-09-14_2026-09-27_2026-10-04.jsonl` is not rewritten, and this item
+    runs no `canon probe` and calls no model
+  - tests in `tests/test_probe.py`: an arm line and a baseline line carry the keywords in
+    the written order, and an item with none carries `[]`
+  - `docs/epics/canonicalizer.md` names `keywords` where it describes a probe line, if it
+    lists the keys of an item
+  **Done when:** the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry
+  with the test count.
+
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -153,12 +169,6 @@
   Measured 2026-10-05: 29 of the 48 still have no item in `canon_v5`, `whackdoor/31577`
   among them; between `canon_v3` and `canon_v5` 33 posts stopped producing items and 30
   started.
-
-
-- [phase 3] [owner] `canon probe` lines carry no keywords. `_item` and `baseline_answers` in
-  `pipeline/probe.py` build an item from its facets and entities only, and `canon export`
-  now has `keywords` on each item line. The docstring of `baseline_answers` calls its
-  shape "the shape of the export". Seen 2026-10-06, when keywords joined the export.
 
 
 - [phase 3] [owner] A scratch schema made before migration `0006` has no `keywords` and no
