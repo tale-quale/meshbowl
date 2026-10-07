@@ -1471,3 +1471,22 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass, `uv run alembic check` exits 0,
   `public` is at `0009`, and `CHANGELOG.md` has the entry with the test count.
 
+- [x] **[phase 3]** The parents of `canon_v6` are built and written down for the owner
+  (ADR-134, ADR-135, ADR-136). Only after the item above. Design:
+  `docs/epics/keywords-and-groups.md`, "The run on `canon_v6` and the file".
+  - before any command that can call a model: clear `OPENROUTER_API_KEY` in the same
+    shell call and check that the key ends with `8c8`, as `CLAUDE.md` says (ADR-138)
+  - `canon_v6` was made before migration `0009`: a throwaway script runs the statements
+    of that migration in it, with the search path of the schema
+  - `keywords build --schema canon_v6 --max-usd 0.50`, once
+  - **stop and report, do not tune,** when one of the six stop rules of "Stop and report,
+    do not tune" in that section is true. The item then stays unticked and says which rule
+  - record in `CHANGELOG.md`: the report of the build, the numbers of "Recorded with no
+    bar", and how each part of the file was computed
+  - write `eval/groups/canon_v6_<date>_parents.md` with the five parts of that section, by
+    a throwaway script that is not committed
+  - there is no yes-or-no gate: the owner reads the file later, and notes go to
+    `## Discovered`
+  **Done when:** the file is committed, the numbers are in `CHANGELOG.md`, and no stop
+  rule fired.
+

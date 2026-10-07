@@ -603,8 +603,8 @@ the `kod_ru` run are in `CHANGELOG.md`.
 ## Step 4 — parents and merged groups, and the rules for filters
 
 Confirmed by the owner on 2026-10-07, after a design review. ADR-134 to ADR-137. Built
-on 2026-10-07 with no model call; see "As built" below. The run on `canon_v6` is its own
-piece of work. It answers the owner's three notes on the groups of `canon_v6`:
+on 2026-10-07; see "As built" below. The run on `canon_v6` followed on the same day; see
+"Measured" under that run. It answers the owner's three notes on the groups of `canon_v6`:
 
 1. «Налоги и пошлины» belongs under «Финансы и экономика». A digest on the wide topic must
    bring the items of the narrow ones.
@@ -941,8 +941,12 @@ exactly here.
 - **The log event** `keywords_proposal_not_judged` gives the reason and the most used
   keyword of each group. That is the first keyword the judge would have read.
 - **The stage** has `timeout_s: 240` and `total_timeout_s: 240`, and `reasoning: true`.
-  The provider name `google-ai-studio` is written as above. The first real call is the
-  run on `canon_v6`.
+  The provider name `google-ai-studio` is written as above. The first real calls were
+  those of the run on `canon_v6`, and all 50 were answered by `Google AI Studio`.
+- **A scratch schema with no `keyword_parents` does not fail at step 7.** Read on
+  2026-10-07: under the search path `"<schema>", public` the name resolves to
+  `public.keyword_parents`, which migration `0009` created. 14 scratch schemas are so. No
+  build was made against one; `TODO.md ## Discovered` holds the fact.
 - **`parents.cut` is checked when the settings are built,** not only when the file is
   read. An equal cut is refused too.
 - **`--max-usd`** now says "start no model call once this much is spent".
@@ -979,6 +983,13 @@ through the functions of the module:
 
 There is no yes-or-no gate: this step deletes nothing. The owner reads the file, and notes
 go to `TODO.md ## Discovered`.
+
+**Measured, 2026-10-07.** No stop rule fired. The build made 50 judge calls for $0.1061
+by the price table, and none failed. 25 proposals gave 14 parents, all 14 of the table
+above with the same groups; three of them got another name. After the merge: 97 groups
+and 13 parents with 33 groups. The two answers differ on 2 of the 25 proposals, where the
+trials had 0; neither of the two gives a parent. The file is
+`eval/groups/canon_v6_2026-10-07_parents.md`, and every number is in `CHANGELOG.md`.
 
 ### Errors and edge cases of this step
 

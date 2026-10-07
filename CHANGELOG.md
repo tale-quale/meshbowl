@@ -1,5 +1,99 @@
 # Changelog
 
+## 2026-10-07 — The parents of `canon_v6`: 13 parents, 97 groups, and the file for the owner
+
+ADR-134, ADR-135, ADR-136. Design in `docs/epics/keywords-and-groups.md`, "The run on
+`canon_v6` and the file". The build ran once, and **no stop rule fired**. The file
+`eval/groups/canon_v6_2026-10-07_parents.md` is written for the owner. There is no
+yes-or-no gate: nothing was deleted.
+
+### One step by hand
+
+`canon_v6` was made before migration `0009`, and alembic migrates `public` only. A
+throwaway script, not committed, ran the three statements of that migration in `canon_v6`,
+with the search path on the schema: the table `keyword_parents`, the column
+`keyword_groups.parent_id` and its foreign key. They are the statements that `alembic
+upgrade 0008:0009 --sql` prints, without the line that moves `alembic_version`. Checked
+after: the foreign key of `canon_v6.keyword_groups` points at `canon_v6.keyword_parents`.
+
+### The build
+
+The key was checked in the same shell call: it ends with `8c8` (ADR-138).
+`keywords build --schema canon_v6 --max-usd 0.50`, exit code 0, 190 s:
+
+```
+keywords: 2888 in use, 0 deleted, 0 embedded
+groups: 100 at cut 0.65, 468 of 702 head keywords inside, 1054 more joined
+parents: 25 proposed at cut 0.815, 13 kept with 33 groups, 2 with two different answers; 3 groups merged away, 97 left; 0 names shared by 0 parents, 0 names shared by 0 groups
+items: 1566 with keywords; with a group 99.5% ok; largest main group 14.0% ok; 97 groups ok
+model calls: 50 for $0.1061, 100 names from the cache
+```
+
+No keyword needed a vector, so no local model was loaded. All 100 names came from the
+cache, so the groups are those of 2026-10-06.
+
+### The stop rules
+
+| Stop rule | Bar | Measured | |
+|---|---|---|---|
+| Judge calls that failed | at most 10% | 0 of 50 | ok |
+| Proposals with two different answers | at most 10% | 2 of 25, 8.0% | ok |
+| Parents of the design table found again with the same groups, before the merge | at least 12 of 14 | 14 of 14 | ok |
+| The group of «налоги» and the group of «финансы» share a parent | yes | yes, «Экономика и финансы» | ok |
+| Groups named «Игровая индустрия» | at most 1 | 1 | ok |
+| Groups named «Кибербезопасность» | at most 1 | 1 | ok |
+| The three checks of the build | all pass | 99.5%, 14.0%, 97 groups | ok |
+
+- The three «Игровая индустрия» are one group of 64 keywords and 210 items. The two
+  «Кибербезопасность» are one group of 35 keywords and 196 items; their parent was left
+  with one group and was deleted. These are the numbers the design expected.
+- The trials had 0 of 25 proposals with two different answers. This run has 2: «Компьютерная
+  графика» with «Фотография и обработка», and «Криптовалюты» with «Цифровые технологии».
+  In both, answer 1 put both groups outside and answer 2 kept both. Neither gives a parent,
+  as in the trials, where both orders put both groups outside.
+
+### Recorded with no bar
+
+- **The judge:** 50 calls made, none from the cache, none failed. 15,434 input tokens and
+  25,212 output tokens, thinking included. $0.1061 by the price table; the design expected
+  about $0.13. Which of the three price tiers answered was not read, so the real spend can
+  be up to 1.8 times that.
+- **Seconds:** 165 s from the first judge row to the last. The 50 calls took 313 s of
+  latency in all, and the longest took 24 s. The most output tokens in one call were 2,392,
+  under the cap of 6,000.
+- **The endpoint:** `llm_calls.provider` holds `Google AI Studio` on all 50 rows. The
+  setting `provider_order: [google-ai-studio]` worked as written.
+- **Parents that came out differently from the table:** none by its groups. Three by name,
+  with the same groups: «Экономика» is now «Экономика и финансы», «Электроника и гаджеты»
+  is «Гаджеты и электроника», and «Отдых и развлечения» is «Развлечения и досуг».
+- **The largest main group** went from 14.4% to 14.0% with the merge: an item with keywords
+  in two game groups now has more keywords in the one merged group.
+
+### How each part of the file was computed
+
+A throwaway script, not committed, computed everything again through the functions of
+`pipeline/keywords.py`: the groups, the proposals, the two orders, the keep rule and the
+merge. It read the names and the judge's answers from the LLM cache. It called no model: a
+request that was not in the cache would have stopped it.
+
+1. **One page.** The report lines are the output of the build. Failed calls are counted in
+   `canon_v6.llm_calls`. The other stop rules come from the computation: the table of the
+   design is compared by the names of the groups of each parent, before the merge.
+2. **Every parent.** After the merge, largest first. Both names are the labels of the two
+   answers. Each group has its counts after the merge and its 10 most used keywords.
+   Groups that the judge left outside are named.
+3. **Every merge.** The groups before the merge with their own counts, and the merged group.
+4. **Every proposal that gave no parent.** 11 proposals, each with both answers.
+5. **The names that are still shared.** None among groups and none among parents. Three
+   parents are named like one of their own groups; the file lists them.
+
+Two checks of the script against the database: the groups and the parents that the build
+wrote are those the script computed. And plain SQL counted the keywords and items of all
+97 groups, and the items of all 13 parents, from `news_keywords`: every stored count is
+right. `public` was not touched: it holds no parent and its 3 groups.
+
+No code changed. 719 tests pass, as before, and 2 are deselected.
+
 ## 2026-10-07 — `keywords build` gains parents and the merge of groups with one name
 
 ADR-134, ADR-135, ADR-136. Design in `docs/epics/keywords-and-groups.md`, "Step 4". The

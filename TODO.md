@@ -2,25 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** The parents of `canon_v6` are built and written down for the owner
-  (ADR-134, ADR-135, ADR-136). Only after the item above. Design:
-  `docs/epics/keywords-and-groups.md`, "The run on `canon_v6` and the file".
-  - before any command that can call a model: clear `OPENROUTER_API_KEY` in the same
-    shell call and check that the key ends with `8c8`, as `CLAUDE.md` says (ADR-138)
-  - `canon_v6` was made before migration `0009`: a throwaway script runs the statements
-    of that migration in it, with the search path of the schema
-  - `keywords build --schema canon_v6 --max-usd 0.50`, once
-  - **stop and report, do not tune,** when one of the six stop rules of "Stop and report,
-    do not tune" in that section is true. The item then stays unticked and says which rule
-  - record in `CHANGELOG.md`: the report of the build, the numbers of "Recorded with no
-    bar", and how each part of the file was computed
-  - write `eval/groups/canon_v6_<date>_parents.md` with the five parts of that section, by
-    a throwaway script that is not committed
-  - there is no yes-or-no gate: the owner reads the file later, and notes go to
-    `## Discovered`
-  **Done when:** the file is committed, the numbers are in `CHANGELOG.md`, and no stop
-  rule fired.
-
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -86,6 +67,12 @@
   Seen again 2026-10-06: `canon_v6` was created before migration `0007`, so it had no
   `keyword_groups` and no `keyword_group_members`. The two tables were created in it by a
   throwaway script before `keywords build --schema canon_v6` ran.
+  Seen again 2026-10-07, after migration `0009`: 15 scratch schemas hold `posts`, and 14 of
+  them have no `keyword_parents`. Under the search path of one of them, `adr093_check`,
+  the name `keyword_parents` resolves to `public.keyword_parents`. The write of step 7 of
+  `keywords build` deletes every row of that name. The epic says such a build fails at
+  that write ("Errors and edge cases of this step"). No build was made against one, and
+  `public.keyword_parents` holds no row today.
 
 
 - [phase 3] [owner] The project's commands take the OpenRouter key of the shell, not the key of
@@ -95,3 +82,12 @@
   key, which ends with `8c8`. With the variable set, `get_settings()` gives `26a`; with it
   cleared, `8c8`. Two brainstorming trials of 2026-10-06, 1,974 calls for $0.0193, were
   paid from `26a`. Which key paid for the runs of `canon_v6` was not checked.
+
+
+- [phase 3] 16 of the 2,888 keywords of `canon_v6` have a Latin letter and a Cyrillic
+  letter next to each other in one word: «sвязь», «cвязь», «sуд», «sудебная система»,
+  «aэропорт», «америкa», «алibaba», «криптовalyuta» and eight more. Each is its own
+  keyword beside the right word: «связь» is on 22 items, «sвязь» on 7 and «cвязь» on 1,
+  all three in the group «Международные связи». The normal form of `parse_items` and the
+  keyword check of ADR-128 let them through, because each has a Cyrillic letter. Seen in
+  `eval/groups/canon_v6_2026-10-07_parents.md`, proposal 3 of part 4. Read on 2026-10-07.
