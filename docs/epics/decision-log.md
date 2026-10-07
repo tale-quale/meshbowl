@@ -689,75 +689,9 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 **Short:** `llm_calls` gains `billed_usd`, read from `usage.cost` of each answer; `canon run`, `keywords build` and `canon probe` print the billed sum and name every model and provider whose billed sum is more than 5% away from the table sum, and count paid calls with no bill; the table stays the one source of `cost_usd`, of the dollar ceiling and of `--dry-run`; the owner's choice, 2026-10-07. Rejected: one price row per model and provider (more rows to keep by hand, and it sees neither a changed price nor one provider with several prices); no code change, with a written rule that a row is the price of the pinned provider (a wrong row stays silent, as before ADR-069). Amended by ADR-150: the bill of a row is the sum over the attempts its tokens come from, not the bill of the last attempt.
 
-Design in `docs/epics/llm-layer.md`, "The billed cost and the cached price". From the
-`## Discovered` entry of 2026-10-04: the price table is keyed by model id, and one model
-id is served at many prices.
-
-**Understanding.**
-
-- Every model call stores two costs: the table cost and the cost OpenRouter billed.
-- It exists because one model has many prices and a price can change, and a wrong price
-  row was silent.
-- It is for the owner reading the cost of a run, and for the cost dashboard of phase 9.
-- The table still drives the dollar ceiling and `--dry-run`. The bill is a check, never
-  the source, so ADR-065 stands.
-- Success: on a normal run the two costs agree and no warning is printed; a wrong row is
-  named on the first run.
-- Not a goal: one price row per provider, a stop on a difference, a rewrite of old rows.
-
-**Measured, 2026-10-07.** Every answer of OpenRouter carries `usage.cost` with no extra
-request field. Of about 10,500 paid calls stored, about 390 ran on a provider or a tier
-that the row may not match, for at most $0.30 of the $1.15 logged. Two small calls, on
-Qwen3.7 Flash at Alibaba and on Gemini 3.8 Flash at Google AI Studio, were billed what
-the table says to the last digit; the Gemini call paid the middle row of its three.
-
-**Assumptions.**
-
-- The row holds the bill of the same attempt its tokens come from.
-- A hit in the project's cache stores a billed cost of 0. The cache files do not change.
-- An answer with no bill stores null, not 0.
-- The pairs are compared over the calls that carry a bill, and cache hits are left out.
-- The lines never change the exit code. The 5% is a constant in code.
-- Rows from before the change hold null and are not rewritten.
-- The committed probe file is not rewritten.
-- Migration `0010` changes `public` only. `canon_v6` gets the column by one hand
-  statement, as after `0009`. No other scratch schema is changed.
-- The design goes into the existing epic `llm-layer.md`.
-
-**Risks.** A provider adds a price rule the table does not know, and its pair is named on
-every run until the row is corrected. A command that calls a model against an old scratch
-schema fails at its first `llm_calls` row.
-
-*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Amends
-ADR-065; follows ADR-115.)*
-
 ### ADR-147 — A price row holds the price of cached input, and the table cost follows the rule of the bill · accepted
 
 **Short:** A row of `prices:` may hold a third number, `cached`, and the table cost is fresh input at `in`, input the provider served from its own prompt cache at `cached`, and output at `out`; a row without `cached` prices that input at `in`, as before; `--dry-run` stays an upper bound and old rows are not rewritten; the owner's choice, 2026-10-07. Rejected: leaving the table and naming a pair only when the bill is above it (a row that is too low hides behind the discount, and the logged cost stays 20% to 80% above the real one); leaving the table and comparing only calls with no cached input (7 of 378 calls at DeepInfra, so a run can have nothing to compare).
-
-Without it the check of ADR-146 would name a pair on every run. Measured 2026-10-07: one
-prompt of about 2,560 tokens sent three times to Alibaba and to DeepInfra. The first call
-was billed what the table says. The second and third were billed 4.9 times less at
-Alibaba and 12.8 times less at DeepInfra, and the table cost did not move. The rule of
-this decision gives all six bills to the last digit. In the stored calls 44% of the input
-tokens of Qwen3.7 Flash at Alibaba were cached, and 76% of those of DeepSeek V4.1 Flash at
-DeepInfra: the table says $0.7342 and $0.1241, and the rule gives about $0.60 and $0.07.
-
-**Assumptions.**
-
-- The values of `cached` are read from the live endpoint list at build time, from the row
-  of the pinned provider.
-- The row of `deepseek/deepseek-v4-flash-0731` gets no `cached`: its two providers have
-  two prices (ADR-115).
-- The table holds no cache-write price. No measured call was charged one.
-- Cached input is capped at the input tokens.
-- The figures already written in `PLAN.md` and `CHANGELOG.md` stay.
-
-**Risk.** A cost from before this change is 20% to 80% above one from after it for the
-same work, so sums over old and new rows do not compare.
-
-*(Accepted 2026-10-07, in the same session. Amends ADR-065, which recorded cached tokens
-and did not price them.)*
 
 ### ADR-148 — A command refuses a scratch schema that is out of date · accepted
 
@@ -770,50 +704,6 @@ and did not price them.)*
 ### ADR-150 — A retried call stores the sum of its attempts, in one row · accepted
 
 **Short:** The result of a call holds the tokens, the table cost and the bill summed over every attempt whose answer reported tokens, so `llm_calls`, the cost line and the dollar ceiling count them all; one call still writes one row, and the new column `paid_attempts` says how many attempts are in the sum; the answer text, the provider and the error stay those of the last attempt; old rows are not rewritten; the owner's choice, 2026-10-07. Rejected: one row per attempt, with a status `retried` (every row would describe one real answer, but "one row per call" ends, three commands must charge and store the extra rows, and a query that counts rows as calls must skip them); no change (the measured loss is about $0.02 of $1.15, but the ceiling stays blind in a run where every call is retried, the run it was built for).
-
-Design in `docs/epics/llm-layer.md`, "A retried call counts every attempt". From the
-`## Discovered` entry of 2026-10-07: `OpenRouterProvider.complete` kept the usage of the
-last attempt only.
-
-**Understanding.**
-
-- A call that is retried counts all its attempts, not only the last one.
-- It exists because OpenRouter bills every answer, and the dollar ceiling must see that
-  money.
-- It is for the owner reading the cost of a run, and for the cost dashboard of phase 9.
-- One call still writes one `llm_calls` row, so ADR-065 stands.
-- Success: after a retried call the row, the cost line and the ceiling hold the sum; a
-  call with one attempt is stored as before.
-- Not a goal: a row per attempt, a new line in a report, a rewrite of old rows.
-
-**Measured, 2026-10-07.** Of about 10,500 paid calls stored in 17 schemas, 7 failed three
-times with an answer that was not JSON. They hide 14 attempts, about $0.02 against $1.15
-logged, and all 7 are in `sail_research`, the trial of a provider no stage pins. The
-calls that failed once and then passed cannot be counted: only a log line named them.
-
-**Assumptions.**
-
-- The column is `paid_attempts`, not `attempts`: the log line `llm_call_failed` uses that
-  word for every attempt made, an HTTP error included (ADR-080).
-- An attempt counts when its answer reported tokens. An HTTP error status, a transport
-  error and a deadline add nothing.
-- The table cost is the price of the summed tokens.
-- The bill of a row is null when one counted attempt carried no bill. The run counts the
-  call as unbilled, as ADR-146 says.
-- A hit in the project's cache stores `paid_attempts = 0`. Old rows hold null.
-- The cache file keeps its format. It stores the summed tokens of a retried call, and a
-  later hit reports that sum.
-- The three commands and `BilledCheck` are not changed. No report gains a line.
-- Migration `0011` changes `public` only. `canon_v6` gets the column by one hand
-  statement, as after `0010`. The other 15 scratch schemas are refused already (ADR-148).
-- The design goes into the existing epic `llm-layer.md`.
-
-**Risks.** The tokens of a retried row describe several answers, so a mean per row moves
-up. An attempt cut off at its deadline may be billed and is still not seen. An old row
-lacks its earlier attempts and cannot be repaired.
-
-*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Amends
-ADR-065, and the assumption of ADR-146 that a row holds the bill of one attempt.)*
 
 ### ADR-151 — The `deepseek/deepseek-v4-flash-0731` price row is not corrected now · dropped
 

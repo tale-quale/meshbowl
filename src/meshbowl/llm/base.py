@@ -79,10 +79,17 @@ class LLMResult:
     read from whatever number the provider reported. A provider that renames its cost
     field would otherwise turn the whole cost history into silent zeros.
 
-    ``billed_usd`` is what OpenRouter billed for the same attempt the tokens come from,
-    so the two costs describe one answer (ADR-146). It is a check on the price row,
-    never the source of a cost. ``None`` means the answer carried no bill; a cache hit
-    reports 0, like its ``cost_usd``.
+    ``billed_usd`` is what OpenRouter billed for the same attempts the tokens come from,
+    so the two costs describe the same answers (ADR-146). It is a check on the price
+    row, never the source of a cost. ``None`` means an answer carried no bill; a cache
+    hit reports 0, like its ``cost_usd``.
+
+    One call makes up to three attempts, and each answer is billed. ``usage``,
+    ``cost_usd`` and ``billed_usd`` are sums over the counted attempts: those whose
+    answer reported tokens (ADR-150). ``paid_attempts`` is how many are in the sum. A
+    result built without it describes one answer, and a cache hit reports 0: it made
+    no request. ``content``, ``provider``, ``status`` and ``error`` are those of the
+    last attempt.
     """
 
     stage: str
@@ -97,6 +104,7 @@ class LLMResult:
     status: str = OK
     error: str | None = None
     billed_usd: Decimal | None = None
+    paid_attempts: int = 1
 
     @property
     def ok(self) -> bool:

@@ -441,6 +441,7 @@ async def test_a_good_answer_comes_back_priced_and_attributed(routing: Routing) 
     assert result.cost_usd == Decimal("0.000075")
     assert result.from_cache is False
     assert result.stage == CANONICALIZER
+    assert result.paid_attempts == 1
 
 
 async def test_the_bill_of_an_answer_reaches_the_result(routing: Routing) -> None:
@@ -482,11 +483,52 @@ async def test_an_answer_with_no_usable_bill_gives_none(
     assert result.billed_usd is None
 
 
-async def test_the_result_holds_the_bill_of_the_last_attempt(routing: Routing) -> None:
-    """Like the tokens, so the two costs of a row describe the same answer."""
+async def test_a_retried_answer_is_summed(routing: Routing) -> None:
+    """OpenRouter bills each answer, so the result holds both, not the last one (ADR-150)."""
     replies = [
-        httpx.Response(200, json=_envelope(json.dumps({"other": 1}), cost=0.5)),
-        httpx.Response(200, json=_envelope(ANSWER, cost=0.25)),
+        httpx.Response(200, json=_envelope("not json", prompt=1_200, completion=300, cost=0.5)),
+        httpx.Response(200, json=_envelope(ANSWER, prompt=1_000, completion=200, cost=0.25)),
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert replies == []
+    assert (result.status, result.content) == ("ok", ANSWER)
+    assert result.usage == LLMUsage(input_tokens=2_200, output_tokens=500, cached_tokens=0)
+    # 2200 * 0.03/1e6 + 500 * 0.13/1e6 = 0.000066 + 0.000065
+    assert result.cost_usd == routing.price(result.model, result.usage) == Decimal("0.000131")
+    assert result.billed_usd == Decimal("0.75")
+    assert result.paid_attempts == 2
+
+
+async def test_a_call_that_fails_three_times_is_summed(routing: Routing) -> None:
+    """The run the ceiling was built for: every attempt is paid and none is kept."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        envelope = _envelope(json.dumps({"other": 1}), prompt=1_000, completion=200, cost=0.25)
+        envelope["usage"]["prompt_tokens_details"] = {"cached_tokens": 400}
+        return httpx.Response(200, json=envelope)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert result.status == "error"
+    assert result.error is not None and "schema" in result.error
+    assert result.usage == LLMUsage(input_tokens=3_000, output_tokens=600, cached_tokens=1_200)
+    assert result.cost_usd == routing.price(result.model, result.usage)
+    assert result.billed_usd == Decimal("0.75")
+    assert result.paid_attempts == MAX_ATTEMPTS == 3
+
+
+async def test_an_error_status_adds_nothing_to_the_sum(routing: Routing) -> None:
+    """A 5xx reported no tokens, so it is not a counted attempt."""
+    replies = [
+        httpx.Response(503, text="upstream down"),
+        httpx.Response(200, json=_envelope(ANSWER, prompt=1_200, completion=300, cost=0.25)),
     ]
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -497,7 +539,51 @@ async def test_the_result_holds_the_bill_of_the_last_attempt(routing: Routing) -
 
     assert result.ok
     assert replies == []
+    assert result.usage == LLMUsage(input_tokens=1_200, output_tokens=300, cached_tokens=0)
     assert result.billed_usd == Decimal("0.25")
+    assert result.paid_attempts == 1
+
+
+async def test_a_call_with_no_answer_at_all_has_no_tokens_and_no_bill(routing: Routing) -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ConnectError("no route to host")
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert calls == MAX_ATTEMPTS
+    assert result.status == "error"
+    assert result.usage == LLMUsage()
+    assert result.cost_usd == Decimal(0)
+    assert result.billed_usd is None
+    assert result.paid_attempts == 0
+
+
+@pytest.mark.parametrize("unbilled", [0, 1], ids=["the first attempt", "the last attempt"])
+async def test_a_missing_bill_of_one_attempt_is_not_guessed(
+    routing: Routing, unbilled: int
+) -> None:
+    """A sum of the bills that did arrive would read as the whole, so the bill is null."""
+    bodies = ["not json", ANSWER]
+    replies = [
+        httpx.Response(200, json=_envelope(body, cost=None if number == unbilled else 0.25))
+        for number, body in enumerate(bodies)
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert result.ok
+    assert result.paid_attempts == 2
+    assert result.usage == LLMUsage(input_tokens=2_000, output_tokens=400, cached_tokens=0)
+    assert result.billed_usd is None
 
 
 async def test_a_response_cut_at_the_cap_keeps_its_bill(routing: Routing) -> None:
@@ -512,8 +598,34 @@ async def test_a_response_cut_at_the_cap_keeps_its_bill(routing: Routing) -> Non
         result = await provider.complete(make_request())
 
     assert not result.ok
-    assert result.usage.output_tokens == 4_000
+    assert result.usage == LLMUsage(input_tokens=1_200, output_tokens=4_000, cached_tokens=0)
     assert result.billed_usd == Decimal("0.5")
+    assert result.paid_attempts == 1
+
+
+async def test_a_bad_answer_and_then_one_cut_at_the_cap_are_both_in_the_sum(
+    routing: Routing,
+) -> None:
+    """The cap still ends the call at once (ADR-070); the answer before it was paid too."""
+    cut = _envelope('{"items": [{"canonical_sen', prompt=1_200, completion=4_000, cost=0.5)
+    cut["choices"][0]["finish_reason"] = "length"
+    replies = [
+        httpx.Response(200, json=_envelope("not json", prompt=1_000, completion=200, cost=0.25)),
+        httpx.Response(200, json=cut),
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert replies == []
+    assert not result.ok
+    assert "4000-token cap" in (result.error or "")
+    assert result.usage == LLMUsage(input_tokens=2_200, output_tokens=4_200, cached_tokens=0)
+    assert result.billed_usd == Decimal("0.75")
+    assert result.paid_attempts == 2
 
 
 async def test_a_5xx_is_retried_and_then_succeeds(routing: Routing) -> None:
@@ -747,6 +859,24 @@ async def test_a_hit_bills_nothing(routing: Routing, cache_root: Path) -> None:
     assert set(stored) == {"v", "content", "model", "provider", "usage"}
 
 
+async def test_a_hit_made_no_request(routing: Routing, cache_root: Path) -> None:
+    """The file of a retried call stores the summed tokens, and no count (ADR-150)."""
+    summed = LLMUsage(input_tokens=2_200, output_tokens=500)
+    inner = FakeProvider(FakeAnswer(content=ANSWER, usage=summed, paid_attempts=2), routing=routing)
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+
+    first = await provider.complete(make_request())
+    hit = await provider.complete(make_request())
+
+    assert first.paid_attempts == 2
+    assert hit.from_cache is True
+    assert hit.paid_attempts == 0
+    assert hit.usage == summed
+    assert provider.cold_cost([hit]) == first.cost_usd
+    stored = json.loads(provider.path(make_request()).read_text(encoding="utf-8"))
+    assert set(stored) == {"v", "content", "model", "provider", "usage"}
+
+
 async def test_the_cache_file_is_sharded_by_the_first_two_characters(
     routing: Routing, cache_root: Path
 ) -> None:
@@ -833,6 +963,38 @@ async def test_the_row_holds_the_bill_and_null_stays_null(
     rows = (await session.execute(select(LLMCall).order_by(LLMCall.id))).scalars().all()
     assert [row.billed_usd for row in rows] == [Decimal("0.00001594"), None]
     assert all(row.cost_usd > 0 for row in rows)
+
+
+async def test_the_row_holds_the_paid_attempts(
+    session: AsyncSession, routing: Routing, cache_root: Path
+) -> None:
+    """One answer, a call summed over three, a call with no answer, and a hit (ADR-150)."""
+    provider = CachedProvider(
+        FakeProvider(
+            [
+                FakeAnswer(content=ANSWER),
+                FakeAnswer(content="", status="error", error="schema", paid_attempts=3),
+                FakeAnswer(
+                    content="",
+                    usage=LLMUsage(),
+                    status="error",
+                    error="ConnectError",
+                    unbilled=True,
+                    paid_attempts=0,
+                ),
+            ],
+            routing=routing,
+        ),
+        routing=routing,
+        root=cache_root,
+    )
+    results = [await provider.complete(make_request(f"post {n}")) for n in (0, 1, 2, 0)]
+
+    await record_calls(session, results, "posts", 42)
+
+    rows = (await session.execute(select(LLMCall).order_by(LLMCall.id))).scalars().all()
+    assert [row.paid_attempts for row in rows] == [1, 3, 0, 0]
+    assert [row.from_cache for row in rows] == [False, False, False, True]
 
 
 async def test_logging_nothing_writes_nothing(session: AsyncSession) -> None:

@@ -180,6 +180,9 @@ class FakeAnswer:
     ``billed_usd`` is what OpenRouter billed. Left out, the bill equals the table cost,
     which is what a right price row gives. ``unbilled`` stands for an answer that carried
     no bill at all.
+
+    ``paid_attempts`` is how many attempts ``usage`` and the bill are summed over. Left
+    out, the reply is one answer.
     """
 
     content: str = "{}"
@@ -190,6 +193,7 @@ class FakeAnswer:
     raises: Exception | None = None
     billed_usd: Decimal | None = None
     unbilled: bool = False
+    paid_attempts: int = 1
 
 
 class FakeProvider:
@@ -256,6 +260,7 @@ class FakeProvider:
             status=answer.status,
             error=answer.error,
             billed_usd=None if answer.unbilled else billed,
+            paid_attempts=answer.paid_attempts,
         )
 
     async def complete_many(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:

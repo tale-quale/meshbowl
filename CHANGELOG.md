@@ -1,5 +1,54 @@
 # Changelog
 
+## 2026-10-07 — A retried call stores the sum of its attempts, in one row
+
+ADR-150, which amends ADR-065 and one assumption of ADR-146. Design in
+`docs/epics/llm-layer.md`, "A retried call counts every attempt". No model was called.
+
+### What changed
+
+- `OpenRouterProvider.complete` sums the tokens and the bills of every counted attempt of
+  a call. A counted attempt is one whose answer reported tokens. Before, the result held
+  the last attempt only, so an answer that was billed and then retried reached neither
+  `llm_calls`, nor `cost_usd`, nor the dollar ceiling.
+- `cost_usd` is the table price of the summed tokens. `billed_usd` is the sum of the
+  bills. It is null when one counted attempt carried no bill, and when there is no counted
+  attempt.
+- `LLMResult` has `paid_attempts`, the number of counted attempts, with a default of 1. A
+  hit in `eval/llm_cache/` reports 0. The cache file and `CACHE_VERSION` did not change.
+- `content`, `provider`, `status` and `error` stay those of the last attempt.
+- `llm_calls` has the column `paid_attempts`, `Integer`, nullable, by migration `0011`.
+  `record_calls` writes it. No stored row was rewritten: an old row holds null.
+- `pipeline/canon.py`, `pipeline/keywords.py`, `pipeline/probe.py`, `cli.py` and
+  `BilledCheck` did not change, and no report has a new line. Each run already charges
+  `cost_usd` of the result, so its ceiling and its cost line get the sum.
+
+### The databases
+
+- `public` is at `0011` by `alembic upgrade head`, and `alembic check` exits 0.
+- `canon_v6.llm_calls` has the column by the one hand statement of "Scratch schemas". Its
+  2,250 rows hold null. No other scratch schema was changed.
+
+### Text and tests
+
+- The epic section lost "Designed, not built". "The shapes", "`llm_calls`", the fourth
+  bullet of "The billed cost", one row of its testing table and the table of "Errors and
+  retries" say what the section says.
+- `tests/test_llm.py`, the table of "Testing of this change": a retried answer is summed,
+  which replaces the test of the bill of the last attempt; three failed answers are
+  summed; an error status adds nothing; a call with no answer has no tokens and a null
+  bill; a missing bill of one attempt gives a null bill, for the first and for the last
+  attempt; a bad answer and then one cut at the cap are both in the sum; a hit reports 0;
+  the row holds the count. The tests of one good answer and of one answer cut at the cap
+  now also assert `paid_attempts == 1`.
+- `tests/test_canon.py`: the ceiling sees the sum. The real `OpenRouterProvider` over a
+  mock transport answers three times at $0.43 each. A `canon run` with a ceiling of $1.00
+  stops after that one call, with a cost of $1.29 and one row with `paid_attempts = 3`.
+- `FakeAnswer` in `tests/conftest.py` has `paid_attempts`, with a default of 1.
+
+789 tests pass, up from 780, and 2 are deselected. `mypy src/meshbowl` exits 0 and both
+ruff checks pass.
+
 ## 2026-10-07 — The project reads its OpenRouter key from its own variable name
 
 ADR-149, which keeps the rule of ADR-138 and replaces its mechanism. Design in

@@ -3,7 +3,7 @@
 Phase 3. One way in and out of every language model this project calls.
 
 Decisions and their reasoning live in `decision-log.md` (ADR-004, ADR-033, ADR-034,
-ADR-037, ADR-065, ADR-067, ADR-146, ADR-147, ADR-149). This file is the design. The canonicalizer that is the
+ADR-037, ADR-065, ADR-067, ADR-146, ADR-147, ADR-149, ADR-150). This file is the design. The canonicalizer that is the
 layer's first caller lives in `canonicalizer.md`.
 
 ---
@@ -62,7 +62,12 @@ class LLMResult:
     status: str = "ok"
     error: str | None = None
     billed_usd: Decimal | None = None   # what OpenRouter billed; a check (ADR-146)
+    paid_attempts: int = 1              # the attempts in the sums (ADR-150)
 ```
+
+`usage`, `cost_usd` and `billed_usd` are sums over the attempts of the call whose answer
+reported tokens, and `paid_attempts` is how many those are. See "A retried call counts
+every attempt".
 
 `LLMResult` carries every column of `llm_calls` except `ref_table`, `ref_id` and
 `created_at`, which only the caller knows — `stage` included, because the row has that
@@ -183,8 +188,14 @@ Without those rows the cache-hit rate is invisible, and "the second run costs no
 becomes a claim nobody can check.
 
 A row holds two costs (ADR-146). `cost_usd` is the table cost. `billed_usd` is what
-OpenRouter billed for the same answer. It is null when the answer carried no bill, and on
+OpenRouter billed for the same answers. It is null when an answer carried no bill, and on
 every row from before migration `0010`. A hit holds 0 in both.
+
+One call makes up to three attempts and still writes one row (ADR-150). The tokens and
+the two costs of the row are sums over the attempts whose answer reported tokens.
+`paid_attempts` is how many those are: 1 for one answer, 0 for a hit and for a call that
+got no answer, and null on every row from before migration `0011`. The status, the error
+and the provider are those of the last attempt.
 
 The provider does not write the row. It returns an `LLMResult` and the caller writes
 it, adding `ref_table` and `ref_id` for the object the call was about — `posts` and the
@@ -306,8 +317,9 @@ field. `OpenRouterProvider` reads it beside the token counts.
 - `LLMResult` gains `billed_usd: Decimal | None = None`.
 - The value is `Decimal(str(cost))` when `cost` is a number that is not below zero and not
   a boolean. Anything else gives `None`. It is never guessed.
-- It is the bill of the same attempt the token counts come from, so the two costs of a
-  row describe the same answer.
+- It is the sum of the bills of the same attempts the token counts are summed over, so
+  the two costs of a row describe the same answers (ADR-150). It is null when one of
+  those attempts carried no bill.
 - A hit in `eval/llm_cache/` reports `billed_usd = 0`, like its `cost_usd`.
 - `llm_calls` gains the column `billed_usd`, `Numeric(12, 8)`, nullable, by migration
   `0010`. `record_calls` writes it. A row from before the migration holds null.
@@ -387,7 +399,7 @@ No test calls a real model.
 | A bad `cached` | Loading the file raises, and names the model |
 | Cached above input | The cost equals the cost with all input cached |
 | The bill reaches the result | A response with `usage.cost` gives that `Decimal`; no field, a string, a boolean and a negative number give `None` |
-| The bill of the last attempt | A failed attempt and then a good one: the result holds the bill of the good one |
+| The bill of a retried call | A failed attempt and then a good one: the result holds the sum of both bills (ADR-150, "A retried answer is summed") |
 | A hit bills nothing | The second `complete` returns `billed_usd == 0` |
 | The row | `record_calls` writes `billed_usd`, and null stays null |
 | The check is quiet | Equal sums, and sums 5% apart, give no pair |
@@ -473,7 +485,7 @@ tokens on any call, and its three calls paid the middle row of Google AI Studio.
 
 ## A retried call counts every attempt
 
-Designed, not built. ADR-150, which amends ADR-065 and one assumption of ADR-146.
+ADR-150, which amends ADR-065 and one assumption of ADR-146.
 
 ### Why
 
@@ -716,6 +728,8 @@ clears the two variables itself.
 | Body is not JSON | Up to 2 retries — a different sample often parses |
 | Body fails the schema | Up to 2 retries |
 | Still failing after retries | One `llm_calls` row with `status='error'` and the message; the caller decides |
+| An attempt that was answered and then retried | Its tokens and its bill stay in the sums of the one row, and `paid_attempts` counts it (ADR-150) |
+| An attempt with no answer: transport error, error status, deadline | It adds nothing to the row |
 | Any failure | Nothing is written to the cache |
 | Ceiling reached | Run stops cleanly, non-zero exit, report says where |
 | Cache file corrupt or unreadable | Treated as a miss, logged at warning, overwritten by the fresh answer |

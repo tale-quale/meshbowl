@@ -779,6 +779,9 @@ class LLMCall(Base):
     #: What OpenRouter billed, beside the table cost above (ADR-146). Null on an answer
     #: with no bill, and on every row from before migration ``0010``.
     billed_usd: Mapped[float | None] = mapped_column(Numeric(12, 8))
+    #: How many attempts the tokens and the two costs above are summed over (ADR-150).
+    #: 0 on a cache hit, and null on every row from before migration ``0011``.
+    paid_attempts: Mapped[int | None] = mapped_column(Integer)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
 
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="ok")

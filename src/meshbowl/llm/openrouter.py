@@ -1,7 +1,8 @@
 """OpenRouter over httpx — implementation #1 of :class:`LLMProvider`.
 
-Design in ``docs/epics/llm-layer.md``, sections "Pinning", "The billed cost" and
-"Errors and retries"; the decisions are ADR-033, ADR-065 and ADR-146.
+Design in ``docs/epics/llm-layer.md``, sections "Pinning", "The billed cost", "A retried
+call counts every attempt" and "Errors and retries"; the decisions are ADR-033, ADR-065,
+ADR-146 and ADR-150.
 
 Everything this module sends is pinned, and each pin exists because the unpinned
 version is quietly wrong:
@@ -20,6 +21,11 @@ version is quietly wrong:
 A failure never raises out of here. After the retries it comes back as an
 :class:`LLMResult` with ``status="error"``, and the caller decides what to do with the
 post it was about.
+
+One call makes up to three attempts, and OpenRouter bills every answer. So the result
+holds the tokens, the table cost and the bill summed over every attempt whose answer
+reported tokens, and ``paid_attempts`` says how many those are (ADR-150). The answer
+text, the provider, the status and the error are those of the last attempt.
 """
 
 from __future__ import annotations
@@ -82,6 +88,15 @@ class _Attempt:
     def ok(self) -> bool:
         return self.error is None
 
+    @property
+    def counted(self) -> bool:
+        """The answer reported tokens, so it was paid for (ADR-150).
+
+        An HTTP error status, a transport error, a deadline and an envelope that is not
+        JSON report none.
+        """
+        return self.usage.input_tokens > 0 or self.usage.output_tokens > 0
+
 
 class OpenRouterProvider:
     """Calls OpenRouter's chat-completions endpoint for one stage at a time.
@@ -122,9 +137,12 @@ class OpenRouterProvider:
 
         attempt = _Attempt(error="no attempt was made")
         attempts = 0
+        counted: list[_Attempt] = []
         for number in range(1, MAX_ATTEMPTS + 1):
             attempt = await self._attempt(stage, request, body)
             attempts = number
+            if attempt.counted:
+                counted.append(attempt)
             if attempt.ok or not attempt.retryable:
                 break
             if number < MAX_ATTEMPTS:
@@ -149,21 +167,25 @@ class OpenRouterProvider:
                 attempts=attempts,
                 error=attempt.error,
             )
+        usage = _summed_usage(counted)
         return LLMResult(
             stage=request.stage,
             content=attempt.content,
-            usage=attempt.usage,
+            usage=usage,
             model=stage.model,
             provider=attempt.provider,
             latency_ms=latency_ms,
             from_cache=False,
             prompt_sha256=digest,
-            cost_usd=self._routing.price(stage.model, attempt.usage),
+            # The price is linear in tokens, so this is the sum of the prices of the
+            # attempts.
+            cost_usd=self._routing.price(stage.model, usage),
             status=OK if attempt.ok else ERROR,
             error=attempt.error,
-            # The bill of the last attempt, like the tokens: the two costs of a row
-            # describe the same answer (ADR-146).
-            billed_usd=attempt.billed_usd,
+            # The bills of the same attempts the tokens are summed over: the two costs
+            # of a row describe the same answers (ADR-146, ADR-150).
+            billed_usd=_summed_bill(counted),
+            paid_attempts=len(counted),
         )
 
     async def complete_many(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:
@@ -337,6 +359,33 @@ def _billed_of(payload: Any) -> Decimal | None:
     if not math.isfinite(cost) or cost < 0:
         return None
     return Decimal(str(cost))
+
+
+def _summed_usage(counted: Sequence[_Attempt]) -> LLMUsage:
+    """The tokens of every counted attempt of one call, each count summed (ADR-150)."""
+    return LLMUsage(
+        input_tokens=sum(attempt.usage.input_tokens for attempt in counted),
+        output_tokens=sum(attempt.usage.output_tokens for attempt in counted),
+        cached_tokens=sum(attempt.usage.cached_tokens for attempt in counted),
+    )
+
+
+def _summed_bill(counted: Sequence[_Attempt]) -> Decimal | None:
+    """The bills of the counted attempts of one call, summed.
+
+    ``None`` when a counted attempt carried no bill, and when there is no counted
+    attempt. The bill is never partly guessed: a sum of the bills that did arrive would
+    read as the whole (ADR-150).
+    """
+    bills = [attempt.billed_usd for attempt in counted]
+    if not bills:
+        return None
+    total = Decimal(0)
+    for bill in bills:
+        if bill is None:
+            return None
+        total += bill
+    return total
 
 
 def _int_or_zero(value: Any) -> int:

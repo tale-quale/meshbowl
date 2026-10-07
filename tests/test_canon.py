@@ -22,6 +22,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete, func, select, text, update
@@ -29,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
 from meshbowl.cli import _print_canon, cmd_canon_run, prepare_schema
+from meshbowl.config import Settings
 from meshbowl.db.models import (
     Channel,
     ChannelAlias,
@@ -44,6 +46,7 @@ from meshbowl.db.models import (
 )
 from meshbowl.llm.base import LLMProvider, LLMRequest, LLMResult, LLMUsage
 from meshbowl.llm.cache import CachedProvider
+from meshbowl.llm.openrouter import OpenRouterProvider
 from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
 from meshbowl.pipeline.canon import (
     SKIP_BAD_ANSWER,
@@ -483,6 +486,56 @@ async def test_failed_calls_alone_can_cross_the_ceiling_and_stop_the_run(
     assert fake.calls == 1
     assert report.failures == 1
     assert (await loaded.execute(select(News))).scalars().all() == []
+
+
+async def test_the_ceiling_sees_every_attempt_of_a_retried_call(loaded: AsyncSession) -> None:
+    """One attempt costs $0.43, under the ceiling. The three of one call cross it (ADR-150).
+
+    The real `OpenRouterProvider` over a mock transport, so the sum under test is the one
+    the provider makes. No model is called.
+    """
+    attempts = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "not json"}}],
+                "provider": "Alibaba",
+                # 10,000,000 * 0.03/1e6 + 1,000,000 * 0.13/1e6 = 0.30 + 0.13
+                "usage": {
+                    "prompt_tokens": 10_000_000,
+                    "completion_tokens": 1_000_000,
+                    "cost": 0.43,
+                },
+            },
+        )
+
+    async def no_sleep(seconds: float) -> None:
+        return None
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://openrouter.test/api/v1"
+    ) as client:
+        provider = OpenRouterProvider(
+            Settings(meshbowl_openrouter_api_key="test"),
+            Routing.load(),
+            client=client,
+            sleep=no_sleep,
+        )
+        report = await canonicalizer(loaded, provider, max_usd=Decimal("1.00"), concurrency=1).run()
+
+    assert attempts == 3
+    assert report.budget_exceeded
+    assert report.called == 1
+    assert report.cost_usd == Decimal("1.29")
+    assert report.billed.billed_usd == Decimal("1.29")
+    row = (await loaded.execute(select(LLMCall))).scalar_one()
+    assert (row.status, row.paid_attempts) == ("error", 3)
+    assert (row.input_tokens, row.output_tokens) == (30_000_000, 3_000_000)
+    assert (row.cost_usd, row.billed_usd) == (Decimal("1.29"), Decimal("1.29"))
 
 
 async def test_a_cached_replay_cannot_trip_the_ceiling(

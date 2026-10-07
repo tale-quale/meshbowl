@@ -114,6 +114,8 @@ class CachedProvider:
                 prompt_sha256=prompt_sha256(request),
                 cost_usd=Decimal(0),
                 billed_usd=Decimal(0),
+                # A hit made no request (ADR-150).
+                paid_attempts=0,
             )
 
         result = await self._inner.complete(request)
