@@ -3,7 +3,7 @@
 Phase 3. One way in and out of every language model this project calls.
 
 Decisions and their reasoning live in `decision-log.md` (ADR-004, ADR-033, ADR-034,
-ADR-037, ADR-065, ADR-067). This file is the design. The canonicalizer that is the
+ADR-037, ADR-065, ADR-067, ADR-146, ADR-147). This file is the design. The canonicalizer that is the
 layer's first caller lives in `canonicalizer.md`.
 
 ---
@@ -204,6 +204,211 @@ to save money on a normal run. It is there for the abnormal one: a prompt edit t
 makes the model verbose, a schema change that triggers retries on every post, a loop
 that re-asks. Twenty cents is the expected bill and a few dollars is the accident worth
 catching.
+
+---
+
+## The billed cost and the cached price
+
+Designed, not built. ADR-146 and ADR-147.
+
+### Why
+
+The price table has one row per model. OpenRouter serves one model through many
+providers, each at its own price. A row can be wrong in three ways, and each was silent:
+
+- a stage lists two providers at two prices, as the three unbuilt stages do (ADR-115);
+- one provider serves the model at several prices, as `google-ai-studio` does for
+  `google/gemini-3.8-flash`;
+- a price changes after the row was written, as in ADR-069.
+
+A fourth cause was found on 2026-10-07. A provider remembers the start of a prompt it saw
+a moment ago, and bills that part at its "cache read" price. This is the provider's own
+prompt cache, not `eval/llm_cache/`. The table had one input price, so the table cost was
+too high for most calls. See "Measured" below.
+
+Two changes answer this. The table cost follows the rule of the bill (ADR-147). The cost
+OpenRouter billed is stored beside it, and a run compares the two (ADR-146). The table
+stays the one source of `cost_usd`, of the dollar ceiling and of `--dry-run`, as ADR-065
+says. The bill is a check, never the source.
+
+### The price row
+
+A row may hold a third number, `cached`: the price of input the provider served from its
+prompt cache, in USD per million tokens.
+
+```yaml
+prices:                                    # USD per million tokens
+  qwen/qwen3.7-flash:              {in: 0.03,  out: 0.13, cached: 0.006}
+```
+
+```
+cached = min(usage.cached_tokens, usage.input_tokens)
+cost   = ((input_tokens - cached) * in + cached * cached_price + output_tokens * out) / 1,000,000
+```
+
+`cached` is optional. A row without it prices cached input at `in`, as before. A `cached`
+that is not a number, or is below zero, fails at load time.
+
+The values are read from the live OpenRouter endpoint list when the change is built, from
+the row of the provider the stage pins. Read on 2026-10-07:
+
+| Model | Provider | `cached` |
+|---|---|---|
+| `qwen/qwen3.7-flash` | Alibaba | 0.006 |
+| `deepseek/deepseek-v4.1-flash` | DeepInfra | 0.0042 |
+| `google/gemini-3.8-flash` | Google AI Studio, the 0.75 / 3.75 row | 0.075 |
+| `anthropic/claude-sonnet-5` | Anthropic | 0.2 |
+| `openai/gpt-5-nano` | OpenAI, the 0.05 / 0.40 row | 0.005 |
+| `qwen/qwen3.8-flash` | Alibaba | read at build |
+| `deepseek/deepseek-v4-flash-0731` | DeepInfra and OpenInference | none: two prices (ADR-115) |
+
+The table holds no "cache write" price. No measured call was charged one.
+
+### The billed cost
+
+Every answer of OpenRouter carries `usage.cost`, in US dollars, with no extra request
+field. `OpenRouterProvider` reads it beside the token counts.
+
+- `LLMResult` gains `billed_usd: Decimal | None = None`.
+- The value is `Decimal(str(cost))` when `cost` is a number that is not below zero and not
+  a boolean. Anything else gives `None`. It is never guessed.
+- It is the bill of the same attempt the token counts come from, so the two costs of a
+  row describe the same answer.
+- A hit in `eval/llm_cache/` reports `billed_usd = 0`, like its `cost_usd`.
+- `llm_calls` gains the column `billed_usd`, `Numeric(12, 8)`, nullable, by migration
+  `0010`. `record_calls` writes it. A row from before the migration holds null.
+- The cache file does not hold the bill, and `CACHE_VERSION` stays. A replay is still
+  free and byte-identical.
+
+### The check
+
+`BilledCheck` lives in `llm/base.py`, beside `CallCounts`. A run feeds it every result it
+charges to the dollar ceiling. It ignores cache hits.
+
+- A **pair** is a model and the provider that answered.
+- For each pair it sums `cost_usd` and `billed_usd` over the results that carry a bill.
+- A pair **differs** when the billed sum is more than 5% away from the table sum, in
+  either direction, or when the table sum is zero and the billed sum is not. The 5% is the
+  constant `BILLED_TOLERANCE`.
+- A result with tokens and no bill is counted as **unbilled**.
+
+`canon run`, `keywords build` and `canon probe` print, after their cost line:
+
+```
+billed $0.1312
+price row differs: deepseek/deepseek-v4.1-flash at DeepInfra, table $0.0358, billed $0.0471 (+31.6%)
+3 paid call(s) carried no billed cost
+```
+
+The first line is always printed: the sum of `billed_usd` of the run. The second is
+printed once per pair that differs, in the order of model and provider. The third is
+printed when the count is above zero. No line changes the exit code.
+
+### What does not change
+
+- The dollar ceiling counts `cost_usd`, from the table. It is now close to the real spend
+  where it was 20% to 80% above it.
+- `--dry-run` prices from character counts with no cached input. It cannot know what a
+  provider will remember, so its estimate is an upper bound.
+- `cold_cost` prices the stored tokens again, by the new rule.
+- Rows written before this change keep their `cost_usd`. A sum over old and new rows mixes
+  two rules. The figures already in `PLAN.md` and `CHANGELOG.md` stay as written.
+- The committed probe file is not rewritten.
+- One row per model stays. A stage with two providers at two prices still has no single
+  right row; the check names the pair that differs.
+
+### Scratch schemas
+
+Alembic migrates `public` only. `canon_v6` gets the column by one hand statement, as it
+got the tables of `0009`:
+
+```sql
+ALTER TABLE canon_v6.llm_calls ADD COLUMN billed_usd NUMERIC(12, 8);
+```
+
+No other scratch schema is changed. A command that calls a model against one of them
+fails at its first `llm_calls` row.
+
+### Errors and edge cases
+
+| Situation | Behaviour |
+|---|---|
+| The answer has no `usage.cost`, or it is not a number | `billed_usd` is null; the run counts the call as unbilled |
+| A failed call with no answer | No tokens and no bill; not in the check |
+| A failed call that was answered, such as one at the token cap | Its tokens and its bill are stored and compared like any other |
+| `cached_tokens` above `input_tokens` | Cached input is capped at the input tokens |
+| Two providers answered for one model | Two pairs, each compared with the same row |
+| A run with cache hits only | `billed $0.0000`, and no other line |
+
+### Testing of this change
+
+No test calls a real model.
+
+| What | How |
+|---|---|
+| The cached price | The six measured calls below as fixtures: each table cost equals its bill |
+| A row without `cached` | Cached input is priced at `in` |
+| A bad `cached` | Loading the file raises, and names the model |
+| Cached above input | The cost equals the cost with all input cached |
+| The bill reaches the result | A response with `usage.cost` gives that `Decimal`; no field, a string, a boolean and a negative number give `None` |
+| The bill of the last attempt | A failed attempt and then a good one: the result holds the bill of the good one |
+| A hit bills nothing | The second `complete` returns `billed_usd == 0` |
+| The row | `record_calls` writes `billed_usd`, and null stays null |
+| The check is quiet | Equal sums, and sums 5% apart, give no pair |
+| The check is loud | A pair above 5%, in each direction, is named with both sums; a zero table sum with a bill is named |
+| Hits are ignored | A hit adds to no pair |
+| Unbilled calls | A result with tokens and no bill is counted; one with no tokens is not |
+| The three reports | Each command prints the `billed` line, the line of a pair that differs, and the unbilled line |
+
+### Measured
+
+2026-10-07, with the project's key, about $0.0015 in total.
+
+Two small calls, one per stage model, with nothing cached:
+
+| Model, provider | In | Out | Billed | Table |
+|---|---|---|---|---|
+| `qwen/qwen3.7-flash`, Alibaba | 22 | 1 | 0.00000079 | 0.00000079 |
+| `google/gemini-3.8-flash`, Google AI Studio | 11 | 110 | 0.00042075 | 0.00042075 |
+
+The Gemini call paid 0.75 in and 3.75 out: the middle row of the three, the one in the
+table.
+
+One prompt of about 2,560 tokens, sent three times to each provider:
+
+| Model, provider | Call | In | Cached | Out | Billed | Table before ADR-147 |
+|---|---|---|---|---|---|---|
+| `qwen/qwen3.7-flash`, Alibaba | 1 | 2,575 | 0 | 1 | 0.00007738 | 0.00007738 |
+| | 2 | 2,575 | 2,560 | 1 | 0.00001594 | 0.00007738 |
+| | 3 | 2,575 | 2,560 | 1 | 0.00001594 | 0.00007738 |
+| `deepseek/deepseek-v4.1-flash`, DeepInfra | 1 | 2,553 | 0 | 2 | 0.00035826 | 0.00035826 |
+| | 2 | 2,553 | 2,432 | 2 | 0.0000279944 | 0.00035826 |
+| | 3 | 2,553 | 2,432 | 2 | 0.0000279944 | 0.00035826 |
+
+The rule of "The price row" gives every billed figure above to the last digit. No call
+reported cache-write tokens.
+
+The paid calls stored in the 17 schemas that hold `llm_calls`, by the table before ADR-147:
+
+| Model, provider | Paid calls | Input tokens | Cached | Table cost |
+|---|---|---|---|---|
+| `qwen/qwen3.7-flash`, Alibaba | 9,720 | 12,794,195 | 5,627,648 (44%) | $0.7342 |
+| `deepseek/deepseek-v4.1-flash`, DeepInfra | 378 | 530,408 | 404,352 (76%) | $0.1241 |
+| `deepseek/deepseek-v4.1-flash`, Sail Research, InferenceNet, Decart | 326 | 607,046 | 471,808 | $0.1746 |
+| `google/gemini-3.8-flash`, Google AI Studio | 50 | 15,434 | 0 | $0.1061 |
+| `deepseek/deepseek-v4-flash-0731`, OpenInference and DeepInfra | 16 | 30,757 | 23,378 | $0.0150 |
+
+By the new rule the first row is about $0.60 and the second about $0.07. The bill of
+these calls was not stored, so these two figures are computed, not read.
+
+### Risks of this change
+
+1. **A price rule the table does not know.** A provider can add a write fee or a tier.
+   The check then names its pair on every run, until the row is corrected.
+2. **Old scratch schemas.** A command that calls a model against one fails at its first
+   `llm_calls` row. Only `canon_v6` is given the column.
+3. **Old and new sums do not compare.** For the same work, a cost from before this change
+   is 20% to 80% above one from after it.
 
 ---
 

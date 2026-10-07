@@ -302,7 +302,7 @@ a pause, is covered by ADR-106.
 
 ### ADR-065 — The LLM cache is a provider decorator, and every call is logged · accepted
 
-**Short:** The LLM cache is a `CachedProvider` decorator; every call writes one `llm_calls` row, cache hits too; only validated answers are cached; prices live in one map keyed by model id. Rejected: a cache inside the provider or inside each stage; the provider's reported cost.
+**Short:** The LLM cache is a `CachedProvider` decorator; every call writes one `llm_calls` row, cache hits too; only validated answers are cached; prices live in one map keyed by model id. Rejected: a cache inside the provider or inside each stage; the provider's reported cost. Amended by ADR-146 and ADR-147: the billed cost is stored beside the table cost as a check, and a price row holds a price for cached input.
 
 `CachedProvider` wraps any `LLMProvider` and satisfies the same Protocol, so the cache is
 composed in at the call site — `CachedProvider(OpenRouterProvider(...))` — rather than
@@ -718,6 +718,80 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 ### ADR-145 — The posts that lose or gain items at a prompt change are not pursued · dropped
 
 **Short:** No work on the 48 posts that stopped producing items between `canon_v2` and `canon_v3`: a prompt change makes the model decide every post again, and each of the last three prompt changes moved 30 to 50 posts each way (48 and 30, 33 and 29, 34 and 45), while the one run with no prompt change moved 0 and 1; of the 1,836 posts with text, 1,288 give items in all six runs, 337 in none and 211 in some, mostly borderline posts of `whackdoor`, `provod` and `exploitex`; `whackdoor/31577` has an item again in `canon_v6`; the numbers are in the canonicalizer epic, the cause of a single flip stays unmeasured, and the event recall of ADR-040 is where a missed event shows; the owner's choice, 2026-10-07. Rejected: a run of the same prompt with the cache off (about $0.17 for the share of flips by chance, which decides nothing by itself); a second try for an empty answer (about 425 more calls per corpus run, more jokes become items, and it reverses ADR-081).
+
+### ADR-146 — The cost OpenRouter billed is stored beside the table cost, and a run names a pair that differs · accepted
+
+**Short:** `llm_calls` gains `billed_usd`, read from `usage.cost` of each answer; `canon run`, `keywords build` and `canon probe` print the billed sum and name every model and provider whose billed sum is more than 5% away from the table sum, and count paid calls with no bill; the table stays the one source of `cost_usd`, of the dollar ceiling and of `--dry-run`; the owner's choice, 2026-10-07. Rejected: one price row per model and provider (more rows to keep by hand, and it sees neither a changed price nor one provider with several prices); no code change, with a written rule that a row is the price of the pinned provider (a wrong row stays silent, as before ADR-069).
+
+Design in `docs/epics/llm-layer.md`, "The billed cost and the cached price". From the
+`## Discovered` entry of 2026-10-04: the price table is keyed by model id, and one model
+id is served at many prices.
+
+**Understanding.**
+
+- Every model call stores two costs: the table cost and the cost OpenRouter billed.
+- It exists because one model has many prices and a price can change, and a wrong price
+  row was silent.
+- It is for the owner reading the cost of a run, and for the cost dashboard of phase 9.
+- The table still drives the dollar ceiling and `--dry-run`. The bill is a check, never
+  the source, so ADR-065 stands.
+- Success: on a normal run the two costs agree and no warning is printed; a wrong row is
+  named on the first run.
+- Not a goal: one price row per provider, a stop on a difference, a rewrite of old rows.
+
+**Measured, 2026-10-07.** Every answer of OpenRouter carries `usage.cost` with no extra
+request field. Of about 10,500 paid calls stored, about 390 ran on a provider or a tier
+that the row may not match, for at most $0.30 of the $1.15 logged. Two small calls, on
+Qwen3.7 Flash at Alibaba and on Gemini 3.8 Flash at Google AI Studio, were billed what
+the table says to the last digit; the Gemini call paid the middle row of its three.
+
+**Assumptions.**
+
+- The row holds the bill of the same attempt its tokens come from.
+- A hit in the project's cache stores a billed cost of 0. The cache files do not change.
+- An answer with no bill stores null, not 0.
+- The pairs are compared over the calls that carry a bill, and cache hits are left out.
+- The lines never change the exit code. The 5% is a constant in code.
+- Rows from before the change hold null and are not rewritten.
+- The committed probe file is not rewritten.
+- Migration `0010` changes `public` only. `canon_v6` gets the column by one hand
+  statement, as after `0009`. No other scratch schema is changed.
+- The design goes into the existing epic `llm-layer.md`.
+
+**Risks.** A provider adds a price rule the table does not know, and its pair is named on
+every run until the row is corrected. A command that calls a model against an old scratch
+schema fails at its first `llm_calls` row.
+
+*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Amends
+ADR-065; follows ADR-115.)*
+
+### ADR-147 — A price row holds the price of cached input, and the table cost follows the rule of the bill · accepted
+
+**Short:** A row of `prices:` may hold a third number, `cached`, and the table cost is fresh input at `in`, input the provider served from its own prompt cache at `cached`, and output at `out`; a row without `cached` prices that input at `in`, as before; `--dry-run` stays an upper bound and old rows are not rewritten; the owner's choice, 2026-10-07. Rejected: leaving the table and naming a pair only when the bill is above it (a row that is too low hides behind the discount, and the logged cost stays 20% to 80% above the real one); leaving the table and comparing only calls with no cached input (7 of 378 calls at DeepInfra, so a run can have nothing to compare).
+
+Without it the check of ADR-146 would name a pair on every run. Measured 2026-10-07: one
+prompt of about 2,560 tokens sent three times to Alibaba and to DeepInfra. The first call
+was billed what the table says. The second and third were billed 4.9 times less at
+Alibaba and 12.8 times less at DeepInfra, and the table cost did not move. The rule of
+this decision gives all six bills to the last digit. In the stored calls 44% of the input
+tokens of Qwen3.7 Flash at Alibaba were cached, and 76% of those of DeepSeek V4.1 Flash at
+DeepInfra: the table says $0.7342 and $0.1241, and the rule gives about $0.60 and $0.07.
+
+**Assumptions.**
+
+- The values of `cached` are read from the live endpoint list at build time, from the row
+  of the pinned provider.
+- The row of `deepseek/deepseek-v4-flash-0731` gets no `cached`: its two providers have
+  two prices (ADR-115).
+- The table holds no cache-write price. No measured call was charged one.
+- Cached input is capped at the input tokens.
+- The figures already written in `PLAN.md` and `CHANGELOG.md` stay.
+
+**Risk.** A cost from before this change is 20% to 80% above one from after it for the
+same work, so sums over old and new rows do not compare.
+
+*(Accepted 2026-10-07, in the same session. Amends ADR-065, which recorded cached tokens
+and did not price them.)*
 
 ## Evaluation
 
