@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.db.models import Facet, FacetValue, TagAlias
@@ -181,26 +182,12 @@ async def test_the_event_type_other_value_reaches_the_database(session: AsyncSes
     assert slug.scalar_one() == "other"
 
 
-async def test_seeding_leaves_the_rows_of_an_old_axis_alone(session: AsyncSession) -> None:
-    """Seeding never deletes, so `domain` stays in a database until ADR-131 removes it."""
-    now = datetime.now(UTC)
-    domain = Facet(key="domain", label_ru="Область", is_multi=True, is_required=True, max_values=3)
-    session.add(domain)
-    await session.flush()
-    session.add(
-        FacetValue(facet_id=domain.id, slug="ai", label_ru="ИИ", created_at=now, updated_at=now)
-    )
-    await session.flush()
-
-    report = await seed_facets(session)
-
-    assert [axis.key for axis in report.axes] == list(AXES)
-    kept = await session.execute(
-        select(Facet.is_multi, Facet.max_values, FacetValue.slug)
-        .join(FacetValue, FacetValue.facet_id == Facet.id)
-        .where(Facet.key == "domain")
-    )
-    assert [tuple(row) for row in kept.all()] == [(True, 3, "ai")]
+@pytest.mark.parametrize("key", ["domain", "industry"])
+async def test_the_database_refuses_an_old_axis(session: AsyncSession, key: str) -> None:
+    """`ck_facets_key` allows the two axes of the file only, since ADR-131."""
+    with pytest.raises(IntegrityError, match="ck_facets_key"):
+        async with session.begin_nested():
+            session.add(Facet(key=key, label_ru="Область", is_multi=True, is_required=True))
 
 
 async def test_an_alias_points_at_the_value_it_names(session: AsyncSession) -> None:

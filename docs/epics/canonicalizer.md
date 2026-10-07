@@ -284,7 +284,7 @@ The model chooses from the live vocabulary. Then code checks the answer, in this
 An axis the model left empty gets the same fallback, at confidence 1.0. Both axes hold one
 value, so nothing is trimmed any more.
 
-### `domain` and `industry` have left the prompt
+### `domain` and `industry` are gone
 
 Until ADR-127 there were four axes. `domain` was required, took up to three values and had
 an `other` value for an item that fitted none of the twelve tech areas (ADR-064).
@@ -297,11 +297,15 @@ What is built now:
 
 - The prompt, the schema and the gate know two axes. `AXIS_KEYS` is `event_type` and `geo`.
 - `configs/facets.yaml` holds those two axes and no `domain` alias.
-- The rows of the two old axes stay in every database: `facets`, `facet_values`,
-  `tag_aliases`, the `news_facets` rows of items written before, and their proposals.
-  `facets seed` never deletes, and `load_vocabulary` reads only the axes of `AXIS_KEYS`, so
-  the old rows reach no prompt and no new item. `ck_facets_key` still allows the four keys.
-- A migration deletes them after the owner has accepted the groups (ADR-131).
+- Migration `0008` deleted the rows of the two old axes, after the owner accepted the
+  groups (ADR-131): the two `facets` rows, and by cascade their `facet_values`,
+  `tag_aliases`, `news_facets` rows and proposals. `ck_facets_key` allows `event_type` and
+  `geo` only, so a database cannot hold an old axis.
+- A scratch schema is not migrated. One made before `0008` keeps its old rows, and
+  `load_vocabulary` reads only the axes of `AXIS_KEYS`, so they reach no prompt and no new
+  item.
+- The downgrade creates the two axes again, empty. The old code then fills them from the
+  cached answers; `keywords-and-groups.md`, "Step 3", has the price of going back.
 
 No post is dropped for lack of a subject, as before. An item with no fitting keyword is
 kept with no keyword, and the run counts it.
@@ -628,7 +632,7 @@ responses.
 | The vocabulary gate | An answer naming the event type `rumour` becomes `event_type=other`, with the model's confidence, plus one `tag_candidates` row |
 | Aliases run first | An answer naming `запуск` becomes `release` and proposes nothing |
 | Axis fallbacks | One test per axis: unknown `geo` becomes `global`, unknown `event_type` becomes `other`. An axis left empty falls back at confidence 1.0 |
-| The old axes are not read | A database that still holds a `domain` row: the vocabulary snapshot has two axes, the prompt does not name `domain`, and no item gets a value of it. `facets seed` leaves the row alone |
+| The old axes are gone | The database refuses a `facets` row with the key `domain` or `industry`. Migration `0008`, on a database filled at `0007`: no row of the two axes is left in any table, the rows of `event_type` and the item stay, and the downgrade brings the two axes back, empty |
 | Counts do not drift | Run twice; assert `item_count` and `channel_count` are unchanged |
 | A stale candidate is cleaned | Change the fake answer so a proposal disappears; assert the pending row goes |
 | A decided candidate survives | Mark one `rejected`, re-run, assert it is still there |
@@ -796,7 +800,7 @@ settings of the `probe_deepseek41` arm. One second call per post, never a third.
 **The rule.** The second answer replaces the first only when its call succeeded, it parsed,
 it has at least one item and no item has a fragment mismatch. In every other case the first
 answer is written exactly as today, null fragment included. The post is written once, with
-the answer that won; the report's items, `domain=other` and counters come from that answer.
+the answer that won; the report's items, keyword numbers and counters come from that answer.
 
 **In the window.** A second call takes a slot of the sliding window like any call, so
 `--concurrency` still bounds the requests in flight. The post is not written until its

@@ -133,10 +133,9 @@ async def load_vocabulary(session: AsyncSession) -> VocabularySnapshot:
 
     Axes come back in ``AXIS_KEYS`` order rather than in ``facets.id`` order, so the
     prompt does not depend on which database seeded first. An axis that is not in
-    ``AXIS_KEYS`` is not read: the rows of ``domain`` and ``industry`` stay in the
-    database until ADR-131 and reach no prompt. Values keep their id order,
-    which is the order ``configs/facets.yaml`` lists them in — that is how ``other``
-    ends up last, where it reads as the escape hatch it is.
+    ``AXIS_KEYS`` is not read. Values keep their id order, which is the order
+    ``configs/facets.yaml`` lists them in — that is how ``other`` ends up last, where it
+    reads as the escape hatch it is.
 
     Inactive values are left out on purpose. Naming a deactivated value has to miss the
     lookup, so it produces the axis fallback and a proposal instead of a silent write.

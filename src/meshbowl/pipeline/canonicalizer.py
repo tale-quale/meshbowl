@@ -56,8 +56,8 @@ EVENT_TYPE = "event_type"
 GEO = "geo"
 
 #: The two axes, in prompt order, each with one value per item. ``domain`` and
-#: ``industry`` left the prompt for keywords (ADR-125, ADR-127). Their rows stay in the
-#: database, and ``ck_facets_key`` still allows them, until ADR-131.
+#: ``industry`` left the prompt for keywords (ADR-125, ADR-127), and migration ``0008``
+#: deleted their rows (ADR-131). ``ck_facets_key`` allows these two keys only.
 AXIS_KEYS = (EVENT_TYPE, GEO)
 
 #: What an unknown value becomes, per axis. ``None`` drops the value, which only an

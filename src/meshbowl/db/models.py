@@ -38,7 +38,7 @@ from meshbowl.config import EMBEDDING_DIM
 from meshbowl.db.base import Base, TimestampMixin
 
 CHANNEL_ROLES = ("news", "corporate", "forwarder", "community", "mixed")
-FACET_KEYS = ("domain", "industry", "event_type", "geo")
+FACET_KEYS = ("event_type", "geo")
 AGE_BUCKETS = ("1h", "6h", "24h", "72h")
 PERIODS = ("day", "week")
 
@@ -254,7 +254,7 @@ class PostMetric(Base):
 
 
 class Facet(Base):
-    """A classification axis: domain, industry, event_type, geo."""
+    """A classification axis: event_type, geo."""
 
     __tablename__ = "facets"
 
@@ -604,8 +604,9 @@ class Topic(Base, TimestampMixin):
     title_ru: Mapped[str] = mapped_column(Text, nullable=False)
     description_ru: Mapped[str | None] = mapped_column(Text)
     lang: Mapped[str] = mapped_column(String(8), nullable=False, default="ru")
-    # e.g. {"domain": ["ai"], "industry": ["medicine"]} -- the filter path of query
-    # resolution. The vector path always runs alongside it (ADR-024).
+    # e.g. {"event_type": ["release"], "geo": ["ru"]} -- the filter path of query
+    # resolution. The vector path always runs alongside it (ADR-024). The subject of a
+    # topic is not an axis any more: phase 6 ties it to keywords (ADR-129, ADR-137).
     facet_filter: Mapped[dict[str, list[str]] | None] = mapped_column(JSONB)
     min_confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
     is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

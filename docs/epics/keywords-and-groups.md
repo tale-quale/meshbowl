@@ -260,8 +260,8 @@ of ADR-110.
   with no keyword, the second tries started for keywords, and items left with Latin
   keywords only. The schema-total line gains keywords per item.
 - `configs/facets.yaml` loses the two axes and the `domain` aliases.
-- The rows of the old axes stay in every database for now. Nothing new is written to
-  them. Step 3 deletes them.
+- The rows of the old axes stayed in the database until step 3 deleted them. Nothing new
+  was written to them in between.
 
 **Built, 2026-10-06.** The pass output of `canon run`, with numbers that show the format
 only:
@@ -588,6 +588,10 @@ ADR-131.
 **Going back.** A post canonicalized before step 1 has its old answer in the cache, so
 the old code fills the old axes again for free. A post first canonicalized after step 1
 has no such answer and costs about $0.10 per 1,000 posts. `canon_v5` is never touched.
+
+**Built, 2026-10-07.** Migration `0008`. Only `public` is migrated: a scratch schema keeps
+the rows it has, and nothing reads them. The counts of the deleted rows and the numbers of
+the `kod_ru` run are in `CHANGELOG.md`.
 
 ---
 

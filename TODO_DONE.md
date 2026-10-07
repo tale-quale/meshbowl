@@ -1377,3 +1377,26 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Status, 2026-10-06:** the file is `eval/groups/canon_v6_2026-10-06.md`, the numbers are
   in `CHANGELOG.md`, and no stop rule fired. The owner said yes on 2026-10-06.
 
+- [x] **[phase 3]** After the owner's yes: the old axes are deleted, and `kod_ru` gets
+  keywords and groups (ADR-131). Only after a yes on the item above. Design:
+  `docs/epics/keywords-and-groups.md`, "Step 3 — after the yes".
+  - migration `0008` deletes the `facets` rows `domain` and `industry`; their values,
+    aliases, item assignments and proposals go by cascade. It narrows `ck_facets_key`, and
+    `FACET_KEYS` in `db/models.py` follows. The downgrade creates the two rows again, empty
+  - before the upgrade, count in `public` the rows that will go, per table, and record them
+  - `alembic upgrade head` on `public`, then `canon run --channel kod_ru --refresh
+    --max-usd 0.25`, `embed run` and `keywords build`, all in `public`. Never without
+    `--channel kod_ru`: the other 13 channels of `public` are not canonicalized and stay so
+    (ADR-099). If the run reports a failed call, the same `canon run` again
+  - a failed check of `keywords build` on `public` is recorded and is not a stop: 164 items
+    of one channel are too few for groups
+  - `docs/epics/canonicalizer.md`, the comment on `Topic.facet_filter` and any other text
+    that still names the old axes as live are brought up to date. The decision log is not
+    rewritten
+  - record in `CHANGELOG.md`: the deleted rows, items before and after, keywords per item,
+    second tries by reason, cost, and the report of the build
+  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
+  live, `uv run alembic check` exits 0, `public` is at `0008`, the last `canon run` reports
+  no failed call, every item of `public` has a vector, and the numbers are in
+  `CHANGELOG.md`.
+

@@ -1,5 +1,93 @@
 # Changelog
 
+## 2026-10-07 — The old axes are deleted, and `kod_ru` has keywords and groups
+
+ADR-131. Design in `docs/epics/keywords-and-groups.md`, "Step 3 — after the yes". The
+owner said yes to the groups on 2026-10-06, so the axes `domain` and `industry` are gone
+from `public`, and the one live channel is on the prompt with keywords.
+
+### The migration
+
+`0008` deletes the two `facets` rows, and everything below them goes by the cascades of
+`0001`. It narrows `ck_facets_key` to `event_type` and `geo`, and `FACET_KEYS` in
+`db/models.py` follows. The downgrade creates the two rows again, empty. Only `public` is
+migrated: a scratch schema keeps its rows.
+
+Counted in `public` before `alembic upgrade head`, and again after it:
+
+| Table | Rows of `domain` | Rows of `industry` | All rows before | All rows after |
+|---|---|---|---|---|
+| `facets` | 1 | 1 | 4 | 2 |
+| `facet_values` | 13 | 10 | 39 | 16 |
+| `tag_aliases` | 9 | 0 | 15 | 6 |
+| `news_facets` | 221 | 6 | 545 | 318 |
+| `tag_candidates` | 6 | 0 | 12 | 6 |
+| `tag_candidate_items` | 11 | 0 | 20 | 9 |
+
+Each difference is exactly the rows of the two axes. No proposal of another axis pointed
+at a deleted value. No `topics` row has a `facet_filter`. `news` kept its 159 items.
+
+### The runs in `public`
+
+The key was checked before each command that can call a model: it ends with `8c8`.
+
+| Command | Result |
+|---|---|
+| `alembic upgrade head` | `0007` to `0008`; `alembic check` exits 0 |
+| `canon run --channel kod_ru --refresh --max-usd 0.25` | 123 posts, 151 items, no failed call, $0.0125, 64 s |
+| `embed run` | 151 embedded on `cpu`, 59 s, 2.5 items a second |
+| `keywords build` | 3 groups, two checks failed, exit code 1, $0.0000 |
+
+The pass output of the one `canon run`:
+
+```
+123 post(s): 126 called, 8 cached, 151 items (1.23 per post)
+keywords: 5.55 per item, 0 items with none; fragment mismatches: 0 (100.0% verified); dropped entities: 0
+second try: 11 posts (0 for language, 10 for keywords), 11 accepted; 0 sentences still not Russian, 0 items left with Latin keywords only
+schema total: 151 items, 100.0% verified, 5.55 keywords per item
+4 stale pending tag candidate(s) removed
+```
+
+- **Items:** 159 before, **151** after, from 114 posts (111 before). Every item carries
+  `event_type` and `geo`, and no other axis.
+- **Keywords:** 5.55 per item, 838 assignments of 482 different keywords. No item has none.
+- **Second tries:** 11 posts, all 11 accepted. 10 were for keywords and 0 for language.
+  The line does not print the quote reason; one post can have several reasons.
+- **No failed call.** The provider answered one first call with HTTP 429; it was retried
+  once and succeeded. So there was no second `canon run`.
+- **Cost:** $0.0125 in `llm_calls`: 115 first calls for $0.0092, 8 from the cache for
+  nothing, 11 second calls on DeepSeek for $0.0033.
+- **Vectors:** `schema total: 151 items, 151 with a vector, 0 on another model`.
+
+The report of the build:
+
+```
+keywords: 482 in use, 0 deleted, 482 embedded on cpu, 91s
+groups: 3 at cut 0.65, 10 of 51 head keywords inside, 20 more joined, 0 names used twice
+items: 151 with keywords; with a group 39.7% FAILED; largest main group 17.9% ok; 3 groups FAILED
+model calls: 3 for $0.0000, 0 names from the cache
+```
+
+Two checks failed, as the design expected for 151 items of one channel: 39.7% of items
+have a group (the bar is 85%), and there are 3 groups (the bar is 8). That is recorded and
+is not a stop. The three groups are «Мобильная связь и телеком» (30 items),
+«Кибербезопасность» (21) and «Рынок и цены» (17). The three naming calls cost $0.000017.
+
+### Text and tests
+
+- `docs/epics/canonicalizer.md`, `docs/epics/embedder.md`, `configs/facets.yaml` and the
+  comments in `db/models.py`, `pipeline/canon.py` and `pipeline/canonicalizer.py` no longer
+  describe the old axes as live. The comment on `Topic.facet_filter` gives an example with
+  the two axes that are left.
+- Two tests are gone, because they stored a `domain` row and the database now refuses it:
+  the old axes reaching no prompt, and seeding leaving an old axis alone.
+- New: the database refuses a `facets` row with the key `domain` or `industry`. Migration
+  `0008` on a database filled at `0007`: no row of the two axes is left in any table, the
+  rows of `event_type` and the item stay, a proposal that pointed at a deleted value keeps
+  its row, and the downgrade brings the two axes back, empty.
+
+665 tests pass, and 2 are deselected.
+
 ## 2026-10-06 — The owner accepted the groups of `canon_v6`
 
 ADR-130. The owner read `eval/groups/canon_v6_2026-10-06.md` and said **yes**. So step 3

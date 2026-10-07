@@ -38,7 +38,6 @@ from meshbowl.db.models import (
     Keyword,
     LLMCall,
     News,
-    NewsFacet,
     NewsKeyword,
     Post,
     TagCandidate,
@@ -1364,42 +1363,6 @@ async def test_the_vocabulary_snapshot_carries_the_axes_in_prompt_order(
     assert (first.slug, first.label_en) == ("release", "Release or launch")
     assert event_type.resolve("запуск") is not None
     assert event_type.resolve("запуск") == event_type.resolve("release")
-
-
-async def test_the_rows_of_an_old_axis_reach_no_prompt_and_no_item(
-    loaded: AsyncSession, tmp_path: Path
-) -> None:
-    """`domain` and `industry` stay in a database until ADR-131, and nothing reads them."""
-    now = datetime.now(UTC)
-    domain = Facet(key="domain", label_ru="Область", is_multi=True, is_required=True, max_values=3)
-    loaded.add(domain)
-    await loaded.flush()
-    loaded.add(
-        FacetValue(
-            facet_id=domain.id,
-            slug="ai",
-            label_ru="ИИ",
-            label_en="AI",
-            created_at=now,
-            updated_at=now,
-        )
-    )
-    await loaded.flush()
-
-    vocabulary = await load_vocabulary(loaded)
-    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
-    await canonicalizer(loaded, cached(fake, tmp_path)).run(limit=1)
-
-    assert [axis.key for axis in vocabulary.axes] == ["event_type", "geo"]
-    assert "domain" not in fake.requests[0].system
-    assert "- ai: AI" not in fake.requests[0].system
-    written = await loaded.execute(
-        select(func.count())
-        .select_from(NewsFacet)
-        .join(FacetValue, FacetValue.id == NewsFacet.facet_value_id)
-        .where(FacetValue.facet_id == domain.id)
-    )
-    assert written.scalar_one() == 0
 
 
 async def test_an_inactive_value_misses_the_lookup_and_becomes_a_proposal(

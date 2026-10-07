@@ -42,8 +42,10 @@ The plan's old limit, "one channel", came from a time when canonicalizing was un
 
 The canonical sentence, and nothing else (ADR-016). Not the raw post, not the fragment.
 
-- **Every item gets a vector**, `domain=other` included (ADR-102). Whether clustering uses
-  those items is a phase 5 question, and leaving them out here would decide it early.
+- **Every item gets a vector**, whatever its subject (ADR-102). When this was decided,
+  that meant the items with `domain=other`; the axis is gone since ADR-131, and it now
+  means the items with no group. Whether clustering uses those items is a phase 5
+  question, and leaving them out here would decide it early.
 - **No instruction text.** The model accepts an optional task hint in front of the text.
   It is not used (ADR-102). Phase 5 may measure a hint; the label rule below keeps that
   safe. Since ADR-129 `Embedder.embed` takes an optional instruction, and `embed run`

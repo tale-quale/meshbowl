@@ -11,8 +11,8 @@
 # Two axes are left. The subjects of an item are free keywords that the model writes,
 # with computed groups above them. Nobody keeps that list by hand, and it is not in
 # this file (ADR-125, `docs/epics/keywords-and-groups.md`). The axes `domain` and
-# `industry` left this file with that change. Seeding never deletes, so their rows
-# stay in a database until ADR-131 removes them.
+# `industry` left this file with that change, and migration `0008` deleted their rows
+# (ADR-131).
 
 version: 1
 lang: ru
