@@ -450,6 +450,141 @@ tokens on any call, and its three calls paid the middle row of Google AI Studio.
 
 ---
 
+## A retried call counts every attempt
+
+Designed, not built. ADR-150, which amends ADR-065 and one assumption of ADR-146.
+
+### Why
+
+One call makes up to three attempts, and an attempt is one request to OpenRouter. An
+answer that is not JSON, that fails the schema or that has no message content is tried
+again. OpenRouter bills each of those answers. `OpenRouterProvider.complete` kept the
+tokens and the bill of the last attempt only, so the earlier ones reached neither
+`llm_calls`, nor `cost_usd`, nor the dollar ceiling.
+
+The ceiling exists for the abnormal run, and "The dollar ceiling" names a schema change
+that triggers retries on every post. In that run every call pays three times and the
+ceiling saw one third of it.
+
+### The rule
+
+A **counted attempt** is one whose answer reported tokens: input or output above zero.
+An attempt that ended in an HTTP error status, a transport error, a deadline or an
+envelope that is not JSON reported none, and adds nothing.
+
+The result of a call holds the sum over its counted attempts:
+
+- `usage`: input, output and cached tokens, each summed.
+- `cost_usd`: the table price of the summed tokens. The price is linear in tokens, so
+  this is the sum of the prices of the attempts.
+- `billed_usd`: the sum of the bills. It is null when a counted attempt carried no bill,
+  and when there is no counted attempt. The bill is never partly guessed.
+- `paid_attempts`: the number of counted attempts.
+
+`content`, `provider`, `status` and `error` stay those of the last attempt.
+`latency_ms` is the whole call, as before.
+
+The two costs of a row still describe the same answers, which is what ADR-146 assumed of
+one answer.
+
+### The shapes
+
+- `LLMResult` gains `paid_attempts: int = 1`. A result built without it describes one
+  answer.
+- `llm_calls` gains the column `paid_attempts`, `Integer`, nullable, by migration `0011`.
+  `record_calls` writes it. A row from before the migration holds null: how many attempts
+  it had is not known.
+- A hit in `eval/llm_cache/` reports `paid_attempts = 0`: it made no request.
+- The name is not `attempts`. The log line `llm_call_failed` already uses that word for
+  every attempt made, an HTTP 429 included (ADR-080).
+
+### What does not change
+
+- One call writes one `llm_calls` row (ADR-065).
+- `canon run`, `keywords build` and `canon probe`. Each charges the ceiling with
+  `cost_usd` of the result and feeds the result to its `BilledCheck`, so the ceiling, the
+  cost line and the billed check get the sum with no change there. No line is added to a
+  report.
+- `BilledCheck`. A result with tokens and a null bill is counted as unbilled, as before.
+- The cache file and `CACHE_VERSION`. The file stores the tokens of the result, so the
+  file of a retried call stores the sum, and a later hit reports that sum with
+  `paid_attempts = 0`. `cold_cost` then gives what the call cost cold.
+- A response truncated at the cap is still not retried (ADR-070).
+- The log lines `llm_retry` and `llm_call_failed`.
+- No stored row is rewritten.
+
+### Scratch schemas
+
+Alembic migrates `public` only. `canon_v6` gets the column by one hand statement, as
+after `0010`:
+
+```sql
+ALTER TABLE canon_v6.llm_calls ADD COLUMN paid_attempts INTEGER;
+```
+
+No other scratch schema is changed. The other 15 lack `billed_usd` already, so a command
+against one of them is refused at its start (ADR-148).
+
+### Errors and edge cases
+
+| Situation | Behaviour |
+|---|---|
+| One good answer | Stored as before, with `paid_attempts = 1` |
+| A bad answer, then a good one | Tokens, table cost and bill of both; `paid_attempts = 2`; status `ok` |
+| Three bad answers | The sum of the three; `paid_attempts = 3`; status `error` with the last message |
+| An HTTP 429 or 5xx, then a good answer | Tokens and bill of the one answer; `paid_attempts = 1` |
+| No attempt was answered | No tokens, a null bill, `paid_attempts = 0` |
+| A bad answer, then one truncated at the cap | The sum of both; `paid_attempts = 2`; the cap error |
+| A counted attempt with no bill | `billed_usd` is null, and the run counts the call as unbilled |
+| Two attempts answered by two providers | The row names the provider of the last one, and its pair takes both sums |
+
+### Testing of this change
+
+No test calls a real model.
+
+| What | How |
+|---|---|
+| A retried answer is summed | An answer that is not JSON and then a good one, each with tokens and a bill: the result holds both sums, `cost_usd` is the price of the summed tokens, `paid_attempts` is 2 and the content is the good one |
+| A call that fails is summed | Three answers that fail the schema: the sum of the three, `paid_attempts` 3, status `error` |
+| An error status adds nothing | A 5xx and then a good answer: the tokens and the bill of one answer, `paid_attempts` 1 |
+| No answer at all | Three transport errors: zero tokens, a null bill, `paid_attempts` 0 |
+| A missing bill is not guessed | Two counted attempts, one without `usage.cost`: `billed_usd` is null |
+| One attempt is unchanged | A good answer, and one truncated at the cap: `paid_attempts` 1, tokens and bill as before |
+| A hit made no request | The second `complete` returns `paid_attempts == 0` |
+| The row | `record_calls` writes `paid_attempts` |
+| The ceiling sees the sum | A run whose provider returns a result summed over three attempts charges all of it |
+
+The test "The bill of the last attempt" of the section above is replaced by the first row
+here.
+
+### Measured
+
+2026-10-07, from the 17 schemas that hold `llm_calls`, with no model call.
+
+| Outcome of a paid call | Calls | Table cost |
+|---|---|---|
+| `ok` | 10,402 | $1.0617 |
+| Error: truncated at the cap, one attempt | 81 | $0.0802 |
+| Error: not JSON, three attempts | 7 | $0.0121 |
+| Error: no answer (17 failed name lookups, 1 read error) | 18 | $0 |
+
+The 7 calls that failed three times are all in `sail_research`, the trial of a provider
+that no stage pins. They hide 14 attempts, about $0.02. No call of the pinned providers
+failed in this way. How many calls failed once and then passed is not known: only the
+log line `llm_retry` named them, and it was not kept.
+
+### Risks of this change
+
+1. **Averages move.** The tokens of a retried row describe several answers, so a mean
+   per row is above the mean per answer. `paid_attempts` says which rows.
+2. **Some billed attempts stay invisible.** An attempt cut off at its deadline may still
+   be billed. No answer arrives, so no tokens are seen. Only the account page of
+   OpenRouter shows that money.
+3. **Old and new sums differ.** An old row lacks its earlier attempts and cannot be
+   repaired. By the count above the difference is small.
+
+---
+
 ## The key
 
 ADR-149, which keeps the rule of ADR-138 and replaces its mechanism.

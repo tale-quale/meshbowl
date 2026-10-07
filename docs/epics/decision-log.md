@@ -302,7 +302,7 @@ a pause, is covered by ADR-106.
 
 ### ADR-065 — The LLM cache is a provider decorator, and every call is logged · accepted
 
-**Short:** The LLM cache is a `CachedProvider` decorator; every call writes one `llm_calls` row, cache hits too; only validated answers are cached; prices live in one map keyed by model id. Rejected: a cache inside the provider or inside each stage; the provider's reported cost. Amended by ADR-146 and ADR-147: the billed cost is stored beside the table cost as a check, and a price row holds a price for cached input.
+**Short:** The LLM cache is a `CachedProvider` decorator; every call writes one `llm_calls` row, cache hits too; only validated answers are cached; prices live in one map keyed by model id. Rejected: a cache inside the provider or inside each stage; the provider's reported cost. Amended by ADR-146 and ADR-147: the billed cost is stored beside the table cost as a check, and a price row holds a price for cached input. Amended by ADR-150: the one row of a retried call holds the sum of its attempts.
 
 ### ADR-066 — A canonicalization run is concurrent, capped in dollars, and replaces per post · accepted
 
@@ -687,7 +687,7 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 ### ADR-146 — The cost OpenRouter billed is stored beside the table cost, and a run names a pair that differs · accepted
 
-**Short:** `llm_calls` gains `billed_usd`, read from `usage.cost` of each answer; `canon run`, `keywords build` and `canon probe` print the billed sum and name every model and provider whose billed sum is more than 5% away from the table sum, and count paid calls with no bill; the table stays the one source of `cost_usd`, of the dollar ceiling and of `--dry-run`; the owner's choice, 2026-10-07. Rejected: one price row per model and provider (more rows to keep by hand, and it sees neither a changed price nor one provider with several prices); no code change, with a written rule that a row is the price of the pinned provider (a wrong row stays silent, as before ADR-069).
+**Short:** `llm_calls` gains `billed_usd`, read from `usage.cost` of each answer; `canon run`, `keywords build` and `canon probe` print the billed sum and name every model and provider whose billed sum is more than 5% away from the table sum, and count paid calls with no bill; the table stays the one source of `cost_usd`, of the dollar ceiling and of `--dry-run`; the owner's choice, 2026-10-07. Rejected: one price row per model and provider (more rows to keep by hand, and it sees neither a changed price nor one provider with several prices); no code change, with a written rule that a row is the price of the pinned provider (a wrong row stays silent, as before ADR-069). Amended by ADR-150: the bill of a row is the sum over the attempts its tokens come from, not the bill of the last attempt.
 
 Design in `docs/epics/llm-layer.md`, "The billed cost and the cached price". From the
 `## Discovered` entry of 2026-10-04: the price table is keyed by model id, and one model
@@ -766,6 +766,54 @@ and did not price them.)*
 ### ADR-149 — The project reads its OpenRouter key from its own variable name · accepted
 
 **Short:** `Settings` takes the key only from `MESHBOWL_OPENROUTER_API_KEY`; the field itself is renamed to `meshbowl_openrouter_api_key`, so `OPENROUTER_API_KEY` is read neither from the shell nor from `.env`; `build_llm_provider` stops a command with one line when the key is empty, before anything else, a dry run and a cache replay included; the line in `.env` and `.env.example` gets the new name; the rule of `CLAUDE.md` keeps "the project's key only, it ends with `8c8`" and loses the step that clears the shell variable; the owner's choice, 2026-10-07. Rejected: `.env` wins over the shell for the key only (unusual behaviour, and the key can no longer be swapped from the shell for one run); `.env` wins for every setting (the `app` service of `docker-compose.yml` sets `POSTGRES_HOST` and `REDIS_URL` through the environment); nothing changes in the code (a command the owner starts by hand pays from the key of Jev with no sign, and one forgotten line does the same in a session); the field keeps its name and gains an alias (measured: with `populate_by_name` the shell variable `OPENROUTER_API_KEY` is still read, and without it `Settings(openrouter_api_key=...)` drops the argument with no error).
+
+### ADR-150 — A retried call stores the sum of its attempts, in one row · accepted
+
+**Short:** The result of a call holds the tokens, the table cost and the bill summed over every attempt whose answer reported tokens, so `llm_calls`, the cost line and the dollar ceiling count them all; one call still writes one row, and the new column `paid_attempts` says how many attempts are in the sum; the answer text, the provider and the error stay those of the last attempt; old rows are not rewritten; the owner's choice, 2026-10-07. Rejected: one row per attempt, with a status `retried` (every row would describe one real answer, but "one row per call" ends, three commands must charge and store the extra rows, and a query that counts rows as calls must skip them); no change (the measured loss is about $0.02 of $1.15, but the ceiling stays blind in a run where every call is retried, the run it was built for).
+
+Design in `docs/epics/llm-layer.md`, "A retried call counts every attempt". From the
+`## Discovered` entry of 2026-10-07: `OpenRouterProvider.complete` kept the usage of the
+last attempt only.
+
+**Understanding.**
+
+- A call that is retried counts all its attempts, not only the last one.
+- It exists because OpenRouter bills every answer, and the dollar ceiling must see that
+  money.
+- It is for the owner reading the cost of a run, and for the cost dashboard of phase 9.
+- One call still writes one `llm_calls` row, so ADR-065 stands.
+- Success: after a retried call the row, the cost line and the ceiling hold the sum; a
+  call with one attempt is stored as before.
+- Not a goal: a row per attempt, a new line in a report, a rewrite of old rows.
+
+**Measured, 2026-10-07.** Of about 10,500 paid calls stored in 17 schemas, 7 failed three
+times with an answer that was not JSON. They hide 14 attempts, about $0.02 against $1.15
+logged, and all 7 are in `sail_research`, the trial of a provider no stage pins. The
+calls that failed once and then passed cannot be counted: only a log line named them.
+
+**Assumptions.**
+
+- The column is `paid_attempts`, not `attempts`: the log line `llm_call_failed` uses that
+  word for every attempt made, an HTTP error included (ADR-080).
+- An attempt counts when its answer reported tokens. An HTTP error status, a transport
+  error and a deadline add nothing.
+- The table cost is the price of the summed tokens.
+- The bill of a row is null when one counted attempt carried no bill. The run counts the
+  call as unbilled, as ADR-146 says.
+- A hit in the project's cache stores `paid_attempts = 0`. Old rows hold null.
+- The cache file keeps its format. It stores the summed tokens of a retried call, and a
+  later hit reports that sum.
+- The three commands and `BilledCheck` are not changed. No report gains a line.
+- Migration `0011` changes `public` only. `canon_v6` gets the column by one hand
+  statement, as after `0010`. The other 15 scratch schemas are refused already (ADR-148).
+- The design goes into the existing epic `llm-layer.md`.
+
+**Risks.** The tokens of a retried row describe several answers, so a mean per row moves
+up. An attempt cut off at its deadline may be billed and is still not seen. An old row
+lacks its earlier attempts and cannot be repaired.
+
+*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Amends
+ADR-065, and the assumption of ADR-146 that a row holds the bill of one attempt.)*
 
 ## Evaluation
 
