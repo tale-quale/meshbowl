@@ -66,6 +66,29 @@
   **Done when:** no pair differs, each of the nine calls carries a bill, the numbers are
   in `CHANGELOG.md` and in the epic, and the four checks of `CLAUDE.md` pass.
 
+- [ ] **[phase 3]** A command refuses a scratch schema that is out of date (ADR-148). It
+  waits on no other item. Design: `docs/epics/frozen-corpus.md`, "An out-of-date scratch
+  schema".
+  - `cli.py`: `prepare_schema` checks a schema that already has `posts`, by the rule of
+    that section, and stops with the line of that section. A schema with no `posts` is
+    created as before. The docstring says what the check is for. No call site changes
+  - no flag, no migration, and no schema is changed or deleted
+  - tests: the table of that section, in `tests/test_corpus.py`
+  - a live check that calls no model:
+    `uv run python -m meshbowl.cli canon export --schema canon_v5 --out <a temp file>`
+    exits 1, prints the line and writes no file; the same command on `canon_v6` exits 0,
+    and its file is deleted after
+  - the epics: the section loses "Designed, not built". In
+    `docs/epics/keywords-and-groups.md` the bullet "A scratch schema with no
+    `keyword_parents` does not fail at step 7" and the row "A scratch schema has no
+    `keyword_parents`" say that the build is refused at its start. In
+    `docs/epics/llm-layer.md`, "Scratch schemas" and risk 2 of "Risks of this change" say
+    that a command against an old schema is refused at its start, not at its first
+    `llm_calls` row. In `docs/epics/canonicalizer.md` the bullet "A scratch schema is not
+    migrated" gains one sentence: a command refuses such a schema
+  **Done when:** the four checks of `CLAUDE.md` pass, the live check gave both results, and
+  `CHANGELOG.md` has the entry with the test count.
+
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -102,27 +125,6 @@
   The admin queue that would decide them is phase 8 work, so the evidence is piling up
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
-
-
-- [phase 3] [owner] A scratch schema made before migration `0006` has no `keywords` and no
-  `news_keywords` table: `prepare_schema` in `cli.py` creates tables only when `posts` is
-  missing from the schema. Under the search path `"<schema>", public` the name
-  `news_keywords` then resolves to `public.news_keywords`, while `news` resolves to the
-  scratch schema. Read on 2026-10-06: 14 scratch schemas hold `posts` and no keyword
-  table, `canon_v1` to `canon_v5` among them. No `canon run` was made against one.
-  Seen again 2026-10-06: `canon_v6` was created before migration `0007`, so it had no
-  `keyword_groups` and no `keyword_group_members`. The two tables were created in it by a
-  throwaway script before `keywords build --schema canon_v6` ran.
-  Seen again 2026-10-07, after migration `0009`: 15 scratch schemas hold `posts`, and 14 of
-  them have no `keyword_parents`. Under the search path of one of them, `adr093_check`,
-  the name `keyword_parents` resolves to `public.keyword_parents`. The write of step 7 of
-  `keywords build` deletes every row of that name. The epic says such a build fails at
-  that write ("Errors and edge cases of this step"). No build was made against one, and
-  `public.keyword_parents` holds no row today.
-  Seen again 2026-10-07, in the design of ADR-146: 16 scratch schemas hold `llm_calls`.
-  Migration `0010` adds the column `billed_usd` to `public.llm_calls` only, and
-  `record_calls` writes that column for every model call, cache hits too. The item of
-  ADR-146 gives the column to `canon_v6` by hand, and to no other scratch schema.
 
 
 - [phase 3] `OpenRouterProvider.complete` keeps the usage of the last attempt only —

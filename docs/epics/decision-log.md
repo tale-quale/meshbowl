@@ -793,6 +793,47 @@ same work, so sums over old and new rows do not compare.
 *(Accepted 2026-10-07, in the same session. Amends ADR-065, which recorded cached tokens
 and did not price them.)*
 
+### ADR-148 — A command refuses a scratch schema that is out of date · accepted
+
+**Short:** `prepare_schema` compares an existing scratch schema with the tables and columns of the models, by name, and stops the command with one line that names the schema and what it lacks, before any read, write or model call; a new schema is created as before, a table or column the code does not know passes, no flag skips the check, read commands are refused too, and no schema is changed or deleted; the owner's choice, 2026-10-07. Rejected: a command that upgrades a schema (the old schemas record no version, and migration `0008` would delete the `domain` and `industry` rows that make them a record); `public` taken off the search path (the `vector` type lives there, and the failure would come at the first use of a table, which can be after paid model calls).
+
+Design in `docs/epics/frozen-corpus.md`, "An out-of-date scratch schema". From the
+`## Discovered` entry of 2026-10-06, seen again three times: a scratch schema made before a
+migration lacks its tables, and their names resolve to `public`.
+
+**Understanding.**
+
+- A command with `--schema` refuses a scratch schema that lacks a table or a column.
+- It exists because the missing name resolves to `public`, so a run can read, write or
+  delete rows there with no error. `keywords build` deletes every row of `keyword_parents`.
+- It is for the owner and for `/goal`, at every command with `--schema`.
+- The stop comes before any model call and before any write.
+- Old schemas stay in the database as records, read by SQL.
+- Success: `keywords build --schema canon_v5` stops with one line, and `public` is untouched.
+- Not a goal: an upgrade command, a change of the search path, a cleanup of old schemas.
+
+**Measured, 2026-10-07.** 16 scratch schemas; 14 are out of date, and each of the 14 lacks
+the five keyword tables. Three also lack `facet_values.label_en`. `canon_v6` and
+`adr143_check` are current. No command was run against an old one.
+
+**Assumptions.**
+
+- The check compares names only, not column types or constraints.
+- A table or a column the code does not know passes. All 14 old schemas hold one.
+- The schema is compared with the models, not with `public`.
+- A command that only reads gets no exception: its output would mix the schema with `public`.
+- `canon_v6` keeps its hand statement after each migration. The item of ADR-146 stays as
+  written; its statement already covers `canon_v6`.
+- `adr143_check` is refused after migration `0010`.
+- The design goes into the existing epic `frozen-corpus.md`, beside `--schema`.
+
+**Risks.** A changed column type passes the check; all 14 old schemas are caught by a
+missing table. `canon_v6` is refused after a migration until its hand statement is run. A
+test schema left in the database would fail a later test; none of the 16 is a test schema.
+
+*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Amends
+ADR-039, and the risk of ADR-146 about old scratch schemas.)*
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

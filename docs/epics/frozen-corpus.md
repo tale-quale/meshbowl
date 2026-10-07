@@ -87,6 +87,64 @@ of answers.
 `--schema` targets the scratch schema ADR-039 needs for phase 7. The default is the
 configured database.
 
+#### An out-of-date scratch schema (ADR-148)
+
+**Designed, not built.**
+
+Alembic migrates `public` only, and `prepare_schema` creates tables only in a schema that
+has no `posts`. So a scratch schema keeps the shape of the day it was made. Under the
+search path `"<schema>", public` a table name the schema lacks resolves to the table of
+that name in `public`. A command then reads `news` from the scratch schema and reads,
+writes or deletes keyword rows in `public`, with no error.
+
+Read on 2026-10-07: 16 scratch schemas, 14 of them out of date. Each of the 14 lacks
+`keywords`, `news_keywords`, `keyword_groups`, `keyword_group_members` and
+`keyword_parents`; 13 lack `channel_gaps`; `canon_v1`, `corpus_scratch` and
+`fragment_fixture_20261001` also lack the column `facet_values.label_en`. Only `canon_v6`
+and `adr143_check` have every table and column. No command was run against an old one.
+
+The rule lives in `prepare_schema`, which every command with `--schema` calls: `corpus
+load`, `facets seed`, `canon run`, `canon export`, `canon probe`, `embed run` and
+`keywords build`.
+
+- a schema with no `posts` table is new. It gets its tables as before and is not checked
+- any other schema is compared with `Base.metadata`: every table by name, and every column
+  of each table by name. The names are read from `information_schema` for that schema
+  alone, never through the search path
+- a missing table or a missing column stops the command with `SystemExit`, as a bad schema
+  name does. One line names the schema and what it lacks, tables first, each list sorted:
+
+  ```
+  canon_v1 is out of date: no table channel_gaps, keyword_group_members, keyword_groups, keyword_parents, keywords, news_keywords; no column facet_values.label_en. Nothing was run.
+  ```
+
+- the stop comes before any other statement of the command: nothing is read, nothing is
+  written, and no model is called
+- names only. A type, a constraint and an index are not compared
+- a table or a column that the code does not know passes. Each of the 14 old schemas
+  holds `channels.backfilled_to_msg_id`, which migration `0005` dropped from `public`
+- no flag skips the check, and a command that only reads is refused too: `canon export`
+  from an old schema would mix its `news` with the keyword rows of `public`
+- no schema is changed or deleted. An old schema stays a record, read by SQL
+- a schema is brought up to date by hand statements, as `canon_v6` was after `0007` and
+  `0009`. After a migration the line names what such a statement has to add
+
+Rejected: a command that upgrades a schema (the old ones record no version, and `0008`
+would delete the rows of `domain` and `industry` that make them a record); `public` taken
+off the search path (the `vector` type lives there, and a failure would come at the first
+use of a table, which can be after paid model calls).
+
+Tests, in `tests/test_corpus.py` beside the two tests of `prepare_schema`, each inside the
+rolled-back `session`:
+
+| Case | Expected |
+|---|---|
+| A new schema, then `prepare_schema` on it again | No error both times |
+| One table dropped from the schema | `SystemExit`; the line names the schema and the table |
+| One column dropped from one table | `SystemExit`; the line names `table.column` |
+| A table and a column are missing | Both are named, the table first |
+| The schema has one more table and one more column | No error |
+
 #### Aliases (ADR-093)
 
 A snapshot records posts under canonical usernames and nothing about aliases, so a load
