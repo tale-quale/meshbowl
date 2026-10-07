@@ -689,7 +689,7 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 ### ADR-138 — MeshBowl pays for model calls with its own OpenRouter key only · accepted
 
-**Short:** Every model call of this project, a throwaway script of a brainstorming session included, uses the key in `.env`, which ends with `8c8`; the user environment variable `OPENROUTER_API_KEY` holds another key, which ends with `26a` and belongs to Jev and other work, and it wins over `.env` in `Settings`, so it is cleared in the same shell call before any command that can call a model, and the ending is checked first; the rule is in `CLAUDE.md`; the owner's instruction, 2026-10-06. The first trial of ADR-134, 1,974 calls for $0.0193, was paid from the wrong key. Rejected: nothing was weighed against it; a change of the code so that `.env` wins is not designed, and the fact waits in `TODO.md ## Discovered`.
+**Short:** Every model call of this project, a throwaway script of a brainstorming session included, uses the key in `.env`, which ends with `8c8`; the user environment variable `OPENROUTER_API_KEY` holds another key, which ends with `26a` and belongs to Jev and other work, and it wins over `.env` in `Settings`, so it is cleared in the same shell call before any command that can call a model, and the ending is checked first; the rule is in `CLAUDE.md`; the owner's instruction, 2026-10-06. The first trial of ADR-134, 1,974 calls for $0.0193, was paid from the wrong key. Rejected: nothing was weighed against it; a change of the code so that `.env` wins is not designed, and the fact waits in `TODO.md ## Discovered`. Superseded by ADR-149 in its mechanism: the code reads the key from the project's own variable name, so the shell variable is no longer cleared; the rule "the project's key only" stays.
 
 ### ADR-139 — `canon run` prints the drop counts of the keywords · accepted
 
@@ -833,6 +833,53 @@ test schema left in the database would fail a later test; none of the 16 is a te
 
 *(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Amends
 ADR-039, and the risk of ADR-146 about old scratch schemas.)*
+
+### ADR-149 — The project reads its OpenRouter key from its own variable name · accepted
+
+**Short:** `Settings` takes the key only from `MESHBOWL_OPENROUTER_API_KEY`; the field itself is renamed to `meshbowl_openrouter_api_key`, so `OPENROUTER_API_KEY` is read neither from the shell nor from `.env`; `build_llm_provider` stops a command with one line when the key is empty, before anything else, a dry run and a cache replay included; the line in `.env` and `.env.example` gets the new name; the rule of `CLAUDE.md` keeps "the project's key only, it ends with `8c8`" and loses the step that clears the shell variable; the owner's choice, 2026-10-07. Rejected: `.env` wins over the shell for the key only (unusual behaviour, and the key can no longer be swapped from the shell for one run); `.env` wins for every setting (the `app` service of `docker-compose.yml` sets `POSTGRES_HOST` and `REDIS_URL` through the environment); nothing changes in the code (a command the owner starts by hand pays from the key of Jev with no sign, and one forgotten line does the same in a session); the field keeps its name and gains an alias (measured: with `populate_by_name` the shell variable `OPENROUTER_API_KEY` is still read, and without it `Settings(openrouter_api_key=...)` drops the argument with no error).
+
+Design in `docs/epics/llm-layer.md`, "The key". From the `## Discovered` entry of
+2026-10-06: the commands take the OpenRouter key of the shell, not the key of `.env`.
+
+**Understanding.**
+
+- The project reads its key only from `MESHBOWL_OPENROUTER_API_KEY`.
+- It exists because the shell variable `OPENROUTER_API_KEY` holds the key of Jev, and
+  `Settings` reads the shell before `.env`. The only guard was a rule a session must remember.
+- It is for the owner at their own terminal, and for every session.
+- No model call is needed to build it or to prove it.
+- Success: with the shell variable of Jev set, the project still gets the key that ends
+  with `8c8`.
+- Not a goal: finding which key paid for the runs of `canon_v6`.
+- Not a goal: a change of the shell variable of Jev, or of any other setting name.
+
+**Measured, 2026-10-07.** On pydantic-settings 2.15.0, with throwaway env files and the
+shell variable `OPENROUTER_API_KEY` set. A field named `meshbowl_openrouter_api_key` is
+empty when only the old name exists, and reads the new name from the file. A field that
+keeps the name `openrouter_api_key` with the alias `MESHBOWL_OPENROUTER_API_KEY` and
+`populate_by_name=True` reads the shell variable when the new name is absent. No model
+was called, and no file of the project was changed.
+
+**Assumptions.**
+
+- Only the key is renamed. `OPENROUTER_BASE_URL`, `OPENROUTER_APP_NAME`,
+  `OPENROUTER_APP_URL` and every other setting keep their names.
+- `/goal` renames the line in `.env`, which git does not track, and never prints the value.
+- The refusal covers `--dry-run` and a free cache replay, so these need the key in `.env`.
+- The check of the key's ending stays in `CLAUDE.md` as a tool, not as a required step.
+- `docker-compose.yml` does not change: `env_file: .env` passes the new name to `app`.
+- The design goes into the existing epic `llm-layer.md`. No `PLAN.md` line.
+- The two open items of ADR-146 stay as written: their key check still holds.
+- Which key paid for the runs of `canon_v6` stays unchecked.
+
+**Risks.** A throwaway script that reads the shell variable by hand, without `Settings`,
+still pays from the key of Jev; the rule of `CLAUDE.md` stays for that. Another copy of
+`.env` with the old name, as on the server of phase 9, gives an empty key; the commands
+refuse it with the line. A later refactor to an alias brings the shell variable back; a
+test fails then.
+
+*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry.
+Supersedes the mechanism of ADR-138; its rule stays.)*
 
 ## Evaluation
 

@@ -3,7 +3,7 @@
 Phase 3. One way in and out of every language model this project calls.
 
 Decisions and their reasoning live in `decision-log.md` (ADR-004, ADR-033, ADR-034,
-ADR-037, ADR-065, ADR-067, ADR-146, ADR-147). This file is the design. The canonicalizer that is the
+ADR-037, ADR-065, ADR-067, ADR-146, ADR-147, ADR-149). This file is the design. The canonicalizer that is the
 layer's first caller lives in `canonicalizer.md`.
 
 ---
@@ -409,6 +409,108 @@ these calls was not stored, so these two figures are computed, not read.
    `llm_calls` row. Only `canon_v6` is given the column.
 3. **Old and new sums do not compare.** For the same work, a cost from before this change
    is 20% to 80% above one from after it.
+
+---
+
+## The key
+
+Designed, not built. ADR-149, which keeps the rule of ADR-138 and replaces its mechanism.
+
+### Why
+
+The project pays for every model call with its own OpenRouter key, which ends with `8c8`.
+The owner's shell holds the variable `OPENROUTER_API_KEY` with another key, the key of Jev.
+`Settings` reads the shell before `.env`, so that key paid whenever the variable was set:
+1,974 calls of 2026-10-06 did. The only guard was a rule in `CLAUDE.md` that clears the
+variable in each shell call. A command the owner starts by hand had no guard at all.
+
+### The name
+
+`Settings` takes the key from `MESHBOWL_OPENROUTER_API_KEY` and from no other name. The
+field is `meshbowl_openrouter_api_key`: the field's own name is the variable's name.
+`OPENROUTER_API_KEY` is then a name the code does not know. `Settings` ignores it in the
+shell and in `.env`, as it ignores every unknown name.
+
+The field is renamed, not given an alias. An alias was measured on 2026-10-07 and has two
+traps. With `populate_by_name` the shell variable `OPENROUTER_API_KEY` is still read. Without
+it, `Settings(openrouter_api_key=...)` drops the argument with no error.
+
+`OPENROUTER_BASE_URL`, `OPENROUTER_APP_NAME` and `OPENROUTER_APP_URL` keep their names. They
+are not secrets, and no other project's value can cost money through them.
+
+The new name set in the shell still wins over `.env`. That is how the key is swapped for
+one run, and it cannot happen by accident: no other work uses that name.
+
+### An empty key
+
+`build_llm_provider` in `cli.py` is the one place that composes a real provider. It stops
+the command when the key is empty, with `SystemExit`, as `prepare_schema` does:
+
+```
+no OpenRouter key: set MESHBOWL_OPENROUTER_API_KEY in .env
+```
+
+The stop comes before any read, write or model call. It covers `canon run`, `canon probe`
+and `keywords build`, a `--dry-run` and a free cache replay included. A `.env` that still
+holds the old name gives an empty key, so it gets this line and not a `401` on every post.
+
+A command that composes no provider is not touched: `corpus`, `facets`, `embed`, `export`.
+
+### The files
+
+- `.env` and `.env.example`: the line `OPENROUTER_API_KEY=` becomes
+  `MESHBOWL_OPENROUTER_API_KEY=`. The value stays. `.env` is not in git, so the build
+  renames the line there by hand and never prints the value.
+- `docker-compose.yml` does not change. `env_file: .env` passes the new name to `app`.
+- The server of phase 9 gets a `.env` with the new name.
+- The shell variable of Jev is not touched.
+
+### The rule in `CLAUDE.md`
+
+The section "The OpenRouter key" becomes this text:
+
+````markdown
+## The OpenRouter key
+
+This project pays for every model call with its own OpenRouter key. That key is in `.env`
+under the name `MESHBOWL_OPENROUTER_API_KEY` and ends with `8c8`. Never call a model from
+this project with any other key: not in a command, not in a test, not in a throwaway script
+of a brainstorming session.
+
+The code reads that name only (ADR-149). The user environment variable `OPENROUTER_API_KEY`
+holds another key. It belongs to Jev and to other work, and `Settings` does not read it. A
+throwaway script takes the key from `get_settings()`, never from the environment by hand.
+
+To see which key pays:
+
+```powershell
+uv run python -c "from meshbowl.config import get_settings; print(get_settings().meshbowl_openrouter_api_key[-3:])"   # 8c8
+```
+
+If it prints anything but `8c8`, stop and ask.
+````
+
+### Testing of this change
+
+No test reads the real `.env`: each builds `Settings(_env_file=<a temp file>)` and sets or
+clears the two variables itself.
+
+| What | How |
+|---|---|
+| The shell variable of another project is ignored | `OPENROUTER_API_KEY` set in the environment, the new name in the file: the key is the file's |
+| The old name in the file is ignored | A file with `OPENROUTER_API_KEY` only, the same name set in the environment: the key is empty |
+| The new name in the shell wins | The new name in the environment and in the file: the key is the environment's |
+| An empty key stops a command | `build_llm_provider` with an empty key raises `SystemExit` with the line; with a key it returns the two providers |
+
+### Risks of this change
+
+1. **A script that goes around `Settings`.** A throwaway script that reads
+   `OPENROUTER_API_KEY` by hand still pays from the key of Jev. Code cannot stop it. The
+   rule of `CLAUDE.md` stays for this.
+2. **Another copy of `.env`.** A copy with the old name gives an empty key. The commands
+   refuse it with the line, so it does not fail in silence.
+3. **A later change back to an alias.** It would bring the shell variable back. The first
+   two tests fail then.
 
 ---
 

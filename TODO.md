@@ -89,6 +89,31 @@
   **Done when:** the four checks of `CLAUDE.md` pass, the live check gave both results, and
   `CHANGELOG.md` has the entry with the test count.
 
+- [ ] **[phase 3]** The project reads its OpenRouter key from its own variable name
+  (ADR-149, which replaces the mechanism of ADR-138). It waits on no other item. Design:
+  `docs/epics/llm-layer.md`, "The key".
+  - `config.py`: the field `openrouter_api_key` becomes `meshbowl_openrouter_api_key`, with
+    no alias and no `populate_by_name`. The other settings keep their names
+  - `llm/openrouter.py` and every test that builds `Settings` with a key follow the new
+    field name
+  - `cli.py`: `build_llm_provider` stops with `SystemExit` and the line of "An empty key"
+    when the key is empty, before it composes anything. The docstring says why
+  - `.env.example`: the line gets the new name. `.env`: the same rename of the name, by
+    hand; the value is not changed and is never printed. Checked by a listing of the names
+    of `.env` only
+  - `CLAUDE.md`: the section "The OpenRouter key" becomes the text of "The rule in
+    `CLAUDE.md`", word for word
+  - no change of `docker-compose.yml`, and the shell variable `OPENROUTER_API_KEY` is not
+    cleared, changed or read
+  - tests: the table of "Testing of this change", in `tests/test_llm.py`. No test reads
+    the real `.env`, and no test calls a real model
+  - a live check that calls no model, in one PowerShell call: `OPENROUTER_API_KEY` is set
+    to `not-the-project-key` in that call, and the command of the new `CLAUDE.md` section
+    then prints `8c8`. If it prints anything else, stop and ask
+  - the epic: the section loses "Designed, not built"
+  **Done when:** the four checks of `CLAUDE.md` pass, the live check printed `8c8`, and
+  `CHANGELOG.md` has the entry with the test count.
+
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -133,12 +158,3 @@
   ceiling. Read in the code on 2026-10-07. How many such attempts the stored runs had is
   not known: only the log line `llm_retry` names them. ADR-146 stores the bill of the
   last attempt, so `billed_usd` leaves them out in the same way.
-
-
-- [phase 3] [owner] The project's commands take the OpenRouter key of the shell, not the key of
-  `.env`. `Settings` in `config.py` reads `.env` through pydantic-settings, where an
-  environment variable wins over the file. Read on 2026-10-06: the user variable
-  `OPENROUTER_API_KEY` ends with `26a` and is the key of Jev; `.env` holds the project's
-  key, which ends with `8c8`. With the variable set, `get_settings()` gives `26a`; with it
-  cleared, `8c8`. Two brainstorming trials of 2026-10-06, 1,974 calls for $0.0193, were
-  paid from `26a`. Which key paid for the runs of `canon_v6` was not checked.
