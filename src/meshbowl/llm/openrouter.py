@@ -1,8 +1,8 @@
 """OpenRouter over httpx — implementation #1 of :class:`LLMProvider`.
 
 Design in ``docs/epics/llm-layer.md``, sections "Pinning", "The billed cost", "A retried
-call counts every attempt" and "Errors and retries"; the decisions are ADR-033, ADR-065,
-ADR-146 and ADR-150.
+call counts every attempt", "The provider of a retried call" and "Errors and retries"; the
+decisions are ADR-033, ADR-065, ADR-146, ADR-150 and ADR-154.
 
 Everything this module sends is pinned, and each pin exists because the unpinned
 version is quietly wrong:
@@ -25,7 +25,8 @@ post it was about.
 One call makes up to three attempts, and OpenRouter bills every answer. So the result
 holds the tokens, the table cost and the bill summed over every attempt whose answer
 reported tokens, and ``paid_attempts`` says how many those are (ADR-150). The answer
-text, the provider, the status and the error are those of the last attempt.
+text, the status and the error are those of the last attempt. The provider is that of
+the last attempt that named one, and null only when no attempt did (ADR-154).
 """
 
 from __future__ import annotations
@@ -138,11 +139,16 @@ class OpenRouterProvider:
         attempt = _Attempt(error="no attempt was made")
         attempts = 0
         counted: list[_Attempt] = []
+        provider: str | None = None
         for number in range(1, MAX_ATTEMPTS + 1):
             attempt = await self._attempt(stage, request, body)
             attempts = number
             if attempt.counted:
                 counted.append(attempt)
+            if attempt.provider:
+                # An attempt with no answer names none, and must not erase the name an
+                # earlier one gave (ADR-154).
+                provider = attempt.provider
             if attempt.ok or not attempt.retryable:
                 break
             if number < MAX_ATTEMPTS:
@@ -173,7 +179,7 @@ class OpenRouterProvider:
             content=attempt.content,
             usage=usage,
             model=stage.model,
-            provider=attempt.provider,
+            provider=provider,
             latency_ms=latency_ms,
             from_cache=False,
             prompt_sha256=digest,

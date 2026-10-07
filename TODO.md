@@ -2,23 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** The provider of a retried call is the last one that named itself
-  (ADR-154). It waits on no other item. Design: `docs/epics/llm-layer.md`, "The provider of
-  a retried call".
-  - `llm/openrouter.py`: in `complete`, a local `provider`, null at the start, takes
-    `attempt.provider` after each attempt that named one, and the result gets it in place
-    of `attempt.provider`. `content`, `status` and `error` stay those of the last attempt.
-    The module docstring says the rule
-  - `llm/base.py`, `llm/cache.py`, `llm/log.py`, `db/models.py`, the three pipelines and
-    `cli.py` are not changed. No column, no migration, no statement on a scratch schema,
-    and no stored row is rewritten
-  - tests: the six rows of "Testing of this change", in `tests/test_llm.py`. No test calls
-    a real model, and this item makes no model call at all
-  - the epic: the section loses "Designed, not built"; the two sentences named in "The
-    text that follows" say the rule
-  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry with
-  the test count.
-
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget

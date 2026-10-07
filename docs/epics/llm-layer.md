@@ -194,8 +194,9 @@ every row from before migration `0010`. A hit holds 0 in both.
 One call makes up to three attempts and still writes one row (ADR-150). The tokens and
 the two costs of the row are sums over the attempts whose answer reported tokens.
 `paid_attempts` is how many those are: 1 for one answer, 0 for a hit and for a call that
-got no answer, and null on every row from before migration `0011`. The status, the error
-and the provider are those of the last attempt.
+got no answer, and null on every row from before migration `0011`. The status and the
+error are those of the last attempt. The provider is that of the last attempt that named
+one, and null only when no attempt did (ADR-154).
 
 The provider does not write the row. It returns an `LLMResult` and the caller writes
 it, adding `ref_table` and `ref_id` for the object the call was about — `posts` and the
@@ -516,7 +517,8 @@ The result of a call holds the sum over its counted attempts:
   and when there is no counted attempt. The bill is never partly guessed.
 - `paid_attempts`: the number of counted attempts.
 
-`content`, `provider`, `status` and `error` stay those of the last attempt.
+`content`, `status` and `error` stay those of the last attempt. `provider` is that of the
+last attempt that named one (ADR-154, "The provider of a retried call").
 `latency_ms` is the whole call, as before.
 
 The two costs of a row still describe the same answers, which is what ADR-146 assumed of
@@ -625,7 +627,7 @@ log line `llm_retry` named them, and it was not kept.
 Status: decided by the model, 2026-10-07.
 
 ADR-154, which amends one clause of ADR-150: which attempt gives the row its provider.
-Designed, not built.
+Built 2026-10-07.
 
 ### Why
 
@@ -696,12 +698,12 @@ if attempt.provider:
 
 ### The text that follows
 
-The build changes these sentences, which the rule makes false:
+The build changed these sentences, which the rule made false. Each now says the rule:
 
 - "`llm_calls`": "The status, the error and the provider are those of the last attempt."
 - "A retried call counts every attempt", "The rule": "`content`, `provider`, `status` and
   `error` stay those of the last attempt."
-- The docstring of the module `llm/openrouter.py`, which says the same.
+- The docstring of the module `llm/openrouter.py`, which said the same.
 
 The row "Two attempts answered by two providers" of that section stays true.
 

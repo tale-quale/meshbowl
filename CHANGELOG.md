@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-10-07 — The provider of a retried call is the last one that named itself
+
+ADR-154, which amends one clause of ADR-150. Design in `docs/epics/llm-layer.md`, "The
+provider of a retried call". No model was called.
+
+- `OpenRouterProvider.complete` gives the result the provider of the last attempt that
+  named one. It is null only when no attempt of the call named a provider. Before, the
+  result took the provider of the last attempt. An attempt with no answer names none: an
+  HTTP error status, a transport error, a deadline, an envelope that is not JSON. So a paid
+  answer followed by such an attempt was stored with its tokens, its bill and a null
+  provider, and `BilledCheck` put its money in the pair of "an unnamed provider".
+- `content`, `status` and `error` stay those of the last attempt. The counted attempts and
+  the three sums did not change (ADR-150).
+- A call whose last attempt named a provider gives the same result as before.
+- No column, no migration, no statement on a scratch schema. No stored row was rewritten.
+  `llm/base.py`, `llm/cache.py`, `llm/log.py`, `db/models.py`, the three pipelines and
+  `cli.py` did not change.
+- The module docstring of `llm/openrouter.py` and two sentences of the epic say the rule.
+  The section of the epic says "Built 2026-10-07".
+- Four new tests in `tests/test_llm.py`, and two existing tests assert more. A paid answer
+  of `Alibaba` and then two HTTP 503: the provider is `Alibaba`, with the tokens and the
+  bill of the one answer. That result in a `BilledCheck`: one pair, at `Alibaba`. A good
+  answer with no `provider` field after one of `Alibaba`: `Alibaba`. A good answer of
+  `DeepInfra` with no tokens after a counted one of `Alibaba`: `DeepInfra`. Three transport
+  errors: null. Two answers of two providers: the second. Before the fix three of these
+  failed, each with a null provider.
+
+794 tests pass, up from 790, and 2 are deselected. `mypy src/meshbowl` exits 0 and both
+ruff checks pass.
+
 ## 2026-10-07 — `canon probe` charges every call of the chunk that crosses the ceiling
 
 ADR-153. No model was called.

@@ -484,9 +484,13 @@ async def test_an_answer_with_no_usable_bill_gives_none(
 
 
 async def test_a_retried_answer_is_summed(routing: Routing) -> None:
-    """OpenRouter bills each answer, so the result holds both, not the last one (ADR-150)."""
+    """OpenRouter bills each answer, so the result holds both, not the last one (ADR-150).
+
+    The provider is the last one that named itself (ADR-154).
+    """
+    first = _envelope("not json", prompt=1_200, completion=300, cost=0.5, provider="Alibaba")
     replies = [
-        httpx.Response(200, json=_envelope("not json", prompt=1_200, completion=300, cost=0.5)),
+        httpx.Response(200, json=first),
         httpx.Response(200, json=_envelope(ANSWER, prompt=1_000, completion=200, cost=0.25)),
     ]
 
@@ -503,6 +507,7 @@ async def test_a_retried_answer_is_summed(routing: Routing) -> None:
     assert result.cost_usd == routing.price(result.model, result.usage) == Decimal("0.000131")
     assert result.billed_usd == Decimal("0.75")
     assert result.paid_attempts == 2
+    assert result.provider == "DeepInfra"
 
 
 async def test_a_call_that_fails_three_times_is_summed(routing: Routing) -> None:
@@ -561,6 +566,7 @@ async def test_a_call_with_no_answer_at_all_has_no_tokens_and_no_bill(routing: R
     assert result.cost_usd == Decimal(0)
     assert result.billed_usd is None
     assert result.paid_attempts == 0
+    assert result.provider is None
 
 
 @pytest.mark.parametrize("unbilled", [0, 1], ids=["the first attempt", "the last attempt"])
@@ -626,6 +632,88 @@ async def test_a_bad_answer_and_then_one_cut_at_the_cap_are_both_in_the_sum(
     assert result.usage == LLMUsage(input_tokens=2_200, output_tokens=4_200, cached_tokens=0)
     assert result.billed_usd == Decimal("0.75")
     assert result.paid_attempts == 2
+
+
+async def _a_paid_answer_and_then_no_answer(routing: Routing) -> LLMResult:
+    """An answer of Alibaba that is not JSON, paid for, and then two HTTP 503."""
+    paid_answer = _envelope("not json", prompt=1_000, completion=200, cost=0.25, provider="Alibaba")
+    replies = [
+        httpx.Response(200, json=paid_answer),
+        httpx.Response(503, text="upstream down"),
+        httpx.Response(503, text="upstream down"),
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert replies == []
+    return result
+
+
+async def test_a_paid_answer_names_the_call_when_later_attempts_got_no_answer(
+    routing: Routing,
+) -> None:
+    """An attempt with no answer does not erase the name an earlier one gave (ADR-154)."""
+    result = await _a_paid_answer_and_then_no_answer(routing)
+
+    assert result.provider == "Alibaba"
+    assert result.usage == LLMUsage(input_tokens=1_000, output_tokens=200, cached_tokens=0)
+    assert result.billed_usd == Decimal("0.25")
+    assert result.paid_attempts == 1
+    assert result.status == "error"
+    assert result.error is not None and result.error.startswith("HTTP 503")
+
+
+async def test_the_check_puts_that_call_in_the_pair_of_its_provider(routing: Routing) -> None:
+    """The money is in the pair of Alibaba, and no pair has a null provider (ADR-154)."""
+    result = await _a_paid_answer_and_then_no_answer(routing)
+
+    check = check_of(result)
+
+    assert [(pair.model, pair.provider) for pair in check.pairs] == [(result.model, "Alibaba")]
+    assert check.pairs[0].billed_usd == Decimal("0.25")
+
+
+async def test_an_answer_that_names_no_provider_keeps_the_earlier_name(routing: Routing) -> None:
+    first = _envelope("not json", provider="Alibaba")
+    replies = [
+        httpx.Response(200, json=first),
+        httpx.Response(200, json=_envelope(ANSWER, provider=None)),
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert replies == []
+    assert result.provider == "Alibaba"
+    assert result.status == "ok"
+    assert result.paid_attempts == 2
+
+
+async def test_an_answer_with_no_tokens_names_the_call(routing: Routing) -> None:
+    """The provider is the one of the content, not the one of the tokens (ADR-154)."""
+    unpaid = _envelope(ANSWER)
+    del unpaid["usage"]
+    first = _envelope("not json", prompt=1_000, completion=200, provider="Alibaba")
+    replies = [httpx.Response(200, json=first), httpx.Response(200, json=unpaid)]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert replies == []
+    assert result.provider == "DeepInfra"
+    assert (result.status, result.content) == ("ok", ANSWER)
+    assert result.usage == LLMUsage(input_tokens=1_000, output_tokens=200, cached_tokens=0)
+    assert result.paid_attempts == 1
 
 
 async def test_a_5xx_is_retried_and_then_succeeds(routing: Routing) -> None:
@@ -1198,20 +1286,28 @@ async def test_an_empty_key_stops_a_command_and_a_key_gives_the_two_providers(
 
 
 def _envelope(
-    content: str, *, prompt: int = 1_000, completion: int = 200, cost: float | None = None
+    content: str,
+    *,
+    prompt: int = 1_000,
+    completion: int = 200,
+    cost: float | None = None,
+    provider: str | None = "DeepInfra",
 ) -> dict[str, Any]:
     """An OpenRouter chat-completions response, trimmed to what we read.
 
-    ``cost`` is what OpenRouter billed. Left out, the answer carries no bill.
+    ``cost`` is what OpenRouter billed. Left out, the answer carries no bill. With
+    ``provider=None`` the answer names no provider.
     """
     usage: dict[str, Any] = {"prompt_tokens": prompt, "completion_tokens": completion}
     if cost is not None:
         usage["cost"] = cost
-    return {
+    envelope: dict[str, Any] = {
         "choices": [{"message": {"role": "assistant", "content": content}}],
-        "provider": "DeepInfra",
         "usage": usage,
     }
+    if provider is not None:
+        envelope["provider"] = provider
+    return envelope
 
 
 class _provider:
