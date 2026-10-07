@@ -2,21 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 3]** `canon probe` charges every call of the chunk that crosses the ceiling
-  (ADR-153). It waits on no other item.
-  - `pipeline/probe.py`: `Probe._charge` adds every result of the chunk to
-    `report.billed` and to the budget, also the results after the one that raises
-    `BudgetExceeded`. It sets `report.budget_exceeded`, logs `probe_budget_exceeded` once
-    for the chunk with the sum after the whole chunk, and returns False, so the run stops
-    after that chunk as before. The docstring stays true and needs no new claim
-  - the file, the counts of the arms and the place where the run stops are not changed
-  - tests, in `tests/test_probe.py`: a run that crosses the ceiling at the first call of
-    a chunk has `report.cost_usd` equal to the sum of `cost_usd` of its three arms, and
-    its billed check holds every call of the file. No test calls a real model, and this
-    item makes no model call at all
-  **Done when:** the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry
-  with the test count.
-
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget

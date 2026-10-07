@@ -269,15 +269,24 @@ class Probe:
 
     def _charge(self, results: Sequence[LLMResult], report: ProbeReport) -> bool:
         """Charge a whole chunk, failed calls included. False when the budget says stop."""
-        try:
-            for result in results:
-                report.billed.add(result)
+        exceeded = False
+        for result in results:
+            report.billed.add(result)
+            try:
                 self._budget.charge(result.cost_usd)
-        except BudgetExceeded as exc:
-            report.budget_exceeded = True
-            log.warning("probe_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
-            return False
-        return True
+            except BudgetExceeded:
+                # The calls after this one are in the file too, and were paid for: they
+                # are charged like it (ADR-153).
+                exceeded = True
+        if not exceeded:
+            return True
+        report.budget_exceeded = True
+        log.warning(
+            "probe_budget_exceeded",
+            spent=str(self._budget.spent),
+            budget=str(self._budget.limit),
+        )
+        return False
 
     def _line(
         self,

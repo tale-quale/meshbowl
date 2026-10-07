@@ -19,6 +19,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.testing import capture_logs
 
 from meshbowl.cli import _print_probe
 from meshbowl.db.base import Base
@@ -328,6 +329,35 @@ async def test_the_dollar_ceiling_stops_the_run_with_whole_posts_only(
     assert not report.ok
     assert 0 < report.posts < FIXTURE_POSTS
     assert payload.count(b"\n") == report.posts * len(PROBE_ARMS)
+
+
+async def test_a_run_stopped_at_the_ceiling_charges_every_call_of_its_chunk(
+    canonicalized: AsyncSession, tmp_path: Path
+) -> None:
+    """The first call of the chunk crosses the ceiling. The eleven after it are in the
+    file too, so they are in `cost $` and in the billed check (ADR-153)."""
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    with capture_logs() as logs:
+        report, payload = await probe(
+            canonicalized, fake, tmp_path / "probe", max_usd=Decimal("0.000001")
+        ).run()
+    lines = [json.loads(line) for line in payload.decode("utf-8").splitlines()]
+
+    # One chunk of four posts, the concurrency of `probe`, and the run stops after it.
+    assert report.budget_exceeded
+    assert report.posts == 4
+    assert len(lines) == fake.calls == 4 * len(PROBE_ARMS)
+
+    by_arm = sum((counts.cost_usd for counts in report.arms.values()), Decimal(0))
+    assert report.cost_usd == by_arm
+    assert report.cost_usd == sum((Decimal(str(line["cost_usd"])) for line in lines), Decimal(0))
+    # A fake bill equals the table cost, so the two sums of the check are that sum too.
+    assert report.billed.billed_usd == by_arm
+    assert sum((pair.table_usd for pair in report.billed.pairs), Decimal(0)) == by_arm
+    assert report.billed.unbilled == 0
+    # Once for the chunk, with the sum after the whole chunk.
+    stops = [line for line in logs if line["event"] == "probe_budget_exceeded"]
+    assert [line["spent"] for line in stops] == [str(by_arm)]
 
 
 async def test_the_report_prints_the_billed_lines_after_its_cost_line(

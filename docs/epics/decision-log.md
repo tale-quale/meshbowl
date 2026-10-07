@@ -717,31 +717,6 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 
 **Short:** `Probe._charge` adds every result of a chunk to the dollar ceiling and to the billed check, also the results after the one that crosses the ceiling, and the run stops after that chunk as before; so the `cost $` line of a stopped run equals the sum of its three arms, and the billed check holds every call that is in the file; the epic and the docstring already said so, and `canon run` and `keywords build` already charge every call they keep; the owner's choice, 2026-10-07. Rejected: leaving the code and correcting the docstring (the calls are paid and are in the file, so the cost line of a stopped run would stay up to 23 calls low, and the billed check of ADR-146 would compare a part of the run).
 
-From the `## Discovered` entry of 2026-10-07. A small fix with no epic change:
-`docs/epics/canonicalizer.md` already says that the probe charges every call to the dollar
-ceiling, failed ones included.
-
-**Understanding.**
-
-- The probe charges every call of the chunk that crosses the ceiling.
-- The `cost $` line must equal the money of the calls that are in the file.
-- It is for the owner reading a probe run that was stopped at the ceiling.
-- The run still stops after that chunk, and a post is still whole in the file or absent.
-- Success: after a stop at the ceiling, `cost $` equals the sum of the three arms.
-- Not a goal: a change to when the probe stops, or to the file.
-
-**Assumptions.**
-
-- The log line `probe_budget_exceeded` is written once per chunk, with the sum after the
-  whole chunk.
-- One new test covers a run that crosses the ceiling at the first call of a chunk.
-
-**Risk.** A stopped run reports a higher cost than before, by at most one chunk: 8 posts
-of 3 calls, less the call that crossed. That is the cost that was paid.
-
-*(Accepted 2026-10-07, from a brainstorming session on one `## Discovered` entry. Follows
-ADR-087 and ADR-146.)*
-
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted

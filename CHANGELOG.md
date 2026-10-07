@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-10-07 — `canon probe` charges every call of the chunk that crosses the ceiling
+
+ADR-153. No model was called.
+
+- `Probe._charge` in `pipeline/probe.py` adds every result of a chunk to the billed check
+  and to the budget, also the results after the one that crosses the dollar ceiling.
+  Before, it stopped at the call that crossed. The calls after it were in the file, and
+  were paid for, but were in neither `cost $` nor the billed check.
+- The log line `probe_budget_exceeded` is written once for the chunk, with the sum after
+  the whole chunk.
+- The file, the counts of the arms and the place where the run stops did not change. The
+  run still stops after that chunk, and a post is still whole in the file or absent.
+- One new test in `tests/test_probe.py`. A run with a ceiling of $0.000001 crosses it at
+  the first call of its first chunk, four posts of three calls. `report.cost_usd` equals
+  the sum of `cost_usd` of the three arms and the sum of `cost_usd` of the 12 lines of the
+  file, the billed check holds the same sum, and the log line carries it once. Before the
+  fix the test failed: the report held $0.000244, the cost of one call, against $0.002096.
+
+790 tests pass, up from 789, and 2 are deselected. `mypy src/meshbowl` exits 0 and both
+ruff checks pass.
+
 ## 2026-10-07 — The `qwen/qwen3.7-flash` price row says where it stops being valid
 
 ADR-152. Facts in `docs/epics/llm-layer.md`, "The price row". No model was called.
