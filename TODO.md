@@ -40,7 +40,7 @@
   is missing values the corpus actually needs, which is the question ADR-064 left open.
 
 
-- [phase 3] A call whose paid answer is followed by attempts with no answer stores tokens
+- [phase 3] [owner] A call whose paid answer is followed by attempts with no answer stores tokens
   and a bill with a null provider — `llm/openrouter.py`, `complete`. The provider of a row
   is the one of the last attempt (ADR-150), and an HTTP error status names none. Observed
   2026-10-07 on a mock transport, with no model call: a not-JSON answer of Alibaba and
