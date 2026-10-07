@@ -128,8 +128,8 @@ text diff between runs. The labeling session (four hours) happens here.
 
 ## Phase 9 — Operations
 
-Deploy to the home Debian server. Schedules from ADR-030. Cost dashboard over
-`llm_calls`. Corpus growth toward ~40 channels, seeded from observed forward origins.
+Deploy to the home Debian server. Schedules from ADR-030 (worker: ADR-158). Cost dashboard
+over `llm_calls`. Corpus growth toward ~40 channels, seeded from observed forward origins.
 
 ---
 

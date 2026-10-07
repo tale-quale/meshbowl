@@ -42,7 +42,7 @@ Status values: **accepted** (decided, may not be built yet), **superseded**.
 
 ### ADR-008 — Metrics captured at fixed post ages · accepted
 
-**Short:** Metrics are captured at post ages +1h, +6h, +24h, +72h; `post_metrics.age_seconds` holds the real age.
+**Short:** Metrics are captured at post ages +1h, +6h, +24h, +72h; `post_metrics.age_seconds` holds the real age. Refined by ADR-156: a sample goes to the highest mark the post has passed, and the first one stays.
 
 Snapshots at +1h, +6h, +24h, +72h. `post_metrics.age_seconds` records the actual
 age at capture.
@@ -223,7 +223,7 @@ fetches in a row, for the same reason ADR-050 requires three silent ones.
 
 ### ADR-030 — Crawl and snapshot cadence · accepted
 
-**Short:** New-post sweep every 30 min per channel; a 10-min worker batches due metric snapshots by channel.
+**Short:** New-post sweep every 30 min per channel; a 10-min worker batches due metric snapshots by channel. Amended by ADR-155: every stored page also writes its samples, so the worker is not the only writer. ADR-158: the worker is phase 9 work.
 
 New-post sweep every 30 min per channel. A worker every 10 min finds posts whose
 +1h/+6h/+24h/+72h mark has come due and batches them by channel — one page fetch
@@ -720,6 +720,82 @@ Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owne
 ### ADR-154 — The provider of a retried call is the last one that named itself · accepted
 
 **Short:** Decided by the model (review fact:decisions): the provider of a result is the provider of the last attempt that named one, and it is null only when no attempt of the call named a provider; so a paid answer of Alibaba followed by two HTTP 503 stores `Alibaba` beside its tokens and its bill, and `BilledCheck` puts the call into the pair of Alibaba; the answer text, the status and the error stay those of the last attempt, and no column, no migration and no stored row changes; measured 2026-10-07, no row of the 17 schemas has tokens and a null provider. Rejected: the provider of the last counted attempt (the column would mean "who was paid" with tokens and "who answered last" without, a good answer with no tokens would be cached under the name of another answer, and a counted answer with no name would still erase an earlier name; review objections S2, S4, S8); no code change, with one more row in the edge table (the bill stays at "an unnamed provider", and the pair of the real provider is compared without that call); `BilledCheck` fills a null provider from the provider order of the stage (a guess, and a stage may list two providers).
+
+### ADR-155 — Every stored page writes its samples to `post_metrics` · accepted
+
+**Short:** Decided by the model (review fact:decisions): one writer, `write_samples` in `pipeline/metrics.py`, puts one `post_metrics` row per post for every page the collector stores, in both passes of a sweep, and for every post of a `corpus load`, in the transaction of the page; a corpus post takes the `fetched_at` of the manifest page record whose time range holds it, and gets no row when no record matches; the valence table is read and checked once before the first request and the first write, and a bad file stops the command with one line; `corpus load` of `2026-09-14_2026-09-27` runs once into `canon_v6` behind a read-only comparison of the 19 written columns; no table, no column, no migration, no request and no model call; amends ADR-030, whose worker is no longer the only writer. Rejected: waiting for the worker of ADR-030 (every sweep until phase 9 keeps dropping what it parsed, and the ranker of phase 5 has no data); a table of every observation (changes ADR-008 for no present need); the manifest's `started_at` for a post that matches no page (an invented time with no mark; review objection S4).
+
+Design in `docs/epics/post-metrics.md`. Built with ADR-156, ADR-157 and ADR-158.
+
+**The fact that forced it.** The parser reads views and reactions for every post, and
+`upsert_posts` drops them, because `posts` has no column for them (ADR-048). Measured
+2026-10-07: `post_metrics` has 0 rows in all 17 schemas that hold `posts`. The samples of
+the 336 posts in `public` are gone.
+
+**Understanding.**
+
+- What: every page that is stored also stores what it showed for each post — views and
+  reactions — in `post_metrics`.
+- Why: the data is parsed and dropped today, and the ranker of phase 5 reads that table.
+- Who for: the ranker of phase 5 first, and the scheduled sweeps of phase 9 later.
+- Constraint: no extra request to the source, no schema change, no stored row changed.
+- Success: after a sweep or a corpus load, each post that is 1 hour old or more has a row
+  in the bucket of its age, and `canon_v6` holds 1,839 rows.
+- Not a goal: the worker of ADR-030; how the ranker treats a late or missing sample.
+
+**Assumptions.**
+
+- The table of `0001` is kept as it is. `reactions_weighted` is NOT NULL with no server
+  default in every schema, so the writer must fill it.
+- The valence table is `reaction_valence` of `configs/ranking.yaml`. Nothing loaded that
+  file before.
+- A sample failure fails the transaction of its page, like a post failure does.
+- `canon_v6` is the schema phase 5 reads. No other schema is loaded again.
+- The capture time of a corpus post comes from the manifest. Measured by parsing the
+  stored pages again: 1,839 of 1,839 posts match exactly one page, and the post on that
+  page has the same `raw_sha256` as the line in `posts.jsonl`. The fixture gives 19 of 19.
+- The reload of `canon_v6` changes no value of `posts`: 19 columns of 1,839 rows compared
+  on 2026-10-07, 0 differences. `news` has 1,566 rows and keeps them.
+- The sweep line gets `+N samples`, and the load line `samples: +N`.
+
+**Risks.**
+
+- A late sample sits in an early bucket when sweeps run by hand. The ranker must read
+  `age_seconds`.
+- `reactions_weighted` goes stale when the valence table changes. The list keeps the truth.
+- The reload touches rows the canonicalizer depends on. The comparison before it is the
+  guard.
+
+**Review, 2026-10-07.** One Skeptic helper read the epic; the designer played the
+Constraint Guardian and the User Advocate, and as Arbiter gave the verdict: REVISE, applied
+once. The Guardian and the Advocate raised nothing the Skeptic had not.
+
+| # | objection | outcome |
+|---|---|---|
+| S1 | the backfill gives the ranker samples a live digest does not have at ranking time, and `72h` has no upper age | rejected for this design: the age a period ranks on is ADR-009, and the ranker is not designed here; the measured ages went into the epic and the fact into `TODO.md` |
+| S2 | the first sample stays, so a bad sample stays for good | accepted in part: the epic says when a sample is written and how a wrong row is corrected; the first sample still stays (ADR-156) |
+| S3 | a mistake in the ranking config can fail the transaction that stores posts | accepted: the table is read and checked before the first request; no key can raise during the run |
+| S4 | the capture time of a corpus post is a guess, and the fallback invents a time | accepted: measured on the stored bytes, 1,839 of 1,839; the fallback is gone |
+| S5 | the guard of the reload proves less than the design says | accepted in part: all 19 written columns compared, the write set and the undo are named; "the baseline changes" rejected, the table was empty and nothing read it |
+| S6 | the bucket name no longer means "near the mark", and no reader rule exists | accepted in part: the section "What a reader may rely on"; no limit in the writer |
+| S7 | which rows exist depends on the pace of the channel and on the operator | accepted: a missing row means "not sampled" |
+| S8 | `reactions_weighted` has no version and will be wrong | accepted in part: the epic says no reader may take it as current after a change; a version field and dropping the column rejected (ADR-157) |
+| S9 | forwards, taken-back reactions, the emoji key and the clock are not in the edge cases | accepted: all four are; measured, a forward shows its own view counter |
+| S10 | the interface leaves the implementer guessing | accepted: the section "The interface" |
+
+*(Decided 2026-10-07 by an auto design of the `[phase 5]` queue entry. Amends ADR-030.)*
+
+### ADR-156 — A sample goes to the highest mark the post has passed, and the first one stays · accepted
+
+**Short:** Decided by the model (review fact:decisions): the age of a post is `captured_at - published_at` in whole seconds; its sample goes to the highest of the marks 1h, 6h, 24h and 72h that the age has reached, so a bucket holds an age from its mark up to the next mark and `72h` has no upper limit; a post under 1 hour gets no row; the first sample of a bucket stays, by `ON CONFLICT DO NOTHING`, and no stored row is ever changed; the writer sets no limit on how late a sample may be, `age_seconds` holds the real age, and a missing row means "not sampled"; refines ADR-008, which named the four ages and not the window of each. Rejected: the nearest mark, with a closer sample replacing a stored one (it overwrites rows, and a reading before the mark looks at the post too early); a row for a post under 1 hour (no ranking reads an age below the first mark, and it would hold the `1h` bucket against the better sample); a fixed limit in the writer (a dropped sample is gone, and the ranker can still ignore a kept one; review objection S6).
+
+### ADR-157 — `post_metrics.reactions` is the list of `posts.jsonl`, and the weighted sum is written at capture · accepted
+
+**Short:** Decided by the model (review fact:decisions): `reactions` holds a list of `{"emoji", "count", "is_rounded"}` in page order, the shape `posts.jsonl` already has, and an empty list for a post without reactions; `reactions_total` is the sum of the counts; `reactions_weighted` is the sum of count × valence with the table of `configs/ranking.yaml` as it is at capture, where an unknown emoji weighs 0; the list is the truth, a later change of the table changes no stored row, and no reader may take the stored number as current after such a change; the model type becomes `list[dict[str, Any]] | None`, with no migration; this settles the comment "Shape is phase 5's call" in `db/models.py`. Rejected: a map of emoji to count (it drops the rounding flag of ADR-010); leaving `reactions_weighted` at 0 or dropping the column (it is NOT NULL with no server default in 17 schemas, and alembic migrates `public` only); a field that names the valence table of a row (a new column for a number the list can rebuild; review objection S8).
+
+### ADR-158 — The due-sample worker of ADR-030 is built in phase 9 · accepted
+
+**Short:** Decided by the model (review fact:decisions): the worker that fetches a page for a post whose mark came due is not built now; phase 9 designs it together with its schedule, the request limit shared by two processes, a rule for a deleted post that stays due and an age after which no sample is asked for; it then only needs the posts that left the first page before a mark came due; until then a post gets a sample only from a page a sweep stores, so a post off the first page of its channel gets no later sample, a `1h` or `6h` row exists only when a sweep ran at that age, and with a 30-minute sweep a `1h` sample is up to 30 minutes late. Rejected: building it now as a command run by hand (no schedule exists to run it, and its rules depend on phase 9 facts that are still open); a third pass of the sweep for due posts (it changes the 10-minute cadence of ADR-030 without the owner).
 
 ## Evaluation
 
