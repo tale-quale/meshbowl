@@ -1,5 +1,51 @@
 # Changelog
 
+## 2026-10-07 — The project reads its OpenRouter key from its own variable name
+
+ADR-149, which keeps the rule of ADR-138 and replaces its mechanism. Design in
+`docs/epics/llm-layer.md`, "The key". No model was called.
+
+### What changed
+
+- `Settings` takes the key from `MESHBOWL_OPENROUTER_API_KEY` and from no other name. The
+  field is `meshbowl_openrouter_api_key`, with no alias. `OPENROUTER_API_KEY` is now a name
+  the code does not know: it is read neither from the shell nor from `.env`. The other
+  settings keep their names.
+- `build_llm_provider` in `cli.py` stops a command when the key is empty, before it
+  composes, reads or writes anything:
+
+  ```
+  no OpenRouter key: set MESHBOWL_OPENROUTER_API_KEY in .env
+  ```
+
+  This covers `canon run`, `canon probe` and `keywords build`, a `--dry-run` and a free
+  cache replay included. A `.env` that still holds the old name gets this line, not a
+  `401` on every post.
+- `.env.example` and `.env` hold the new name. In `.env` only the name of the line changed.
+  The value was not changed and was never printed: the check was a listing of the names.
+- `CLAUDE.md`, "The OpenRouter key", is the text of "The rule in `CLAUDE.md`" of the epic,
+  word for word. It no longer has the step that clears the shell variable.
+- `docker-compose.yml` did not change. The shell variable `OPENROUTER_API_KEY` was not
+  cleared or changed.
+
+### The live check
+
+One PowerShell call that called no model. `OPENROUTER_API_KEY` was set to
+`not-the-project-key` in that call only, and `MESHBOWL_OPENROUTER_API_KEY` was not set in
+the shell. The command of the new `CLAUDE.md` section printed `8c8`.
+
+### Text and tests
+
+- The epic section lost "Designed, not built".
+- Four new tests in `tests/test_llm.py`, the table of "Testing of this change": the shell
+  variable of another project is ignored, the old name in the file is ignored, the new
+  name in the shell wins, and an empty key stops `build_llm_provider`. Each builds
+  `Settings` from a temp file and sets or clears the two variables itself.
+- The one test helper that builds `Settings` with a key follows the new field name.
+
+780 tests pass, up from 776, and 2 are deselected. `mypy src/meshbowl` exits 0 and both
+ruff checks pass.
+
 ## 2026-10-07 — A command refuses a scratch schema that is out of date
 
 ADR-148. Design in `docs/epics/frozen-corpus.md`, "An out-of-date scratch schema". No model

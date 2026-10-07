@@ -241,7 +241,7 @@ class OpenRouterProvider:
 def make_client(settings: Settings) -> httpx.AsyncClient:
     """The shared client, with the headers OpenRouter attributes calls by."""
     headers = {
-        "Authorization": f"Bearer {settings.openrouter_api_key}",
+        "Authorization": f"Bearer {settings.meshbowl_openrouter_api_key}",
         "Content-Type": "application/json",
         "X-Title": settings.openrouter_app_name,
     }

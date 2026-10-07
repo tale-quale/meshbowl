@@ -452,7 +452,7 @@ tokens on any call, and its three calls paid the middle row of Google AI Studio.
 
 ## The key
 
-Designed, not built. ADR-149, which keeps the rule of ADR-138 and replaces its mechanism.
+ADR-149, which keeps the rule of ADR-138 and replaces its mechanism.
 
 ### Why
 

@@ -26,6 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
+from meshbowl.cli import build_llm_provider
 from meshbowl.config import Settings
 from meshbowl.db.models import LLMCall
 from meshbowl.llm.base import (
@@ -949,6 +950,88 @@ def test_the_check_counts_a_call_with_tokens_and_no_bill() -> None:
     assert check.lines() == ["billed $0.0000", "1 paid call(s) carried no billed cost"]
 
 
+# ------------------------------------------------------------------- the key (ADR-149)
+
+NEW_NAME = "MESHBOWL_OPENROUTER_API_KEY"
+OLD_NAME = "OPENROUTER_API_KEY"
+
+
+def settings_of(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    file: dict[str, str],
+    shell: dict[str, str],
+) -> Settings:
+    """`Settings` from a temp env file, with the two variables set as given and no other.
+
+    Never the real `.env`, and never the key the shell of the day happens to hold.
+    """
+    for name in (NEW_NAME, OLD_NAME):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in shell.items():
+        monkeypatch.setenv(name, value)
+    path = tmp_path / "test.env"
+    path.write_text("".join(f"{name}={value}\n" for name, value in file.items()), encoding="utf-8")
+    return Settings(_env_file=path)
+
+
+def test_the_shell_variable_of_another_project_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`OPENROUTER_API_KEY` is a name the code does not know, so it cannot pay here."""
+    settings = settings_of(
+        tmp_path, monkeypatch, file={NEW_NAME: "project-key"}, shell={OLD_NAME: "another-key"}
+    )
+
+    assert settings.meshbowl_openrouter_api_key == "project-key"
+
+
+def test_the_old_name_in_the_file_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither from the file nor from the shell. An alias would bring it back."""
+    settings = settings_of(
+        tmp_path, monkeypatch, file={OLD_NAME: "old-key"}, shell={OLD_NAME: "another-key"}
+    )
+
+    assert settings.meshbowl_openrouter_api_key == ""
+
+
+def test_the_new_name_in_the_shell_wins_over_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """How the key is swapped for one run. No other work uses that name."""
+    settings = settings_of(
+        tmp_path, monkeypatch, file={NEW_NAME: "file-key"}, shell={NEW_NAME: "shell-key"}
+    )
+
+    assert settings.meshbowl_openrouter_api_key == "shell-key"
+
+
+async def test_an_empty_key_stops_a_command_and_a_key_gives_the_two_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routing: Routing
+) -> None:
+    empty = settings_of(tmp_path, monkeypatch, file={}, shell={})
+    monkeypatch.setattr("meshbowl.cli.get_settings", lambda: empty)
+
+    with pytest.raises(SystemExit) as caught:
+        build_llm_provider(routing, 4)
+
+    assert str(caught.value) == "no OpenRouter key: set MESHBOWL_OPENROUTER_API_KEY in .env"
+
+    keyed = settings_of(tmp_path, monkeypatch, file={NEW_NAME: "project-key"}, shell={})
+    monkeypatch.setattr("meshbowl.cli.get_settings", lambda: keyed)
+
+    provider, transport = build_llm_provider(routing, 4)
+    try:
+        assert isinstance(provider, CachedProvider)
+        assert isinstance(transport, OpenRouterProvider)
+        assert provider.inner is transport
+    finally:
+        await transport.aclose()
+
+
 # ------------------------------------------------------------------------------ helpers
 
 
@@ -983,7 +1066,7 @@ class _provider:
             base_url="https://openrouter.test/api/v1",
         )
         return OpenRouterProvider(
-            Settings(openrouter_api_key="test"),
+            Settings(meshbowl_openrouter_api_key="test"),
             self._routing,
             client=self._client,
             sleep=_no_sleep,

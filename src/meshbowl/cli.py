@@ -393,8 +393,17 @@ def build_llm_provider(
     The cache is a decorator and not a feature of the provider (ADR-065), so this is the
     one place that composes them. Both halves come back: the wrapper is what a stage
     calls, and the inner one is what owns the HTTP client and has to be closed.
+
+    An empty key stops the command here, before anything is composed, read, written or
+    sent to a model (ADR-149). The key is read from ``MESHBOWL_OPENROUTER_API_KEY`` only,
+    so a ``.env`` that still holds the old name gives an empty key. Without this stop
+    such a run would get a ``401`` on every post, and a dry run or a free cache replay
+    would not show the missing key at all.
     """
-    inner = OpenRouterProvider(get_settings(), routing, concurrency=concurrency)
+    settings = get_settings()
+    if not settings.meshbowl_openrouter_api_key:
+        raise SystemExit("no OpenRouter key: set MESHBOWL_OPENROUTER_API_KEY in .env")
+    inner = OpenRouterProvider(settings, routing, concurrency=concurrency)
     return CachedProvider(inner, routing=routing, concurrency=concurrency), inner
 
 

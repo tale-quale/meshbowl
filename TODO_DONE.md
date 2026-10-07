@@ -1619,3 +1619,28 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass, the live check gave both results, and
   `CHANGELOG.md` has the entry with the test count.
 
+- [x] **[phase 3]** The project reads its OpenRouter key from its own variable name
+  (ADR-149, which replaces the mechanism of ADR-138). It waits on no other item. Design:
+  `docs/epics/llm-layer.md`, "The key".
+  - `config.py`: the field `openrouter_api_key` becomes `meshbowl_openrouter_api_key`, with
+    no alias and no `populate_by_name`. The other settings keep their names
+  - `llm/openrouter.py` and every test that builds `Settings` with a key follow the new
+    field name
+  - `cli.py`: `build_llm_provider` stops with `SystemExit` and the line of "An empty key"
+    when the key is empty, before it composes anything. The docstring says why
+  - `.env.example`: the line gets the new name. `.env`: the same rename of the name, by
+    hand; the value is not changed and is never printed. Checked by a listing of the names
+    of `.env` only
+  - `CLAUDE.md`: the section "The OpenRouter key" becomes the text of "The rule in
+    `CLAUDE.md`", word for word
+  - no change of `docker-compose.yml`, and the shell variable `OPENROUTER_API_KEY` is not
+    cleared, changed or read
+  - tests: the table of "Testing of this change", in `tests/test_llm.py`. No test reads
+    the real `.env`, and no test calls a real model
+  - a live check that calls no model, in one PowerShell call: `OPENROUTER_API_KEY` is set
+    to `not-the-project-key` in that call, and the command of the new `CLAUDE.md` section
+    then prints `8c8`. If it prints anything else, stop and ask
+  - the epic: the section loses "Designed, not built"
+  **Done when:** the four checks of `CLAUDE.md` pass, the live check printed `8c8`, and
+  `CHANGELOG.md` has the entry with the test count.
+
