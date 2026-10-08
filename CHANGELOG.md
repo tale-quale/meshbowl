@@ -1,5 +1,33 @@
 # Changelog
 
+## 2026-10-07 — `canon_v6` has the samples of the frozen snapshot
+
+ADR-155. Design in `docs/epics/post-metrics.md`, "One run on existing data". No code
+changed, no request was made and no model was called.
+
+- The guard ran first, read-only, with a script that is not committed. It compared what
+  `_post_values` gives for each of the 1,839 lines of
+  `eval/corpus/2026-09-14_2026-09-27/posts.jsonl` with the stored row of `canon_v6.posts`,
+  every key but `first_seen_at`: 0 differences in 19 columns of 1,839 rows. Before the
+  load, 1,836 posts had `canonicalized_at`, `news` had 1,566 rows and `post_metrics` had 0.
+- `corpus load 2026-09-14_2026-09-27 --schema canon_v6` printed `14 channels, 1839 posts
+  (+0 new, ~1839 updated), samples: +1839, aliases: 2 (0 created)`. It named no post
+  without a capture time.
+- `canon_v6.post_metrics` has 1,839 rows, one per post: 157 in `24h` with `age_seconds`
+  from 93,564 to 239,729, and 1,682 in `72h` with `age_seconds` from 259,208 to 1,278,142.
+  No row is in `1h` or `6h`. `captured_at` goes from 2026-09-28 23:35 to 23:55 UTC, the
+  page times of the manifest.
+- 1 row has `views` NULL, and every row holds a JSON array in `reactions`. The sum of
+  `reactions_total` is 712,784, the reaction count of `posts.jsonl`. The sum of
+  `reactions_weighted` is 310,683.3 with the valence table of this commit.
+- After the load the comparison gives 0 differences again, 1,836 posts have
+  `canonicalized_at`, and `news` has 1,566 rows. So no post was queued again.
+- A second load printed `samples: +0`.
+- No other schema was loaded, and nothing was deleted. `public.post_metrics` has 0 rows.
+  The undo is `DELETE FROM canon_v6.post_metrics`.
+
+853 tests pass, as before, and 2 are deselected.
+
 ## 2026-10-07 — Every stored page writes its samples to `post_metrics`
 
 ADR-155, ADR-156 and ADR-157. ADR-158 says what is not built: the worker of ADR-030.

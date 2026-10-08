@@ -657,66 +657,6 @@ a pause, is covered by ADR-106.
 
 **Short:** Decided by the model (review fact:decisions): one writer, `write_samples` in `pipeline/metrics.py`, puts one `post_metrics` row per post for every page the collector stores, in both passes of a sweep, and for every post of a `corpus load`, in the transaction of the page; a corpus post takes the `fetched_at` of the manifest page record whose time range holds it, and gets no row when no record matches; the valence table is read and checked once before the first request and the first write, and a bad file stops the command with one line; `corpus load` of `2026-09-14_2026-09-27` runs once into `canon_v6` behind a read-only comparison of the 19 written columns; no table, no column, no migration, no request and no model call; amends ADR-030, whose worker is no longer the only writer. Rejected: waiting for the worker of ADR-030 (every sweep until phase 9 keeps dropping what it parsed, and the ranker of phase 5 has no data); a table of every observation (changes ADR-008 for no present need); the manifest's `started_at` for a post that matches no page (an invented time with no mark; review objection S4).
 
-Design in `docs/epics/post-metrics.md`. Built with ADR-156, ADR-157 and ADR-158.
-
-**The fact that forced it.** The parser reads views and reactions for every post, and
-`upsert_posts` drops them, because `posts` has no column for them (ADR-048). Measured
-2026-10-07: `post_metrics` has 0 rows in all 17 schemas that hold `posts`. The samples of
-the 336 posts in `public` are gone.
-
-**Understanding.**
-
-- What: every page that is stored also stores what it showed for each post — views and
-  reactions — in `post_metrics`.
-- Why: the data is parsed and dropped today, and the ranker of phase 5 reads that table.
-- Who for: the ranker of phase 5 first, and the scheduled sweeps of phase 9 later.
-- Constraint: no extra request to the source, no schema change, no stored row changed.
-- Success: after a sweep or a corpus load, each post that is 1 hour old or more has a row
-  in the bucket of its age, and `canon_v6` holds 1,839 rows.
-- Not a goal: the worker of ADR-030; how the ranker treats a late or missing sample.
-
-**Assumptions.**
-
-- The table of `0001` is kept as it is. `reactions_weighted` is NOT NULL with no server
-  default in every schema, so the writer must fill it.
-- The valence table is `reaction_valence` of `configs/ranking.yaml`. Nothing loaded that
-  file before.
-- A sample failure fails the transaction of its page, like a post failure does.
-- `canon_v6` is the schema phase 5 reads. No other schema is loaded again.
-- The capture time of a corpus post comes from the manifest. Measured by parsing the
-  stored pages again: 1,839 of 1,839 posts match exactly one page, and the post on that
-  page has the same `raw_sha256` as the line in `posts.jsonl`. The fixture gives 19 of 19.
-- The reload of `canon_v6` changes no value of `posts`: 19 columns of 1,839 rows compared
-  on 2026-10-07, 0 differences. `news` has 1,566 rows and keeps them.
-- The sweep line gets `+N samples`, and the load line `samples: +N`.
-
-**Risks.**
-
-- A late sample sits in an early bucket when sweeps run by hand. The ranker must read
-  `age_seconds`.
-- `reactions_weighted` goes stale when the valence table changes. The list keeps the truth.
-- The reload touches rows the canonicalizer depends on. The comparison before it is the
-  guard.
-
-**Review, 2026-10-07.** One Skeptic helper read the epic; the designer played the
-Constraint Guardian and the User Advocate, and as Arbiter gave the verdict: REVISE, applied
-once. The Guardian and the Advocate raised nothing the Skeptic had not.
-
-| # | objection | outcome |
-|---|---|---|
-| S1 | the backfill gives the ranker samples a live digest does not have at ranking time, and `72h` has no upper age | rejected for this design: the age a period ranks on is ADR-009, and the ranker is not designed here; the measured ages went into the epic and the fact into `TODO.md` |
-| S2 | the first sample stays, so a bad sample stays for good | accepted in part: the epic says when a sample is written and how a wrong row is corrected; the first sample still stays (ADR-156) |
-| S3 | a mistake in the ranking config can fail the transaction that stores posts | accepted: the table is read and checked before the first request; no key can raise during the run |
-| S4 | the capture time of a corpus post is a guess, and the fallback invents a time | accepted: measured on the stored bytes, 1,839 of 1,839; the fallback is gone |
-| S5 | the guard of the reload proves less than the design says | accepted in part: all 19 written columns compared, the write set and the undo are named; "the baseline changes" rejected, the table was empty and nothing read it |
-| S6 | the bucket name no longer means "near the mark", and no reader rule exists | accepted in part: the section "What a reader may rely on"; no limit in the writer |
-| S7 | which rows exist depends on the pace of the channel and on the operator | accepted: a missing row means "not sampled" |
-| S8 | `reactions_weighted` has no version and will be wrong | accepted in part: the epic says no reader may take it as current after a change; a version field and dropping the column rejected (ADR-157) |
-| S9 | forwards, taken-back reactions, the emoji key and the clock are not in the edge cases | accepted: all four are; measured, a forward shows its own view counter |
-| S10 | the interface leaves the implementer guessing | accepted: the section "The interface" |
-
-*(Decided 2026-10-07 by an auto design of the `[phase 5]` queue entry. Amends ADR-030.)*
-
 ### ADR-156 — A sample goes to the highest mark the post has passed, and the first one stays · accepted
 
 **Short:** Decided by the model (review fact:decisions): the age of a post is `captured_at - published_at` in whole seconds; its sample goes to the highest of the marks 1h, 6h, 24h and 72h that the age has reached, so a bucket holds an age from its mark up to the next mark and `72h` has no upper limit; a post under 1 hour gets no row; the first sample of a bucket stays, by `ON CONFLICT DO NOTHING`, and no stored row is ever changed; the writer sets no limit on how late a sample may be, `age_seconds` holds the real age, and a missing row means "not sampled"; refines ADR-008, which named the four ages and not the window of each. Rejected: the nearest mark, with a closer sample replacing a stored one (it overwrites rows, and a reading before the mark looks at the post too early); a row for a post under 1 hour (no ranking reads an age below the first mark, and it would hold the `1h` bucket against the better sample); a fixed limit in the writer (a dropped sample is gone, and the ranker can still ignore a kept one; review objection S6).

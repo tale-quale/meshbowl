@@ -192,6 +192,9 @@ N counts the rows that were really inserted, not the rows that were tried.
 `python -m meshbowl.cli corpus load 2026-09-14_2026-09-27 --schema canon_v6` runs once
 after the code ships. `canon_v6` is the accepted schema that phase 5 reads.
 
+Run 2026-10-07, behind the guard below: 1,839 rows, 157 in `24h` and 1,682 in `72h`. The
+numbers of the run are in `CHANGELOG.md`.
+
 What the load writes in that schema:
 
 - 1,839 new `post_metrics` rows: 157 in `24h` and 1,682 in `72h`.

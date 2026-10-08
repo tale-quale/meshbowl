@@ -1760,3 +1760,21 @@ Search it by keyword and read only the matching item. Never read it whole.
   the test count, and the fixture load test finds 18 rows: 3 in `1h`, 5 in `6h`, 8 in
   `24h`, 2 in `72h`.
 
+- [x] **[phase 5]** `canon_v6` gets the samples of the frozen snapshot (ADR-155). It waits
+  on the item above. Design: `docs/epics/post-metrics.md`, "One run on existing data".
+  - first, read-only, with a script that is not committed: for every line of
+    `eval/corpus/2026-09-14_2026-09-27/posts.jsonl`, compare what `_post_values` gives
+    with the stored row of `canon_v6.posts`, every key but `first_seen_at`. Note the
+    counts of `canon_v6.posts` with `canonicalized_at`, of `canon_v6.news` and of
+    `canon_v6.post_metrics`. Measured 2026-10-07: 0 differences in 19 columns of 1,839
+    rows; 1,836; 1,566; 0
+  - when one value differs, or `post_metrics` is not empty: do not load. Write the fact to
+    `## Discovered`, leave this item unticked, and say in it that it waits for the owner
+  - then, once:
+    `uv run python -m meshbowl.cli corpus load 2026-09-14_2026-09-27 --schema canon_v6`
+  - no other schema is loaded, nothing is deleted, no model is called
+  **Done when:** `canon_v6.post_metrics` has 1,839 rows, 157 in `24h` and 1,682 in `72h`,
+  with `age_seconds` from 86,400 up; the load line says `samples: +1839` and names no post
+  without a capture time; the two noted counts of `posts` and `news` are unchanged; a
+  second load says `samples: +0`; and `CHANGELOG.md` has the numbers.
+
