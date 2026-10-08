@@ -1719,3 +1719,44 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry with
   the test count.
 
+- [x] **[phase 5]** Every stored page writes its samples to `post_metrics` (ADR-155,
+  ADR-156, ADR-157; ADR-158 says what is not built). It waits on no other item. Design:
+  `docs/epics/post-metrics.md`; the section names below are its sections.
+  - `pipeline/metrics.py`, new: `bucket_for`, `load_reaction_valence` and `write_samples`,
+    with the signatures of "The interface". The bucket rule is "Which bucket a sample goes
+    to"; the columns are "What a row holds". The insert is
+    `ON CONFLICT (post_id, age_bucket) DO NOTHING ... RETURNING id`, and the function
+    returns the number of returned rows
+  - `load_reaction_valence` reads `reaction_valence` of `configs/ranking.yaml`. It raises
+    one error type that names the file when the key is missing, is not a mapping, or holds
+    a weight that is not a number
+  - `pipeline/collector.py`: `Collector` takes an optional `valence` and loads the table
+    when it is built without one. `_store` calls `write_samples` after `upsert_posts`,
+    with `captured_at=page.fetched_at`. `ChannelResult.samples` and `SweepReport.samples`
+    hold the inserted rows. The docstrings that say views and reactions belong to
+    `post_metrics` stay true and now name the writer
+  - `pipeline/corpus.py`: `load_snapshot` takes an optional `valence`, loads the table at
+    its start without one, and writes the samples of each channel after `upsert_posts`.
+    The capture time is "The capture time of a corpus post": the page record of the
+    channel whose range holds `published_at`, both ends counted, the latest `fetched_at`
+    when several match, and no row when none matches. `LoadReport.samples` and
+    `LoadReport.no_capture_time` hold the two counts
+  - `db/models.py`: `PostMetric.reactions` is `Mapped[list[dict[str, Any]] | None]`, and
+    the comment "Shape is phase 5's call" is replaced by one that names ADR-157. No
+    migration, and no statement on a scratch schema
+  - `cli.py`: the channel line and the total line of `sweep` get `+N samples`; the line of
+    `corpus load` gets `samples: +N`, and `no capture time: M` when M is above 0.
+    `cmd_sweep` and `cmd_corpus_load` read the valence table before the adapter and the
+    session, and on its error print one line and return 1
+  - `docs/epics/frozen-corpus.md`: the `load` section says the load also writes one sample
+    per post, and "Not to be confused with" names `post-metrics.md`
+  - tests: every row of "Testing" in the epic, in `tests/test_metrics.py` (new),
+    `tests/test_collector.py`, `tests/test_corpus.py`, and the CLI test where the other
+    command tests are. No test uses the network or calls a model, and this item makes no
+    model call at all
+  - not in this item: the worker of ADR-030 (ADR-158), any change to `posts`, any limit on
+    how late a sample may be
+  **Done when:** the four checks of `CLAUDE.md` pass, `CHANGELOG.md` has the entry with
+  the test count, and the fixture load test finds 18 rows: 3 in `1h`, 5 in `6h`, 8 in
+  `24h`, 2 in `72h`.
+

@@ -74,6 +74,7 @@ from meshbowl.pipeline.keywords import (
     CutSweepReport,
     KeywordsConfig,
 )
+from meshbowl.pipeline.metrics import ValenceTableInvalid, load_reaction_valence
 from meshbowl.pipeline.probe import Probe, ProbeReport, probe_path, snapshot_window, write_probe
 from meshbowl.sources.throttle import (
     CircuitBreaker,
@@ -127,11 +128,18 @@ async def cmd_seed_channels() -> int:
 
 
 async def cmd_sweep(channels: list[str] | None, pages: int, backfill: bool) -> int:
+    try:
+        # Read before the adapter and the session, so a bad table stops the command
+        # with nothing fetched and nothing written (ADR-155).
+        valence = load_reaction_valence()
+    except ValenceTableInvalid as exc:
+        print(exc)
+        return 1
     limits = ScrapeLimits.load()
     adapter = build_adapter(limits, backfill=backfill)
     try:
         async with session_scope() as session:
-            collector = Collector(adapter, session, max_pages=pages)
+            collector = Collector(adapter, session, max_pages=pages, valence=valence)
             report = await collector.sweep(channels or None)
     finally:
         await adapter.aclose()
@@ -169,12 +177,14 @@ def _print_sweep(report: SweepReport) -> None:
         alias = f" (as {result.requested})" if named_otherwise else ""
         print(
             f"{name}{alias}: {result.pages} page(s), {result.posts_seen} posts, "
-            f"+{result.inserted} new, ~{result.updated} updated  [{status}]"
+            f"+{result.inserted} new, ~{result.updated} updated, "
+            f"+{result.samples} samples  [{status}]"
         )
     elapsed = (report.finished_at or report.started_at) - report.started_at
     print(
         f"\n{len(report.channels)} channels, {report.pages} pages, "
         f"+{report.inserted} new posts, ~{report.updated} updated, "
+        f"+{report.samples} samples, "
         f"{len(report.failed)} failed, {len(report.with_open_gap)} with an open gap, "
         f"{elapsed.total_seconds():.0f}s"
     )
@@ -330,12 +340,19 @@ def _schema_lacks(present: dict[str, set[str]]) -> str:
 
 async def cmd_corpus_load(snapshot_id: str, schema: str | None) -> int:
     """Read ``posts.jsonl`` into the database through ``upsert_posts``. No network."""
+    try:
+        # Read before the session, so a bad table stops the command with nothing
+        # written (ADR-155).
+        valence = load_reaction_valence()
+    except ValenceTableInvalid as exc:
+        print(exc)
+        return 1
     snapshot = open_snapshot(snapshot_id)
     try:
         async with session_scope() as session:
             if schema:
                 await prepare_schema(session, schema)
-            report = await load_snapshot(session, snapshot)
+            report = await load_snapshot(session, snapshot, valence=valence)
     except (AliasClash, SeedFileUnreadable) as exc:
         # The load is one transaction, so the posts are rolled back with the aliases
         # (ADR-093). One line, not a traceback: the message names what to fix.
@@ -343,9 +360,14 @@ async def cmd_corpus_load(snapshot_id: str, schema: str | None) -> int:
         print("nothing was loaded")
         return 1
     target = schema or get_settings().postgres_db
+    # The rows really inserted, and the posts no page record of the manifest holds.
+    samples = f"samples: +{report.samples}"
+    if report.no_capture_time:
+        samples += f", no capture time: {report.no_capture_time}"
     print(
         f"{report.snapshot_id} -> {target}: {report.channels} channels, "
         f"{report.posts} posts (+{report.inserted} new, ~{report.updated} updated), "
+        f"{samples}, "
         f"aliases: {report.aliases} ({report.aliases_created} created)"
     )
     return 0

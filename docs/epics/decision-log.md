@@ -44,13 +44,6 @@ Status values: **accepted** (decided, may not be built yet), **superseded**.
 
 **Short:** Metrics are captured at post ages +1h, +6h, +24h, +72h; `post_metrics.age_seconds` holds the real age. Refined by ADR-156: a sample goes to the highest mark the post has passed, and the first one stays.
 
-Snapshots at +1h, +6h, +24h, +72h. `post_metrics.age_seconds` records the actual
-age at capture.
-
-**Why:** otherwise a Monday post and a Sunday post are not comparable inside one
-weekly digest. Cron jitter means a "+24h" sample is never exactly 24h old, and the
-ranker needs to know how far off it was.
-
 ### ADR-009 — The ranking snapshot age is per-period, not global · accepted
 
 **Short:** The ranking snapshot age is per period: week ranks on +24h, day on +6h; the ER z-score is per (channel, snapshot age), with the baseline stored as of each day. Rejected: one global +24h rule (the daily digest ranks nothing recent).
@@ -467,67 +460,6 @@ a pause, is covered by ADR-106.
 ### ADR-106 — A sweep that stops early records its gap, and later sweeps close it · accepted
 
 **Short:** A sweep that stops before it meets its stored posts writes the gap down, and later sweeps close it with no person involved; any early stop counts — the page limit, a throttle signal, an open breaker, a spent daily budget, a failed fetch; no age limit on a gap; an open gap is not an error; the owner's choice, 2026-10-05. Rejected: all or nothing per channel (a cut sweep wastes its requests, and a gap larger than the page limit fails every time); report only and repair by hand (nobody watches a scheduled sweep). Its assumption that a sweep commits once at its end is changed by ADR-118: a sweep commits after each channel.
-
-Design in `docs/epics/sweep-gap.md`. Built with ADR-107, ADR-108 and ADR-109.
-
-**The fact that forced it.** `collect_channel` stops paging when a page goes at or below
-the highest stored id. After a sweep that stopped early the newest posts are stored, so
-the next sweep stops on its first page and the posts in between are never requested. Read
-from the code on 2026-10-04. On 2026-10-05, 13 of the 14 channels in `public` end on
-2026-09-28, a page holds 8 to 20 posts, and `--pages` defaults to 1: a plain `sweep` that
-day would have stored one page per channel and lost about six days under it.
-
-**Understanding.**
-
-- What: a sweep that stops early writes down the gap it left, and later sweeps close it.
-- Why: such a gap stays forever today, and ADR-030 promises that a sweep cannot miss posts.
-- Who for: the owner running sweeps by hand now, and the phase 9 schedule later.
-- Constraint: polite scraping is unchanged — rate, breaker, daily budget (ADR-029).
-- Success: after any early stop, repeated plain sweeps end with every post stored and no
-  gap recorded.
-- Not a goal: how deep a first contact with a new channel reads; `corpus capture`.
-
-**Assumptions.**
-
-- No age limit: a gap is closed however old it is. A month of pause on the busiest channel
-  is 30 to 75 pages.
-- New posts come before old ones: pass 1 always runs first.
-- A first contact never opens a gap, because nothing is stored under it.
-- Gap rows are written in the transaction of the sweep, which commits once at its end.
-- No gap exists in `public` on 2026-10-05, by its fetch history, so nothing is repaired
-  from before the change. The 13 channels that are behind get a gap from their next sweep.
-- The sweep line shows open gaps with the day the oldest was opened; the last line counts
-  channels with a gap. Message ids go to the log events, not to the line.
-- `channels.backfilled_to_msg_id`, unused since `0001`, is not reused.
-- Tests use the fake adapter. One live check on `yandex`, verified against a
-  `corpus capture` of the same days.
-
-**Risks.**
-
-- A post found days later has no early engagement sample. Phase 5 ranking has to accept it.
-- A channel that posts more than two pages between sweeps piles up gaps until `--pages`
-  is raised. They are recorded and dated, not silent.
-- An abandoned gap is a real loss (ADR-109).
-
-**Review, 2026-10-05.** One Skeptic helper read the epic; the designer played the
-Constraint Guardian and the User Advocate. Verdict: REVISE, accepted by the owner.
-
-| # | objection | outcome |
-|---|---|---|
-| S1 | one gap with a merge loses all repair progress on a second cut, and a cut pass 1 blocks repair for good | accepted: ADR-107, ADR-108 |
-| S2 | a gap whose floor can no longer be reached never closes and opens the breaker every sweep (also the Guardian's finding) | accepted: ADR-109 |
-| S3 | a stored page could give no cursor | rejected: `next_before` is the lowest id on the page, so a page with posts always has one; the epic now says so |
-| S4 | one exception rolls back every channel of the sweep | rejected for this design: true before it; recorded in `TODO.md` |
-| S5 | the output cannot tell a working gap from a stuck one | accepted: the count, the date, the abandoned state, the last line |
-| S6 | stated rules without a test | accepted: the test list went from 12 to 23; no test of the commit itself |
-| S7 | holes may already exist | rejected: the fetch history of `public` shows no cut sweep |
-| S8 | cost figures were averages | accepted: per-channel figures, called estimates |
-| S9 | the live check was "by eye" and had no failure rule | accepted: compared by id against `corpus capture`, stop after five runs; a live test of the throttle paths rejected, a throttle cannot be caused politely |
-| S10 | three sentences an implementer could read two ways | accepted: reworded |
-| A1 | the `--pages` help text no longer says what the flag does | accepted |
-
-*(Accepted 2026-10-05, from the brainstorming of the `[phase 1]` queue entry. Qualifies the
-"cannot miss posts" of ADR-030.)*
 
 ### ADR-107 — Gaps live in their own table, one row per cut, and never merge · accepted
 

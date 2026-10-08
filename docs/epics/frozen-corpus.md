@@ -48,8 +48,9 @@ The snapshot id is the window it covers, so the name says what is inside it.
 
 "Snapshot" also names the engagement sampling of ADR-008 and ADR-030 — reading a
 post's views and reactions at +1h, +6h, +24h and +72h into `post_metrics`. That is
-phase 5 and unrelated to this document. Where both appear, this one is the *corpus*
-snapshot.
+phase 5, and its design is `post-metrics.md`. Where both appear, this one is the
+*corpus* snapshot. The two meet in one place: `load` writes one such sample per post,
+see below.
 
 ---
 
@@ -83,6 +84,14 @@ you like.
 It reuses `upsert_posts`, so `content_sha256`, `is_ad` and `erid` are computed by the
 same code that computes them for a live sweep. A second writer would be a second set
 of answers.
+
+The load also writes one `post_metrics` sample per post (ADR-155): the views and the
+reactions of its line in `posts.jsonl`, through `write_samples`, the writer a sweep uses.
+The capture time is the `fetched_at` of the manifest page record that holds the post, so
+a second load writes no new sample. A post under 1 hour old at that time gets no row, and
+a post that no page record holds gets none and is counted. The output line says
+`samples: +N`, and `no capture time: M` when M is above 0. The design is
+`post-metrics.md`.
 
 `--schema` targets the scratch schema ADR-039 needs for phase 7. The default is the
 configured database.

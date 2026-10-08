@@ -189,10 +189,13 @@ abandoned, as counts — and what is left: the number of open gaps and the day t
 one was opened.
 
 ```
-whackdoor: 2 page(s), 31 posts, +31 new, ~0 updated  [ok, 1 gap open since 2026-10-05]
-yandex: 2 page(s), 16 posts, +8 new, ~8 updated  [ok, gap closed]
-provod: 2 page(s), 12 posts, +12 new, ~0 updated  [gap_abandoned]
+whackdoor: 2 page(s), 31 posts, +31 new, ~0 updated, +29 samples  [ok, 1 gap open since 2026-10-05]
+yandex: 2 page(s), 16 posts, +8 new, ~8 updated, +3 samples  [ok, gap closed]
+provod: 2 page(s), 12 posts, +12 new, ~0 updated, +12 samples  [gap_abandoned]
 ```
+
+`+N samples` counts the `post_metrics` rows the sweep inserted (ADR-155,
+`post-metrics.md`).
 
 The last line of the sweep adds the number of channels that still have an open gap.
 

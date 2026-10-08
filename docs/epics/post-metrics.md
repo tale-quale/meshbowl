@@ -2,6 +2,8 @@
 
 Status: decided by the model, 2026-10-07.
 
+Built 2026-10-07.
+
 Phase 5. What happens to the views and the reactions a page shows for each post.
 
 Decisions and their reasoning live in `decision-log.md` (ADR-155 to ADR-158). This file is

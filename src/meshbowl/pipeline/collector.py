@@ -18,6 +18,10 @@ not new evidence.
 reads ``fetch_log`` (ADR-029), so a fetch that leaves no row is a fetch that can
 neither be diagnosed nor counted — which is why a transport error still produces a
 row before the exception propagates.
+
+Views and reactions are not columns of ``posts`` (ADR-048). Every stored page hands
+them to ``write_samples`` of ``pipeline/metrics.py``, which keeps them in
+``post_metrics`` (ADR-155).
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +42,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.db.models import Channel, ChannelAlias, ChannelGap, FetchLog, Post
+from meshbowl.pipeline.metrics import load_reaction_valence, write_samples
 from meshbowl.sources.base import ChannelPage, FetchOutcome, RawPost
 from meshbowl.sources.throttle import BudgetExhausted, CircuitOpen
 from meshbowl.sources.tme_web import (
@@ -273,8 +278,9 @@ def content_sha256(post: RawPost) -> str:
     """Hash the parsed fields the canonicalizer reads (ADR-048).
 
     Views and reactions are excluded on purpose: they move constantly and belong
-    to ``post_metrics``. Serialization is sorted and separator-fixed, so the same
-    content always produces the same digest.
+    to ``post_metrics``, where ``write_samples`` puts them (ADR-155). Serialization
+    is sorted and separator-fixed, so the same content always produces the same
+    digest.
     """
     payload = json.dumps(
         {
@@ -444,6 +450,8 @@ class ChannelResult:
     posts_seen: int = 0
     inserted: int = 0
     updated: int = 0
+    #: The ``post_metrics`` rows this sweep really inserted, not the ones it tried (ADR-155).
+    samples: int = 0
     throttle_signals: list[str] = field(default_factory=list)
     skipped: str | None = None
     error: str | None = None
@@ -474,6 +482,10 @@ class SweepReport:
         return sum(result.updated for result in self.channels)
 
     @property
+    def samples(self) -> int:
+        return sum(result.samples for result in self.channels)
+
+    @property
     def pages(self) -> int:
         return sum(result.pages for result in self.channels)
 
@@ -500,7 +512,12 @@ async def newest_gap(session: AsyncSession, channel_id: int) -> ChannelGap | Non
 
 
 class Collector:
-    """Drives the adapter over a list of usernames and stores what comes back."""
+    """Drives the adapter over a list of usernames and stores what comes back.
+
+    ``valence`` is the table ``write_samples`` weighs reactions with. Without one it is
+    read from ``configs/ranking.yaml`` here, which is before the first request, so a bad
+    table never fails the transaction of a page (ADR-155).
+    """
 
     def __init__(
         self,
@@ -508,10 +525,12 @@ class Collector:
         session: AsyncSession,
         *,
         max_pages: int = 1,
+        valence: Mapping[str, float] | None = None,
     ) -> None:
         self._adapter = adapter
         self._session = session
         self.max_pages = max_pages
+        self._valence = load_reaction_valence() if valence is None else valence
 
     async def collect_channel(
         self, username: str, *, max_pages: int | None = None
@@ -578,12 +597,23 @@ class Collector:
         return None
 
     async def _store(self, result: ChannelResult, channel: Channel, page: ChannelPage) -> None:
-        """Store and log one page, the same way in both passes."""
+        """Store and log one page, the same way in both passes.
+
+        The samples are written in the transaction of their page, so the views and
+        reactions of a channel commit together with its posts (ADR-155).
+        """
         stored = await upsert_posts(self._session, channel, page.posts)
         result.pages += 1
         result.posts_seen += stored.seen
         result.inserted += stored.inserted
         result.updated += stored.updated
+        result.samples += await write_samples(
+            self._session,
+            channel.id,
+            page.posts,
+            captured_at=page.fetched_at,
+            valence=self._valence,
+        )
         await log_fetch(self._session, page.outcome, channel_id=channel.id)
         if page.outcome.throttle_signal:
             result.throttle_signals.append(page.outcome.throttle_signal)

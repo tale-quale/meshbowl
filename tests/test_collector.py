@@ -8,10 +8,11 @@ unique constraints, neither of which an in-memory stand-in would actually test.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -21,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
 from meshbowl.cli import _print_sweep, build_parser, cmd_sweep
-from meshbowl.db.models import Channel, ChannelAlias, ChannelGap, FetchLog, Post
+from meshbowl.db.models import Channel, ChannelAlias, ChannelGap, FetchLog, Post, PostMetric
 from meshbowl.pipeline.collector import (
     GAP_ABANDONED,
     GAP_STALLED_LIMIT,
@@ -648,12 +649,17 @@ HOST = "t.me"
 QUICK_TO_CALL_SLOW = ScrapeLimits(median_min_samples=1, slow_consecutive=1)
 
 
-def render_page(username: str, msg_ids: list[int]) -> str:
+def render_page(
+    username: str, msg_ids: list[int], published: Mapping[int, datetime] | None = None
+) -> str:
+    """A page of bare posts. Each is published at ``NOW``, the moment the fake adapter
+    fetches it, unless ``published`` says otherwise."""
+    published = published or {}
     widgets = "".join(
         f'<div class="tgme_widget_message" data-post="{username}/{msg_id}">'
         f'<div class="tgme_widget_message_text js-message_text">post {msg_id}</div>'
         f'<a class="tgme_widget_message_date" href="https://t.me/{username}/{msg_id}">'
-        f'<time datetime="{NOW.isoformat()}"></time></a>'
+        f'<time datetime="{published.get(msg_id, NOW).isoformat()}"></time></a>'
         f"</div>"
         for msg_id in msg_ids
     )
@@ -672,6 +678,9 @@ class FakeChannel:
         self.username = username
         self.page_size = page_size
         self.ids: set[int] = set()
+        #: When a post was published, for the ones that are not as new as the fetch.
+        #: A post that is not named here is 0 seconds old and so gets no sample.
+        self.published: dict[int, datetime] = {}
         self.clock = FakeClock()
         self.store = MemoryBreakerStore(clock=self.clock)
         #: The cursor of every request, in order. Tests clear it after their setup.
@@ -679,8 +688,10 @@ class FakeChannel:
         self.served = 0
         self._script: dict[int, Answer] = {}
 
-    def post(self, first: int, last: int) -> None:
+    def post(self, first: int, last: int, *, age: timedelta | None = None) -> None:
         self.ids.update(range(first, last + 1))
+        if age is not None:
+            self.published.update(dict.fromkeys(range(first, last + 1), NOW - age))
 
     def delete(self, first: int, last: int) -> None:
         self.ids.difference_update(range(first, last + 1))
@@ -691,7 +702,9 @@ class FakeChannel:
 
     def page(self, before: int | None) -> httpx.Response:
         ids = sorted(msg_id for msg_id in self.ids if before is None or msg_id < before)
-        return httpx.Response(200, text=render_page(self.username, ids[-self.page_size :]))
+        return httpx.Response(
+            200, text=render_page(self.username, ids[-self.page_size :], self.published)
+        )
 
     def __call__(self, request: httpx.Request) -> httpx.Response | Awaitable[httpx.Response]:
         raw = request.url.params.get("before")
@@ -1269,6 +1282,7 @@ def test_the_sweep_lines_show_an_open_a_closed_and_an_abandoned_gap(
                 pages=2,
                 posts_seen=31,
                 inserted=31,
+                samples=29,
                 gaps_opened=1,
                 gaps_open=1,
                 oldest_gap_opened_at=opened,
@@ -1280,6 +1294,7 @@ def test_the_sweep_lines_show_an_open_a_closed_and_an_abandoned_gap(
                 posts_seen=16,
                 inserted=8,
                 updated=8,
+                samples=3,
                 gaps_closed=1,
             ),
             ChannelResult(
@@ -1288,6 +1303,7 @@ def test_the_sweep_lines_show_an_open_a_closed_and_an_abandoned_gap(
                 pages=2,
                 posts_seen=12,
                 inserted=12,
+                samples=12,
                 gaps_abandoned=1,
                 error=GAP_ABANDONED,
             ),
@@ -1298,12 +1314,14 @@ def test_the_sweep_lines_show_an_open_a_closed_and_an_abandoned_gap(
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[:3] == [
-        "whackdoor: 2 page(s), 31 posts, +31 new, ~0 updated  [ok, 1 gap open since 2026-10-05]",
-        "yandex: 2 page(s), 16 posts, +8 new, ~8 updated  [ok, gap closed]",
-        "provod: 2 page(s), 12 posts, +12 new, ~0 updated  [gap_abandoned]",
+        "whackdoor: 2 page(s), 31 posts, +31 new, ~0 updated, +29 samples  "
+        "[ok, 1 gap open since 2026-10-05]",
+        "yandex: 2 page(s), 16 posts, +8 new, ~8 updated, +3 samples  [ok, gap closed]",
+        "provod: 2 page(s), 12 posts, +12 new, ~0 updated, +12 samples  [gap_abandoned]",
     ]
     assert lines[-1] == (
-        "3 channels, 6 pages, +51 new posts, ~8 updated, 1 failed, 1 with an open gap, 0s"
+        "3 channels, 6 pages, +51 new posts, ~8 updated, +44 samples, "
+        "1 failed, 1 with an open gap, 0s"
     )
 
 
@@ -1355,11 +1373,12 @@ async def test_the_sweep_command_exits_0_with_an_open_gap_and_says_when_it_close
     since = opened.astimezone(UTC).date().isoformat()
     assert (first, second) == (0, 0)
     assert channel_line(first_out) == (
-        f"gapped: 2 page(s), 10 posts, +10 new, ~0 updated  [ok, 1 gap open since {since}]"
+        "gapped: 2 page(s), 10 posts, +10 new, ~0 updated, +0 samples  "
+        f"[ok, 1 gap open since {since}]"
     )
     assert "0 failed, 1 with an open gap" in first_out
     assert channel_line(second_out) == (
-        "gapped: 2 page(s), 10 posts, +0 new, ~10 updated  [ok, gap closed]"
+        "gapped: 2 page(s), 10 posts, +0 new, ~10 updated, +0 samples  [ok, gap closed]"
     )
     assert "0 failed, 0 with an open gap" in second_out
 
@@ -1380,7 +1399,7 @@ async def test_the_sweep_command_exits_1_when_a_gap_is_abandoned(
     assert codes == [0, 0, 1]
     assert "[empty_page, 1 gap open since " in outputs[0]
     assert channel_line(outputs[2]) == (
-        "gapped: 2 page(s), 5 posts, +0 new, ~5 updated  [gap_abandoned]"
+        "gapped: 2 page(s), 5 posts, +0 new, ~5 updated, +0 samples  [gap_abandoned]"
     )
     assert "1 failed, 0 with an open gap" in outputs[2]
 
@@ -1557,5 +1576,201 @@ async def test_the_sweep_command_exits_1_after_an_http_error(
     assert code == 1
     # No page named the channel, so its line does not start the way `channel_line` expects.
     line = next(line for line in out.splitlines() if "page(s)" in line)
-    assert line.endswith(": 0 page(s), 0 posts, +0 new, ~0 updated  [HTTP 500]")
+    assert line.endswith(": 0 page(s), 0 posts, +0 new, ~0 updated, +0 samples  [HTTP 500]")
     assert "1 failed, 0 with an open gap" in out
+
+
+# ------------------------------------------------------------- post metrics (ADR-155)
+#
+# The rows of "Testing" in docs/epics/post-metrics.md that belong to the sweep. The fake
+# adapter fetches every page at ``NOW``, so the age of a post is ``NOW`` minus the time
+# its page shows.
+
+
+async def stored_samples(session: AsyncSession) -> list[tuple[int, str, int]]:
+    """Every sample as (msg_id, bucket, age in seconds), by message id."""
+    rows = await session.execute(
+        select(Post.msg_id, PostMetric.age_bucket, PostMetric.age_seconds)
+        .join(PostMetric, PostMetric.post_id == Post.id)
+        .order_by(Post.msg_id, PostMetric.age_seconds)
+    )
+    return [tuple(row) for row in rows]
+
+
+async def test_a_sweep_writes_a_sample_for_each_post_an_hour_old_or_more(
+    session: AsyncSession,
+) -> None:
+    channel = FakeChannel()
+    channel.post(1, 1, age=timedelta(hours=80))
+    channel.post(2, 2, age=timedelta(hours=30))
+    channel.post(3, 3, age=timedelta(hours=7))
+    channel.post(4, 4, age=timedelta(hours=1))
+    channel.post(5, 5, age=timedelta(minutes=59, seconds=59))
+
+    result = await sweep(session, channel)
+
+    assert await stored_samples(session) == [
+        (1, "72h", 288_000),
+        (2, "24h", 108_000),
+        (3, "6h", 25_200),
+        (4, "1h", 3_600),
+    ]
+    # The fake adapter stamps the page with ``NOW``, and that is the capture time.
+    captured = (await session.execute(select(PostMetric.captured_at))).scalars().all()
+    assert captured == [NOW] * 4
+    assert result.samples == 4
+    assert (result.posts_seen, result.inserted) == (5, 5)
+
+
+async def test_a_sweep_of_a_real_page_stores_its_views_and_reactions(
+    session: AsyncSession,
+) -> None:
+    parsed = page("exploitex")
+    await seed_channels(session, [SeedChannel(username="exploitex")])
+    adapter = adapter_over(serve_fixtures)
+
+    async with adapter:
+        report = await Collector(adapter, session).sweep()
+
+    # Every post of the page is between 4 and 10 hours old at ``NOW``.
+    assert report.samples == len(parsed.posts) == 7
+    rows = (
+        await session.execute(
+            select(Post.msg_id, PostMetric)
+            .join(PostMetric, PostMetric.post_id == Post.id)
+            .order_by(Post.msg_id)
+        )
+    ).all()
+    assert [msg_id for msg_id, _ in rows] == [post.msg_id for post in parsed.posts]
+    for (_, row), post in zip(rows, parsed.posts, strict=True):
+        assert row.captured_at == parsed.fetched_at == NOW
+        assert row.age_seconds == (NOW - post.published_at) // timedelta(seconds=1)
+        assert (row.views, row.views_is_rounded) == (post.views, post.views_is_rounded)
+        assert row.reactions == [
+            {"emoji": reaction.emoji, "count": reaction.count, "is_rounded": reaction.is_rounded}
+            for reaction in post.reactions
+        ]
+        assert row.reactions_total == sum(reaction.count for reaction in post.reactions)
+    assert {row.age_bucket for _, row in rows} == {"1h", "6h"}
+    assert all(row.views is not None and row.reactions for _, row in rows)
+
+
+async def test_a_page_of_pass_two_writes_samples_too(session: AsyncSession) -> None:
+    channel = await channel_with_stored_posts(session)
+    channel.post(6, 15, age=timedelta(hours=2))
+
+    result = await sweep(session, channel)
+
+    # Pass 1 took the page 11-15 and was cut by the page limit, so pass 2 took 6-10.
+    assert channel.asked == [None, 11]
+    assert await stored_samples(session) == [(msg_id, "1h", 7_200) for msg_id in range(6, 16)]
+    assert result.samples == 10
+
+
+async def test_the_samples_of_a_result_are_the_rows_that_were_really_inserted(
+    session: AsyncSession,
+) -> None:
+    """A second sweep in the same bucket sees the same posts and inserts nothing."""
+    channel = FakeChannel()
+    channel.post(1, 5, age=timedelta(hours=7))
+    async with adapter_for(channel) as adapter:
+        collector = Collector(adapter, session)
+        first = await collector.sweep([channel.username])
+        second = await collector.sweep([channel.username])
+
+    assert (first.samples, second.samples) == (5, 0)
+    assert (second.inserted, second.updated) == (0, 5)
+    assert first.channels[0].samples == await count(session, PostMetric) == 5
+
+
+async def test_a_page_fetched_under_an_alias_gives_its_samples_to_the_canonical_channel(
+    session: AsyncSession,
+) -> None:
+    adapter = adapter_over(serve_fixtures)
+    async with adapter:
+        result = await Collector(adapter, session).collect_channel("zadrot")
+
+    assert result.canonical == "remedia"
+    owners = await session.execute(
+        select(Channel.username)
+        .join(Post, Post.channel_id == Channel.id)
+        .join(PostMetric, PostMetric.post_id == Post.id)
+        .distinct()
+    )
+    assert owners.scalars().all() == ["remedia"]
+    assert result.samples == await count(session, PostMetric) > 0
+
+
+async def test_a_collector_takes_the_valence_table_it_is_given(session: AsyncSession) -> None:
+    parsed = page("exploitex")
+    first = parsed.posts[0]
+    emoji = first.reactions[0].emoji
+
+    adapter = adapter_over(serve_fixtures)
+    async with adapter:
+        await Collector(adapter, session, valence={emoji: 2.0}).collect_channel("exploitex")
+
+    weighted = await session.execute(
+        select(PostMetric.reactions_weighted)
+        .join(Post, Post.id == PostMetric.post_id)
+        .where(Post.msg_id == first.msg_id)
+    )
+    assert weighted.scalar_one() == 2.0 * first.reactions[0].count
+
+
+def never_called(*args: object, **kwargs: object) -> object:
+    raise AssertionError("the command went on after a valence table that does not pass")
+
+
+async def test_the_sweep_command_stops_on_a_valence_table_that_does_not_pass(
+    session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """One line, exit 1, no request and no write."""
+    ranking = tmp_path / "ranking.yaml"
+    ranking.write_text('reaction_valence:\n  "👍": much\n', encoding="utf-8")
+    channel = FakeChannel()
+    channel.post(1, 5, age=timedelta(hours=2))
+    sweep_command_over(monkeypatch, session, channel)
+    monkeypatch.setattr("meshbowl.pipeline.metrics.RANKING_CONFIG", ranking)
+
+    code = await cmd_sweep([channel.username], 1, False)
+    lines = capsys.readouterr().out.splitlines()
+
+    assert code == 1
+    assert len(lines) == 1
+    assert str(ranking) in lines[0] and "reaction_valence" in lines[0]
+    assert channel.asked == []
+    assert await count(session, Post) == await count(session, FetchLog) == 0
+    assert await count(session, PostMetric) == 0
+
+    # Not even the adapter and the session are built.
+    monkeypatch.setattr("meshbowl.cli.build_adapter", never_called)
+    monkeypatch.setattr("meshbowl.cli.session_scope", never_called)
+    assert await cmd_sweep([channel.username], 1, False) == 1
+
+
+async def test_the_sweep_command_says_how_many_samples_it_inserted(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    channel = FakeChannel()
+    channel.post(1, 4, age=timedelta(hours=2))
+    channel.post(5, 5)
+    sweep_command_over(monkeypatch, session, channel)
+
+    first = await cmd_sweep([channel.username], 1, False)
+    first_out = capsys.readouterr().out
+    second = await cmd_sweep([channel.username], 1, False)
+    second_out = capsys.readouterr().out
+
+    assert (first, second) == (0, 0)
+    assert channel_line(first_out) == (
+        "gapped: 1 page(s), 5 posts, +5 new, ~0 updated, +4 samples  [ok]"
+    )
+    assert "+5 new posts, ~0 updated, +4 samples, 0 failed" in first_out
+    assert channel_line(second_out) == (
+        "gapped: 1 page(s), 5 posts, +0 new, ~5 updated, +0 samples  [ok]"
+    )
+    assert "+0 new posts, ~5 updated, +0 samples, 0 failed" in second_out

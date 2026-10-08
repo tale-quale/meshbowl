@@ -34,7 +34,7 @@ import json
 import os
 import socket
 import zlib
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -54,6 +54,7 @@ from meshbowl.pipeline.collector import (
     resolve_channel,
     upsert_posts,
 )
+from meshbowl.pipeline.metrics import load_reaction_valence, write_samples
 from meshbowl.sources.base import ChannelPage, FetchOutcome, RawPost, Reaction
 from meshbowl.sources.throttle import BudgetExhausted, CircuitOpen
 from meshbowl.sources.tme_web import (
@@ -1189,6 +1190,10 @@ class LoadReport:
     #: (ADR-093).
     aliases: int = 0
     aliases_created: int = 0
+    #: The ``post_metrics`` rows this load really inserted, and the posts that got none
+    #: because no page record of the manifest holds them (ADR-155).
+    samples: int = 0
+    no_capture_time: int = 0
 
 
 class SeedFileUnreadable(RuntimeError):
@@ -1228,12 +1233,34 @@ def _synthetic_page(channel: str, fetched_at: datetime) -> ChannelPage:
     )
 
 
+def capture_time(records: Iterable[PageRecord], post: RawPost) -> datetime | None:
+    """When the page that showed this post was fetched, by the manifest (ADR-155).
+
+    ``posts.jsonl`` does not say when a post was fetched. The page records do: the post
+    takes the ``fetched_at`` of the record of its channel whose time range holds its
+    ``published_at``, both ends counted. When several match, the latest wins, as the
+    later copy of a post wins in :func:`sort_posts`. ``None`` when none matches: such a
+    post gets no sample, because any other time would be an invented one.
+    """
+    published_at = _as_utc(post.published_at)
+    matching = [
+        record.fetched_at
+        for record in records
+        if record.channel == post.canonical_username
+        and record.oldest_post_at is not None
+        and record.newest_post_at is not None
+        and record.oldest_post_at <= published_at <= record.newest_post_at
+    ]
+    return max(matching, default=None)
+
+
 async def load_snapshot(
     session: AsyncSession,
     snapshot: Snapshot,
     *,
     now: datetime | None = None,
     seeds: Sequence[SeedChannel] | None = None,
+    valence: Mapping[str, float] | None = None,
 ) -> LoadReport:
     """Insert a snapshot's ``posts.jsonl`` through the live sweep's writer.
 
@@ -1249,13 +1276,24 @@ async def load_snapshot(
     snapshot lacks. A clash raises ``AliasClash`` and an unreadable seed file raises
     ``SeedFileUnreadable``; the caller owns the transaction and must write nothing then.
 
+    Each channel's posts also get their ``post_metrics`` samples, through the writer a
+    sweep uses (ADR-155). The capture time of a post comes from the manifest, see
+    :func:`capture_time`, so it never depends on when the load runs and a second load
+    writes no new row. The valence table is read here, before the first write, when the
+    caller gives none; a bad one raises ``ValenceTableInvalid``.
+
     No network, so it runs in seconds and as often as the database is emptied.
     """
+    table = load_reaction_valence() if valence is None else valence
     seeded = _seeds_for_load() if seeds is None else tuple(seeds)
     posts = read_posts_jsonl(snapshot.posts_path)
     by_channel: dict[str, list[RawPost]] = {}
     for post in posts:
         by_channel.setdefault(post.canonical_username, []).append(post)
+    manifest = snapshot.read_manifest()
+    records: dict[str, list[PageRecord]] = {}
+    for record in () if manifest is None else manifest.pages:
+        records.setdefault(record.channel, []).append(record)
 
     moment = now or datetime.now(UTC)
     report = LoadReport(snapshot_id=snapshot.id, channels=len(by_channel), posts=len(posts))
@@ -1266,6 +1304,19 @@ async def load_snapshot(
         stored = await upsert_posts(session, channel, by_channel[name], now=moment)
         report.inserted += stored.inserted
         report.updated += stored.updated
+
+        # One call per capture time: the posts of one page share theirs.
+        captured: dict[datetime, list[RawPost]] = {}
+        for post in by_channel[name]:
+            captured_at = capture_time(records.get(name, ()), post)
+            if captured_at is None:
+                report.no_capture_time += 1
+            else:
+                captured.setdefault(captured_at, []).append(post)
+        for captured_at in sorted(captured):
+            report.samples += await write_samples(
+                session, channel.id, captured[captured_at], captured_at=captured_at, valence=table
+            )
 
     for seed in seeded:
         owner = resolved.get(seed.username)

@@ -238,9 +238,10 @@ class PostMetric(Base):
 
     views: Mapped[int | None] = mapped_column(Integer)
     views_is_rounded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    # Shape is phase 5's call: whether the ADR-010 rounding flag belongs inside
-    # the payload is decided when the snapshot worker writes this table.
-    reactions: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # A list of ``{"emoji", "count", "is_rounded"}`` in page order, the shape of
+    # ``posts.jsonl``, so the ADR-010 rounding flag stays with each count (ADR-157).
+    # An empty list for a post without reactions.
+    reactions: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     reactions_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     reactions_weighted: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
 

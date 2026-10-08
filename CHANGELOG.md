@@ -1,5 +1,55 @@
 # Changelog
 
+## 2026-10-07 — Every stored page writes its samples to `post_metrics`
+
+ADR-155, ADR-156 and ADR-157. ADR-158 says what is not built: the worker of ADR-030.
+Design in `docs/epics/post-metrics.md`. No request was made and no model was called.
+
+- `pipeline/metrics.py` is new. `write_samples` writes one `post_metrics` row per post:
+  the views, the list of reactions with the rounding flag of each count, their total and
+  their weighted sum. Before, the parser read these for every post and `upsert_posts`
+  dropped them, so the table had 0 rows in every schema.
+- `bucket_for` gives the bucket of an age: the highest of 1h, 6h, 24h and 72h that the
+  post has passed. A post under 1 hour gets no row. `age_seconds` holds the real age.
+- The first sample of a bucket stays. The insert is `ON CONFLICT (post_id, age_bucket) DO
+  NOTHING ... RETURNING id`, so no stored row is changed, and the function returns the
+  rows that were really inserted.
+- `load_reaction_valence` reads `reaction_valence` of `configs/ranking.yaml`. Nothing read
+  that file before. It raises `ValenceTableInvalid`, in one line that names the file, when
+  the file cannot be read, the key is missing or is not a mapping, a key is not text, or
+  a weight is not a finite number. An emoji that is not in the table weighs 0.
+- `Collector._store` calls the writer after `upsert_posts`, with the fetch time of the
+  page, in both passes of a sweep. `Collector` takes an optional `valence` and reads the
+  table when it is built without one. `ChannelResult.samples` and `SweepReport.samples`
+  hold the inserted rows.
+- `load_snapshot` writes the samples of each channel after its posts. `capture_time` gives
+  a post the `fetched_at` of the manifest page record of its channel whose time range holds
+  it, both ends counted, and the latest one when several match. A post that no record
+  holds gets no row. `LoadReport.samples` and `LoadReport.no_capture_time` hold the two
+  counts. The capture time never depends on when the load runs, so a second load writes 0
+  rows.
+- `sweep` prints `+N samples` at the end of the counts of each channel line, and the sum in
+  the total line. `corpus load` prints `samples: +N` after the post counts, and `no capture
+  time: M` when M is above 0. Both commands read the valence table before the adapter and
+  the session. On a table that does not pass they print one line and exit 1, with nothing
+  fetched and nothing written.
+- `PostMetric.reactions` is typed `list[dict[str, Any]] | None`, and its comment names
+  ADR-157. The column is JSONB as before. No migration, and no statement on a scratch
+  schema.
+- `docs/epics/frozen-corpus.md` says the load writes one sample per post and names
+  `post-metrics.md`. The three example lines of `docs/epics/sweep-gap.md` show `+N samples`.
+  `post-metrics.md` says "Built 2026-10-07".
+- 59 new tests: 41 in `tests/test_metrics.py`, new, 8 in `tests/test_collector.py` and 10 in
+  `tests/test_corpus.py`. The fixture load writes 18 rows for its 19 posts: 3 in `1h`, 5 in
+  `6h`, 8 in `24h` and 2 in `72h`. One post is 31 minutes old and gets none. Four existing
+  tests assert the sweep line with `+N samples`.
+- Read from the files, with no database: `capture_time` and `bucket_for` over
+  `2026-09-14_2026-09-27` give 1,839 posts with a capture time, 157 in `24h` and 1,682 in
+  `72h`, with ages from 93,564 to 1,278,142 seconds. No schema was loaded by this change.
+
+853 tests pass, up from 794, and 2 are deselected. `mypy src/meshbowl` exits 0 and both
+ruff checks pass.
+
 ## 2026-10-07 — The provider of a retried call is the last one that named itself
 
 ADR-154, which amends one clause of ADR-150. Design in `docs/epics/llm-layer.md`, "The

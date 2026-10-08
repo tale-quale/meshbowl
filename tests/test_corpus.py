@@ -25,6 +25,7 @@ import os
 import shutil
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -35,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.cli import capture_window, cmd_corpus_load, main, prepare_schema
 from meshbowl.db.base import Base
-from meshbowl.db.models import Channel, ChannelAlias, Post
+from meshbowl.db.models import Channel, ChannelAlias, Post, PostMetric
 from meshbowl.pipeline.canon import load_vocabulary, posts_in_scope
 from meshbowl.pipeline.canonicalizer import build_prompt
 from meshbowl.pipeline.collector import (
@@ -68,6 +69,7 @@ from meshbowl.pipeline.corpus import (
     write_posts_jsonl,
 )
 from meshbowl.pipeline.facets import Vocabulary, seed_facets
+from meshbowl.pipeline.metrics import ValenceTableInvalid
 from meshbowl.sources.base import RawPost
 from meshbowl.sources.throttle import (
     CircuitBreaker,
@@ -1517,7 +1519,7 @@ async def aliases_by_channel(session: AsyncSession) -> dict[str, str]:
     return {alias: holder for alias, holder in rows.tuples()}
 
 
-async def count_of(session: AsyncSession, table: type[Post] | type[ChannelAlias]) -> int:
+async def count_of(session: AsyncSession, table: type[Base]) -> int:
     return (await session.execute(select(func.count()).select_from(table))).scalar_one()
 
 
@@ -1717,6 +1719,259 @@ async def test_the_load_command_fails_on_a_seed_file_it_cannot_read(
     assert await count_of(session, Post) == 0
     with pytest.raises(SeedFileUnreadable):
         await load_snapshot(session, FIXTURE_SNAPSHOT)
+
+
+# ------------------------------------------------------ load: post metrics (ADR-155)
+#
+# The rows of "Testing" in docs/epics/post-metrics.md that belong to the load. Both
+# pages of the fixture snapshot were fetched at 2026-09-24 19:30 UTC, and its 19 posts
+# are from 31 minutes to 85 hours old at that moment.
+
+FIXTURE_FETCHED_AT = datetime(2026, 9, 24, 19, 30, tzinfo=UTC)
+
+
+async def samples_by_bucket(session: AsyncSession) -> dict[str, int]:
+    rows = await session.execute(
+        select(PostMetric.age_bucket, func.count()).group_by(PostMetric.age_bucket)
+    )
+    return {bucket: rows_in_it for bucket, rows_in_it in rows.tuples()}
+
+
+async def posts_without_a_sample(session: AsyncSession) -> list[int]:
+    rows = await session.execute(
+        select(Post.msg_id)
+        .outerjoin(PostMetric, PostMetric.post_id == Post.id)
+        .where(PostMetric.id.is_(None))
+        .order_by(Post.msg_id)
+    )
+    return list(rows.scalars())
+
+
+def fixture_snapshot_with(tmp_path: Path, change: Callable[[Manifest], None]) -> Snapshot:
+    """A copy of the fixture snapshot whose manifest ``change`` has edited."""
+    snapshot = copy_fixture_snapshot(tmp_path)
+    manifest = snapshot.read_manifest()
+    assert manifest is not None
+    change(manifest)
+    snapshot.write_manifest(manifest)
+    return snapshot
+
+
+async def test_load_writes_a_sample_for_every_fixture_post_an_hour_old_or_more(
+    session: AsyncSession,
+) -> None:
+    report = await load_snapshot(session, FIXTURE_SNAPSHOT)
+
+    assert (report.samples, report.no_capture_time) == (18, 0)
+    assert await count_of(session, PostMetric) == 18
+    assert await samples_by_bucket(session) == {"1h": 3, "6h": 5, "24h": 8, "72h": 2}
+    # `neuroset_vidit/14043` is 30 minutes old at the fetch of its page.
+    assert await posts_without_a_sample(session) == [14043]
+
+    manifest = FIXTURE_SNAPSHOT.read_manifest()
+    assert manifest is not None
+    fetched_at = {record.channel: record.fetched_at for record in manifest.pages}
+    assert set(fetched_at.values()) == {FIXTURE_FETCHED_AT}
+    rows = await session.execute(
+        select(Channel.username, PostMetric.captured_at, PostMetric.age_seconds, Post.published_at)
+        .join(Post, Post.channel_id == Channel.id)
+        .join(PostMetric, PostMetric.post_id == Post.id)
+    )
+    for username, captured_at, age_seconds, published_at in rows.tuples():
+        assert captured_at == fetched_at[username]
+        assert age_seconds == (captured_at - published_at) // timedelta(seconds=1)
+
+
+async def test_a_loaded_sample_holds_the_views_and_reactions_of_its_line(
+    session: AsyncSession,
+) -> None:
+    await load_snapshot(session, FIXTURE_SNAPSHOT, valence={"🔥": 1.0, "👎": -1.0})
+
+    lines = {
+        (post.canonical_username, post.msg_id): post
+        for post in read_posts_jsonl(FIXTURE_SNAPSHOT.posts_path)
+    }
+    rows = await session.execute(
+        select(Channel.username, Post.msg_id, PostMetric)
+        .join(Post, Post.channel_id == Channel.id)
+        .join(PostMetric, PostMetric.post_id == Post.id)
+    )
+    seen = 0
+    for username, msg_id, row in rows.tuples():
+        post = lines[(username, msg_id)]
+        assert (row.views, row.views_is_rounded) == (post.views, post.views_is_rounded)
+        # The shape of `posts.jsonl`, one for one.
+        assert row.reactions == post_to_json(post)["reactions"]
+        assert row.reactions_total == sum(reaction.count for reaction in post.reactions)
+        assert row.reactions_weighted == sum(
+            reaction.count * {"🔥": 1.0, "👎": -1.0}.get(reaction.emoji, 0.0)
+            for reaction in post.reactions
+        )
+        seen += 1
+    assert seen == 18
+    weights = (await session.execute(select(PostMetric.reactions_weighted))).scalars().all()
+    assert any(weight != 0 for weight in weights)
+
+
+async def test_a_second_load_writes_no_sample(session: AsyncSession) -> None:
+    """The capture time comes from the manifest, never from the time of the load."""
+    first = await load_snapshot(session, FIXTURE_SNAPSHOT, now=NOW)
+    before = (await session.execute(select(func.max(PostMetric.id)))).scalar_one()
+
+    second = await load_snapshot(session, FIXTURE_SNAPSHOT, now=NOW + timedelta(days=30))
+
+    assert (first.samples, second.samples) == (18, 0)
+    assert (second.inserted, second.updated) == (0, 19)
+    assert await count_of(session, PostMetric) == 18
+    assert (await session.execute(select(func.max(PostMetric.id)))).scalar_one() == before
+    captured = (await session.execute(select(PostMetric.captured_at).distinct())).scalars().all()
+    assert captured == [FIXTURE_FETCHED_AT]
+
+
+async def test_a_post_on_two_page_records_takes_the_later_fetch(
+    session: AsyncSession, tmp_path: Path
+) -> None:
+    later = FIXTURE_FETCHED_AT + timedelta(days=1)
+    earlier = FIXTURE_FETCHED_AT - timedelta(hours=2)
+
+    def add_two_records(manifest: Manifest) -> None:
+        page = next(record for record in manifest.pages if record.channel == "exploitex")
+        # The later one first and the earlier one last, so neither the first match nor
+        # the last one is the answer.
+        manifest.pages.insert(0, replace(page, cursor=36900, fetched_at=later))
+        manifest.pages.append(replace(page, cursor=36901, fetched_at=earlier))
+
+    report = await load_snapshot(session, fixture_snapshot_with(tmp_path, add_two_records))
+
+    rows = await session.execute(
+        select(Channel.username, PostMetric.captured_at, PostMetric.age_bucket)
+        .join(Post, Post.channel_id == Channel.id)
+        .join(PostMetric, PostMetric.post_id == Post.id)
+    )
+    by_channel: dict[str, set[tuple[datetime, str]]] = {}
+    for username, captured_at, bucket in rows.tuples():
+        by_channel.setdefault(username, set()).add((captured_at, bucket))
+    # A day later every `exploitex` post is between 28 and 33 hours old.
+    assert by_channel["exploitex"] == {(later, "24h")}
+    assert {captured_at for captured_at, _ in by_channel["neuroset_vidit"]} == {FIXTURE_FETCHED_AT}
+    assert (report.samples, report.no_capture_time) == (18, 0)
+
+
+async def test_a_post_that_no_page_record_holds_gets_no_sample_and_is_counted(
+    session: AsyncSession, tmp_path: Path
+) -> None:
+    second_oldest = datetime(2026, 9, 24, 11, 29, 57, tzinfo=UTC)
+
+    def narrow_the_range(manifest: Manifest) -> None:
+        for index, record in enumerate(manifest.pages):
+            if record.channel == "exploitex":
+                manifest.pages[index] = replace(record, oldest_post_at=second_oldest)
+
+    report = await load_snapshot(session, fixture_snapshot_with(tmp_path, narrow_the_range))
+
+    # `exploitex/36858` is older than the range now. The post at the new end still counts.
+    assert (report.samples, report.no_capture_time) == (17, 1)
+    assert await posts_without_a_sample(session) == [14043, 36858]
+    assert await count_of(session, Post) == 19
+
+
+async def test_a_channel_without_a_page_record_gets_no_sample(
+    session: AsyncSession, tmp_path: Path
+) -> None:
+    def drop_a_channel(manifest: Manifest) -> None:
+        manifest.pages[:] = [record for record in manifest.pages if record.channel != "exploitex"]
+
+    report = await load_snapshot(session, fixture_snapshot_with(tmp_path, drop_a_channel))
+
+    assert (report.samples, report.no_capture_time) == (11, 7)
+    assert (report.inserted, await count_of(session, Post)) == (19, 19)
+
+
+def never_called(*args: object, **kwargs: object) -> object:
+    raise AssertionError("the command went on after a valence table that does not pass")
+
+
+async def test_the_load_command_says_how_many_samples_it_inserted(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("meshbowl.cli.session_scope", scope_over(session))
+    monkeypatch.setattr("meshbowl.pipeline.corpus.load_seed_channels", lambda: ())
+
+    first = await cmd_corpus_load(FIXTURE_SNAPSHOT.id, None)
+    first_line = capsys.readouterr().out.strip()
+    second = await cmd_corpus_load(FIXTURE_SNAPSHOT.id, None)
+    second_line = capsys.readouterr().out.strip()
+
+    assert (first, second) == (0, 0)
+    assert first_line.endswith(
+        "2 channels, 19 posts (+19 new, ~0 updated), samples: +18, aliases: 0 (0 created)"
+    )
+    assert second_line.endswith(
+        "2 channels, 19 posts (+0 new, ~19 updated), samples: +0, aliases: 0 (0 created)"
+    )
+    assert "no capture time" not in first_line + second_line
+
+
+async def test_the_load_command_counts_the_posts_without_a_capture_time(
+    session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def drop_a_channel(manifest: Manifest) -> None:
+        manifest.pages[:] = [record for record in manifest.pages if record.channel != "exploitex"]
+
+    snapshot = fixture_snapshot_with(tmp_path, drop_a_channel)
+    monkeypatch.setattr("meshbowl.cli.CORPUS_ROOT", tmp_path)
+    monkeypatch.setattr("meshbowl.cli.session_scope", scope_over(session))
+    monkeypatch.setattr("meshbowl.pipeline.corpus.load_seed_channels", lambda: ())
+
+    exit_code = await cmd_corpus_load(snapshot.id, None)
+    line = capsys.readouterr().out.strip()
+
+    assert exit_code == 0
+    assert line.endswith("samples: +11, no capture time: 7, aliases: 0 (0 created)")
+
+
+async def test_the_load_command_stops_on_a_valence_table_that_does_not_pass(
+    session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """One line, exit 1 and no write. A load makes no request in any case."""
+    ranking = tmp_path / "ranking.yaml"
+    ranking.write_text("version: 1\n", encoding="utf-8")
+    monkeypatch.setattr("meshbowl.cli.session_scope", scope_over(session))
+    monkeypatch.setattr("meshbowl.pipeline.metrics.RANKING_CONFIG", ranking)
+
+    exit_code = await cmd_corpus_load(FIXTURE_SNAPSHOT.id, None)
+    lines = capsys.readouterr().out.splitlines()
+
+    assert exit_code == 1
+    assert len(lines) == 1
+    assert str(ranking) in lines[0] and "reaction_valence" in lines[0]
+    assert await count_of(session, Post) == 0
+    assert await count_of(session, PostMetric) == 0
+
+    # Not even the session is opened.
+    monkeypatch.setattr("meshbowl.cli.session_scope", never_called)
+    assert await cmd_corpus_load(FIXTURE_SNAPSHOT.id, None) == 1
+
+
+async def test_load_snapshot_reads_the_valence_table_before_its_first_write(
+    session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a table from its caller, the load reads one at its start."""
+    ranking = tmp_path / "ranking.yaml"
+    ranking.write_text("reaction_valence: [1, 2]\n", encoding="utf-8")
+    monkeypatch.setattr("meshbowl.pipeline.metrics.RANKING_CONFIG", ranking)
+
+    with pytest.raises(ValenceTableInvalid):
+        await load_snapshot(session, FIXTURE_SNAPSHOT)
+
+    assert await count_of(session, Channel) == 0
+    assert await count_of(session, Post) == 0
 
 
 # ------------------------------------------------------ one writer at a time (ADR-058)
