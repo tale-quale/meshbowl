@@ -2,6 +2,28 @@
 
 ## Now
 
+- [ ] **[phase 5]** `er_median_30d` and `er_mad_30d` leave `channel_stats` (ADR-162,
+  ADR-163). Design in `docs/epics/er-baseline.md`, part 2.
+  - migration `0012`: the upgrade counts the rows of `channel_stats` where one of the two
+    columns is not null, raises with one line when the count is above 0, and only then
+    drops both columns; the downgrade adds both back as nullable `Float`. `0001` is not
+    edited
+  - `db/models.py`: delete the two fields from `ChannelStat`. Its docstring names two
+    readers, the channel classifier and ops monitoring, and says that the ranker computes
+    the ER baseline from `post_metrics` inside the sample cut-off (ADR-162)
+  - `tests/test_schema.py`, two new tests, each on a fresh database: after `0012` the table
+    has neither column, and after a downgrade to `0011` it has both, nullable; with one
+    row that has a value in `er_median_30d`, the upgrade to `0012` raises, and the two
+    columns and the row are still there
+  - `alembic upgrade head` on `public`. A schema made by `corpus load --schema` is built
+    from the models and is not migrated: the 16 old ones keep the two columns, and nothing
+    reads them. No statement is run in them
+  - not built here: ranker code, a baseline function, any other column of
+    `channel_stats`, any change of `configs/ranking.yaml`
+  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
+  live, `uv run alembic check` exits 0, `public` is at `0012`, the two column names are in
+  no file of `src/` but the migrations `0001` and `0012`, and `CHANGELOG.md` has the entry.
+
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
@@ -14,10 +36,10 @@
   prevent, arrived at from the process side instead.
 
 
-- [phase 5] [owner] `channel_stats` holds one ER baseline per channel and day: `er_median_30d`
-  and `er_mad_30d`, with no age bucket — `db/models.py`, `ChannelStat`. ADR-009 says the ER
-  z-score is per channel and per sample age, and ADR-160 compares a sample with the
-  baseline of its own bucket. No code writes or reads the two columns. Read 2026-10-09.
+- [phase 5] `channel_stats.median_views` is one number per channel and day, with no age
+  bucket — `db/models.py`, `ChannelStat`. The views of a post grow with its age, and
+  `post_metrics` holds them per bucket. No decision and no epic says what reads the
+  column, and no code writes or reads it. Read 2026-10-09.
 
 - [phase 5] [owner] `reaction_valence` in `configs/ranking.yaml` covers 67.8% of the reaction
   volume of the frozen snapshot: 483,479 of 712,784 reactions. 116 emoji keys are not in

@@ -98,7 +98,7 @@ for all pairs. Live: `kod_ru`, 123 posts over 8 days, 164 items, all with a vect
 - Vector clustering over a 7–10 day window in pgvector
 - Threshold study: kNN candidate pairs, stratified sampling, ~120 hand labels
 - Two thresholds plus the LLM arbiter in the band between
-- Ranker with config-driven weights, replayable without re-crawling; a missing sample: ADR-160
+- Ranker with config-driven weights, replayable without re-crawling; a missing sample: ADR-160; baseline: ADR-162
 
 **Done when:** re-ranking a past week from stored data changes no input, only order.
 

@@ -179,8 +179,9 @@ design.
    snapshot the `24h` baseline of three channels has 1, 4 and 4 posts, and every sample
    was captured after the window. ADR-009 says "per bucket and channel"; a change of that
    is a change of ADR-009.
-2. Where a baseline per bucket is stored. `channel_stats` holds one pair of ER numbers per
-   channel and day, with no bucket (see `TODO.md`).
+2. Where a baseline per bucket is stored. Answered on 2026-10-09 by `er-baseline.md`
+   (ADR-162): no table holds it, and the ranker computes it inside the sample cut-off. The
+   two ER columns of `channel_stats` are dropped (ADR-163).
 3. How late a sample may be for its bucket. `age_seconds` holds the real age
    (`post-metrics.md`, rule 2). On the snapshot each limit costs posts: 884 `72h` rows are
    older than 192 hours, and they are all the posts of the first week.
