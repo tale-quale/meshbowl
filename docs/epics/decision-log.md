@@ -46,7 +46,7 @@ Status values: **accepted** (decided, may not be built yet), **superseded**.
 
 ### ADR-009 — The ranking snapshot age is per-period, not global · accepted
 
-**Short:** The ranking snapshot age is per period: week ranks on +24h, day on +6h; the ER z-score is per (channel, snapshot age), with the baseline stored as of each day. Rejected: one global +24h rule (the daily digest ranks nothing recent).
+**Short:** The ranking snapshot age is per period: week ranks on +24h, day on +6h; the ER z-score is per (channel, snapshot age), with the baseline stored as of each day. Rejected: one global +24h rule (the daily digest ranks nothing recent). Refined by ADR-160: a post with no usable sample of that age reads the next later bucket.
 
 ### ADR-010 — Rounding: reactions are exact, views and subscribers are not · accepted
 
@@ -58,7 +58,7 @@ Status values: **accepted** (decided, may not be built yet), **superseded**.
 
 ### ADR-012 — Ranking formula · accepted
 
-**Short:** Ranking score: 0.45·log1p(independent channels) + 0.25·z_er + 0.15·z_velocity + 0.05·authority + 0.10·recency − penalties; weights in config. Validation by graded NDCG@10, at most two fitted parameters. Rejected: fitting all five weights (overfitting); a full manual ordering.
+**Short:** Ranking score: 0.45·log1p(independent channels) + 0.25·z_er + 0.15·z_velocity + 0.05·authority + 0.10·recency − penalties; weights in config. Validation by graded NDCG@10, at most two fitted parameters. Rejected: fitting all five weights (overfitting); a full manual ordering. Refined by ADR-161: a post without both early samples has a velocity term of 0.
 
 ### ADR-013 — Cross-channel coverage is smoothed and independence-aware · accepted
 
@@ -668,6 +668,36 @@ a pause, is covered by ADR-106.
 ### ADR-158 — The due-sample worker of ADR-030 is built in phase 9 · accepted
 
 **Short:** Decided by the model (review fact:decisions): the worker that fetches a page for a post whose mark came due is not built now; phase 9 designs it together with its schedule, the request limit shared by two processes, a rule for a deleted post that stays due and an age after which no sample is asked for; it then only needs the posts that left the first page before a mark came due; until then a post gets a sample only from a page a sweep stores, so a post off the first page of its channel gets no later sample, a `1h` or `6h` row exists only when a sweep ran at that age, and with a 30-minute sweep a `1h` sample is up to 30 minutes late. Rejected: building it now as a command run by hand (no schedule exists to run it, and its rules depend on phase 9 facts that are still open); a third pass of the sweep for due posts (it changes the 10-minute cadence of ADR-030 without the owner).
+
+### ADR-159 — The frozen snapshot keeps its one late sample per post · accepted
+
+**Short:** Decided by the model (review fact:decisions): `2026-09-14_2026-09-27` is not captured again, no second snapshot is built in phase 5, and no early sample is computed from a growth curve; every ranking of the snapshot has the sample cut-off of the manifest's `finished_at`, 2026-09-28T23:55:23.899248Z; nothing is built, and no row changes; lost on this snapshot: the velocity weight and a day ranking on +6h are not tested, the ER term is tested on samples of 26 to 355 hours only, the first week has no `24h` row at all, and no ranking can be shown as it looked on its day; design in `docs/epics/ranker-samples.md`. Rejected: a second snapshot from sweeps on a schedule now (it needs the schedule of phase 9, the request limit shared by two processes, and two weeks of waiting); a new capture of the same window (it reads the same posts at 11 to 25 days); early samples from a growth curve (the snapshot has no early reading, so the rows would be guesses that look like data); the ranker moved after phase 9 (coverage, authority and recency need no sample, and coverage alone weighs 0.45).
+
+Understanding, 2026-10-09. The ranker of phase 5 reads `post_metrics`. ADR-009 and ADR-012 name the samples it needs: +1h and +6h for velocity, +6h for a day, +24h for a week. The frozen snapshot is what phase 5 is measured against, and it has one sample per post, 26 to 355 hours old: 157 rows in `24h`, 1,682 in `72h`, none earlier. The question is what the ranker does when a sample is missing, and what phase 5 cannot measure. Success: the ranker has one rule for a missing sample, live and on the snapshot, and a re-ranking reads the same rows. Not a goal: the design of the ranker, a new capture, any code.
+
+Assumptions, taken with no owner in the session. ADR-008, ADR-009, ADR-012, ADR-156 and ADR-158 stand. Phase 5 does not wait for phase 9. A row of `post_metrics` is only what one page showed. A missing sample never reads as low engagement. The centre of the ER z-score is the channel median, as the comment in `configs/ranking.yaml` says. Nothing is built from these three decisions; the ranker design builds on them.
+
+Review, 2026-10-09: one Skeptic, verdict REVISE, applied once; the second check of the design answered `review fact:decisions` again and no second review ran.
+
+- S1, the rule of ADR-160 mixes sample ages, which is the reason given against "the latest sample": accepted as text. The epic now says the difference (the own bucket is read when both rows exist), that the two rules read the same rows on the snapshot, and that the baseline per bucket of ADR-009 is what makes two ages comparable.
+- S2, the baseline is called fixed and two open points can undo it: accepted. The epic says that ADR-160 does not decide what a baseline is made from, that the counts hold only without an upper age for a `72h` row, and what a limit costs (884 rows are older than 192 hours).
+- S3, the `24h` and `72h` entries of the day list are never reached live: rejected as a cut, accepted as text. Without them every post of a snapshot day has an ER term of 0; live they cost nothing.
+- S4, "close to the final reading" is not supported: accepted. The table compares different posts, two of its rows are part of their own reference, and days differ by a tenth too. The epic now calls it a sign and not a proof, and lists "the ER term is checked on late samples only" as lost.
+- S5, a z-score of 0 is not the median post: rejected. The centre is the median, so it is; the epic now says so, and the test compares the ER term and not the rank.
+- S6, a row with `views` NULL blocks a later good row for good: accepted. ADR-160 reads the first usable row, and a row needs views above 0.
+- S7, the time of a ranking is not defined and "or later" is a free choice: accepted. ADR-160 defines the sample cut-off, and ADR-159 fixes it for the snapshot. The clock of the recency term and the place the cut-off is kept stay with the ranker design.
+- S8, numbers that do not add up: accepted. The post with no views is in the `72h` bucket and is left out of the age table; the epic has the counts by week and says the times are UTC.
+- S9, the reason against scaling the weights also hits the chosen rule, and ADR-161 already accepts any pair: accepted as text. ADR-161 says only when the term is surely 0. The report line as a guard stays.
+- S10, overclaim and scope: accepted for "four terms can be measured now", which is now "built now, ER measured on late samples". Rejected for the tests and the edge rows: a rule with no test is not a rule, and `1h` and `6h` rows exist in the fixture snapshot and in every live sweep.
+- Constraint Guardian: no cost, no request, no data change; a lookup of at most three rows per post. User Advocate: a strong post of the last 24 hours loses its ER term in a live week (risk 1 of the epic); this is ADR-009 as it stands, and point 5 of the epic hands it to the ranker design.
+
+### ADR-160 — A period reads its own bucket, then each later one · accepted
+
+**Short:** Decided by the model (review fact:decisions): the ranker reads the first usable row of a list, which is the period's own bucket of `rank_snapshot_age` and then each later bucket in order, so a week reads `24h` then `72h` and a day reads `6h`, then `24h`, then `72h`; a row is usable when its `views` is above 0 and its `captured_at` is not after the sample cut-off of the ranking; the cut-off is one moment, a live ranking takes the moment it is built, and a ranking is re-made with the cut-off it had; the sample is compared with the baseline of its own bucket and channel, as ADR-009 says; a post with no usable row gets an ER term of 0, the median post of its channel; no earlier bucket is added and no config key changes; left to the ranker design: what a baseline is made from and its smallest size, where a baseline per bucket is stored, how late a sample may be, whether an earlier bucket may be read, where the cut-off is kept and which clock the recency term uses; on the snapshot a week reads 157 `24h` rows and 1,681 `72h` rows; refines ADR-009. Rejected: the own bucket only (1,682 of 1,839 posts of the snapshot would have an ER term of 0, so the ER term could not be tested); the latest sample a post has (it reads `72h` where a `24h` row exists, the mix of ages ADR-009 avoids); a low value for a missing sample (not sampled is not unpopular, `post-metrics.md` rule 3); an earlier bucket for a young post, decided here (the snapshot has no early sample to measure it with).
+
+### ADR-161 — Without both early samples the velocity term is 0 · accepted
+
+**Short:** Decided by the model (review fact:decisions): a post without a `1h` row and a `6h` row inside the sample cut-off gets a velocity term of 0; a post with both rows may still get 0 by a rule of the ranker design, which also says how velocity is computed from two real ages; the weight 0.15 and the formula stay, and the other four weights are not scaled up; on the frozen snapshot the term is 0 for every post, so the velocity weight is not one of the two fitted parameters there, and a report of a fit on it says in one line that the weight was not tested; refines ADR-012. Rejected: scaling the other weights for a post without velocity (no order changes on the snapshot, and on live data the same difference in coverage would count more for such a post); a formula without the velocity term (the term works as soon as early samples exist, and the formula is the owner's); a velocity from the one late sample (one reading has no change in it).
 
 ## Evaluation
 

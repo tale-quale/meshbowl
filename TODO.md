@@ -14,12 +14,10 @@
   prevent, arrived at from the process side instead.
 
 
-- [phase 5] [owner] The frozen snapshot `2026-09-14_2026-09-27` has no sample younger than 26
-  hours. By the page times of its manifest, 157 posts were 26 to 67 hours old at capture
-  and 1,682 were 72 to 355 hours old. ADR-012 takes `z_velocity` from the change between
-  +1h and +6h, and ADR-009 ranks a day on +6h and a week on +24h. So on this snapshot no
-  post has the two samples of the velocity, none has a +6h sample, and 157 of 1,839 have
-  a sample in the +24h window. Measured 2026-10-07.
+- [phase 5] `channel_stats` holds one ER baseline per channel and day: `er_median_30d` and
+  `er_mad_30d`, with no age bucket — `db/models.py`, `ChannelStat`. ADR-009 says the ER
+  z-score is per channel and per sample age, and ADR-160 compares a sample with the
+  baseline of its own bucket. No code writes or reads the two columns. Read 2026-10-09.
 
 - [phase 5] [owner] `reaction_valence` in `configs/ranking.yaml` covers 67.8% of the reaction
   volume of the frozen snapshot: 483,479 of 712,784 reactions. 116 emoji keys are not in
