@@ -14,8 +14,8 @@
   prevent, arrived at from the process side instead.
 
 
-- [phase 5] `channel_stats` holds one ER baseline per channel and day: `er_median_30d` and
-  `er_mad_30d`, with no age bucket — `db/models.py`, `ChannelStat`. ADR-009 says the ER
+- [phase 5] [owner] `channel_stats` holds one ER baseline per channel and day: `er_median_30d`
+  and `er_mad_30d`, with no age bucket — `db/models.py`, `ChannelStat`. ADR-009 says the ER
   z-score is per channel and per sample age, and ADR-160 compares a sample with the
   baseline of its own bucket. No code writes or reads the two columns. Read 2026-10-09.
 
