@@ -12,6 +12,10 @@ behind afterwards, so a failure can be inspected.
 A migration that deletes rows gets a database of its own, ``<db>_migration_0008``,
 stopped one revision early and filled by hand: ``compare_metadata`` sees tables and
 columns, never a row and never a check constraint.
+
+Migration ``0012`` gets two more, ``<db>_migration_0012`` and
+``<db>_migration_0012_guard``: its downgrade and its guard are steps that
+``upgrade head`` never takes.
 """
 
 from __future__ import annotations
@@ -51,16 +55,20 @@ def _fresh_database(name: str) -> None:
         admin.dispose()
 
 
-def _alembic(name: str, *args: str) -> None:
+def _run_alembic(name: str, *args: str) -> subprocess.CompletedProcess[str]:
     # A subprocess with POSTGRES_DB overridden, rather than a patched env.py:
     # settings read the environment, and alembic must stay the thing under test.
-    result = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-m", "alembic", *args],
         cwd=PROJECT_ROOT,
         env={**os.environ, "POSTGRES_DB": name},
         capture_output=True,
         text=True,
     )
+
+
+def _alembic(name: str, *args: str) -> None:
+    result = _run_alembic(name, *args)
     if result.returncode != 0:
         command = " ".join(args)
         pytest.fail(f"`alembic {command}` failed on {name}:\n{result.stdout}\n{result.stderr}")
@@ -215,5 +223,84 @@ def test_migration_0008_deletes_the_old_axes_and_the_downgrade_brings_them_back_
             assert _rows_per_axis(connection) == _EVENT_TYPE_ONLY | {
                 "facets": {"domain": 1, "industry": 1, "event_type": 1}
             }
+    finally:
+        engine.dispose()
+
+
+# ------------------------------------------------------------------- migration 0012
+
+_ER_COLUMNS = {"er_median_30d", "er_mad_30d"}
+
+#: One channel with one day of stats, and a value in the first of the two columns.
+_ONE_BASELINE_ROW = """
+INSERT INTO channels
+    (id, username, lang, subscribers_is_rounded, role, role_source, is_active, crawl_priority)
+    VALUES (1, 'kod_ru', 'ru', false, 'news', 'auto', true, 0);
+INSERT INTO channel_stats
+    (channel_id, day, posts, forwards, media_only_posts, ad_posts, news_items,
+     empty_canonicalizations, self_mention_items, er_median_30d)
+    VALUES (1, '2026-09-28', 9, 0, 0, 0, 7, 0, 0, 0.021);
+"""
+
+
+def _er_columns(connection: Connection) -> dict[str, str]:
+    """The two ER columns that ``channel_stats`` has, each with its ``is_nullable``."""
+    rows = connection.execute(
+        text(
+            "SELECT column_name, is_nullable FROM information_schema.columns"
+            " WHERE table_schema = 'public' AND table_name = 'channel_stats'"
+            " AND column_name = ANY(:names)"
+        ),
+        {"names": sorted(_ER_COLUMNS)},
+    )
+    return {name: nullable for name, nullable in rows}
+
+
+def test_migration_0012_drops_the_er_columns_and_the_downgrade_brings_them_back() -> None:
+    """ADR-163: both columns go, and a downgrade adds both again, nullable."""
+    name = f"{get_settings().postgres_db}_migration_0012"
+    _fresh_database(name)
+    _alembic(name, "upgrade", "0012")
+
+    engine = create_engine(_sync_url(name))
+    try:
+        with engine.connect() as connection:
+            assert _er_columns(connection) == {}
+
+        _alembic(name, "downgrade", "0011")
+
+        with engine.connect() as connection:
+            assert _er_columns(connection) == dict.fromkeys(_ER_COLUMNS, "YES")
+    finally:
+        engine.dispose()
+
+
+def test_migration_0012_drops_nothing_when_a_row_has_a_baseline() -> None:
+    """ADR-163: the guard is inside the upgrade, so one stored value stops it."""
+    name = f"{get_settings().postgres_db}_migration_0012_guard"
+    _fresh_database(name)
+    _alembic(name, "upgrade", "0011")
+
+    engine = create_engine(_sync_url(name))
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(_ONE_BASELINE_ROW))
+
+        result = _run_alembic(name, "upgrade", "0012")
+
+        assert result.returncode != 0
+        # One line, and no traceback next to it.
+        output = result.stdout + result.stderr
+        failed = [line for line in output.splitlines() if line.startswith("FAILED:")]
+        assert len(failed) == 1
+        assert "channel_stats has 1 row(s)" in failed[0]
+        assert "Traceback" not in output
+
+        with engine.connect() as connection:
+            assert _er_columns(connection) == dict.fromkeys(_ER_COLUMNS, "YES")
+            stored = connection.execute(text("SELECT er_median_30d, er_mad_30d FROM channel_stats"))
+            assert [tuple(row) for row in stored] == [(0.021, None)]
+            version = connection.execute(text("SELECT version_num FROM alembic_version"))
+            assert version.scalar_one() == "0011"
     finally:
         engine.dispose()

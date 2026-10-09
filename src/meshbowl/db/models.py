@@ -142,11 +142,11 @@ class ChannelGap(Base):
 class ChannelStat(Base):
     """One row per channel per day.
 
-    Serves three consumers: the ER baseline for the ranker, the evidence counters
-    for the channel classifier, and ops monitoring.
+    Serves two consumers: the evidence counters for the channel classifier, and ops
+    monitoring.
 
-    ``er_median_30d`` / ``er_mad_30d`` are stored *as of that day*, so re-ranking a
-    past window uses the baseline that was true then rather than today's (ADR-009).
+    The ER baseline is not here: the ranker computes it from ``post_metrics`` inside
+    the sample cut-off of each ranking (ADR-162).
     """
 
     __tablename__ = "channel_stats"
@@ -166,8 +166,6 @@ class ChannelStat(Base):
 
     subscribers: Mapped[int | None] = mapped_column(Integer)
     median_views: Mapped[int | None] = mapped_column(Integer)
-    er_median_30d: Mapped[float | None] = mapped_column(Float)
-    er_mad_30d: Mapped[float | None] = mapped_column(Float)
 
 
 class Post(Base):

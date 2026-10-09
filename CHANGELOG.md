@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-10-09 — `er_median_30d` and `er_mad_30d` leave `channel_stats`
+
+ADR-162 and ADR-163. Design in `docs/epics/er-baseline.md`, part 2. No request was made and
+no model was called. No ranker code and no baseline function is built.
+
+- Migration `0012` drops the two columns. Its upgrade first counts the rows of
+  `channel_stats` with a value in one of the two. When the count is above 0, it raises a
+  `CommandError`, so alembic prints one `FAILED:` line with the count and no traceback,
+  drops nothing, and the database stays at `0011`. The downgrade adds both back as
+  nullable `Float`. `0001` is not edited.
+- `ChannelStat` in `db/models.py` has no such fields any more. Its docstring names two
+  readers, the channel classifier and ops monitoring, and says that the ranker computes
+  the ER baseline from `post_metrics` inside the sample cut-off.
+- `tests/test_schema.py` has two new tests, each on a database of its own. On
+  `<db>_migration_0012` the table has neither column after `0012` and both, nullable,
+  after a downgrade to `0011`. On `<db>_migration_0012_guard` one row holds a value in
+  `er_median_30d`: the upgrade exits with an error, and the two columns, the row and
+  revision `0011` are still there. `_run_alembic` is new and hands back the finished
+  process; `_alembic` calls it and fails the test on an error, as before.
+- `public` is at `0012`, by `alembic upgrade head`. Before, its `channel_stats` had 0 rows.
+  `alembic check` exits 0.
+- The 16 other schemas were not touched. Each still has the two columns, and nothing reads
+  them. The two names are in no file of `src/` but the migrations `0001` and `0012`.
+
+855 tests pass, 2 more than before, and 2 are deselected.
+
 ## 2026-10-07 — `canon_v6` has the samples of the frozen snapshot
 
 ADR-155. Design in `docs/epics/post-metrics.md`, "One run on existing data". No code

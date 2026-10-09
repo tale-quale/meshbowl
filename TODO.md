@@ -2,28 +2,6 @@
 
 ## Now
 
-- [ ] **[phase 5]** `er_median_30d` and `er_mad_30d` leave `channel_stats` (ADR-162,
-  ADR-163). Design in `docs/epics/er-baseline.md`, part 2.
-  - migration `0012`: the upgrade counts the rows of `channel_stats` where one of the two
-    columns is not null, raises with one line when the count is above 0, and only then
-    drops both columns; the downgrade adds both back as nullable `Float`. `0001` is not
-    edited
-  - `db/models.py`: delete the two fields from `ChannelStat`. Its docstring names two
-    readers, the channel classifier and ops monitoring, and says that the ranker computes
-    the ER baseline from `post_metrics` inside the sample cut-off (ADR-162)
-  - `tests/test_schema.py`, two new tests, each on a fresh database: after `0012` the table
-    has neither column, and after a downgrade to `0011` it has both, nullable; with one
-    row that has a value in `er_median_30d`, the upgrade to `0012` raises, and the two
-    columns and the row are still there
-  - `alembic upgrade head` on `public`. A schema made by `corpus load --schema` is built
-    from the models and is not migrated: the 16 old ones keep the two columns, and nothing
-    reads them. No statement is run in them
-  - not built here: ranker code, a baseline function, any other column of
-    `channel_stats`, any change of `configs/ranking.yaml`
-  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
-  live, `uv run alembic check` exits 0, `public` is at `0012`, the two column names are in
-  no file of `src/` but the migrations `0001` and `0012`, and `CHANGELOG.md` has the entry.
-
 ## Discovered
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
