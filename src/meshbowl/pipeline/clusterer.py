@@ -1,13 +1,13 @@
-"""Clustering, step 1: pairs, signals, the sample of round 1 and the labels.
+"""Clustering: pairs, signals, the sample of round 1, the labels, and the build.
 
-Design in ``docs/epics/clustering.md``, "Signals" and "Step 1 — labels"; the decisions are
-ADR-164 to ADR-167. This module holds what ``cluster sample`` and ``cluster label`` need.
-The build, the study and round 2 are not here yet.
+Design in ``docs/epics/clustering.md``, "Signals", "Step 1 — labels" and "Step 2 — the
+build"; the decisions are ADR-164 to ADR-174. This module holds what ``cluster sample``,
+``cluster label`` and ``cluster build`` need. The study and round 2 are not here yet.
 
-Four rules govern this part.
+Six rules govern it.
 
 **A pair is two items of two different posts at most ``max_gap_days`` apart.** Nothing
-else is ever compared, sampled or labelled.
+else is ever compared, sampled, labelled or joined.
 
 **A signal belongs to a pair of posts, and only when each post has exactly one item.** A
 link or a forward is a fact about the post, and nothing says which of its items it is
@@ -16,9 +16,18 @@ about.
 **The same schema gives the same sample.** Inside a stratum the pairs are put in the order
 of a sha256 and the first ones are taken, so no row id and no row order decides.
 
+**Every build starts from nothing.** The same items, the same settings and the same model
+answers give the same clusters. Cluster numbers are new at every build, so nothing may
+hold one, and a build deletes the scores of the ranker (ADR-168).
+
+**A wrong merge costs more than a wrong split.** A shared link never merges alone, only a
+close pair merges by its similarity alone, and an answer of the arbiter can stop only a
+join that the arbiter made (ADR-167, ADR-169, ADR-170).
+
 **The functions that compute take rows and return rows.** The database is read in
-:func:`read_corpus` and nowhere else, and ``cluster label`` reads no database at all: a
-sample line holds all it shows. No model is called and no table is written.
+:func:`read_corpus` and written in :class:`ClusterBuild`, and the model is asked there
+too. ``cluster sample`` calls no model and writes no table, and ``cluster label`` reads
+no database at all: a sample line holds all it shows.
 """
 
 from __future__ import annotations
@@ -28,23 +37,48 @@ import json
 import os
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from itertools import batched
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import numpy as np
 import numpy.typing as npt
+import structlog
 import yaml
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meshbowl.config import EMBEDDING_DIM
-from meshbowl.db.models import Channel, News, Post
-from meshbowl.pipeline.canon import own_usernames_by_channel
+from meshbowl.db.models import (
+    Channel,
+    Cluster,
+    ClusterNews,
+    Entity,
+    LLMCall,
+    News,
+    NewsEntity,
+    Post,
+)
+from meshbowl.llm.base import (
+    DEFAULT_CONCURRENCY,
+    BilledCheck,
+    LLMProvider,
+    LLMRequest,
+    LLMResult,
+    LLMUsage,
+    parse_answer,
+)
+from meshbowl.llm.log import record_calls
+from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
+from meshbowl.pipeline.canon import CHARS_PER_TOKEN, own_usernames_by_channel
 from meshbowl.pipeline.canonicalizer import is_promotion_link
+
+log = structlog.get_logger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -168,6 +202,8 @@ class ClusterPost:
     is_forward: bool = False
     fwd_from_username: str | None = None
     fwd_from_msg_id: int | None = None
+    #: Channels with one owner group are one channel for a cluster (ADR-013).
+    owner_group: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +215,10 @@ class ClusterItem:
     idx: int
     content_sha256: str
     sentence: str
+    #: The quote from the post, and the names of ``news_entities`` in the order of their
+    #: normalized name. Only the arbiter reads them.
+    fragment: str | None = None
+    names: tuple[str, ...] = ()
 
 
 # ------------------------------------------------------------------------------ links
@@ -487,24 +527,30 @@ def find_pairs(
         if len(left) == 1 and len(right) == 1:
             found.add((min(left[0], right[0]), max(left[0], right[0])))
 
-    pairs = []
-    for first, second in found:
-        a, b = sorted(
-            (items[first], items[second]), key=lambda item: (item.content_sha256, item.id)
-        )
-        post_a, post_b = posts[a.post_id], posts[b.post_id]
-        pairs.append(
-            Pair(
-                a=a,
-                b=b,
-                similarity=float(similarity[first, second]),
-                one_channel=post_a.channel_id == post_b.channel_id,
-                gap=abs(post_a.published_at - post_b.published_at),
-                signal=signals.get(_post_pair(post_a.id, post_b.id), NO_SIGNAL),
-            )
-        )
+    pairs = [pair_at(items, similarity, posts, signals, first, second) for first, second in found]
     pairs.sort(key=lambda pair: pair.key)
     return pairs
+
+
+def pair_at(
+    items: Sequence[ClusterItem],
+    similarity: Vectors,
+    posts: Mapping[int, ClusterPost],
+    signals: Mapping[PostPair, Signal],
+    first: int,
+    second: int,
+) -> Pair:
+    """The pair of the items at two positions. The caller knows that they are a pair."""
+    a, b = sorted((items[first], items[second]), key=lambda item: (item.content_sha256, item.id))
+    post_a, post_b = posts[a.post_id], posts[b.post_id]
+    return Pair(
+        a=a,
+        b=b,
+        similarity=float(similarity[first, second]),
+        one_channel=post_a.channel_id == post_b.channel_id,
+        gap=abs(post_a.published_at - post_b.published_at),
+        signal=signals.get(_post_pair(post_a.id, post_b.id), NO_SIGNAL),
+    )
 
 
 # ----------------------------------------------------------------------------- sampling
@@ -657,11 +703,11 @@ def write_sample(path: Path, lines: Sequence[Mapping[str, Any]]) -> None:
 
 def _read_lines(path: Path, *, labelled: bool) -> list[dict[str, Any]]:
     lines: list[dict[str, Any]] = []
-    for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if not text.strip():
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not raw.strip():
             continue
         try:
-            line = json.loads(text)
+            line = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise GoldFileInvalid(path, number, f"not JSON ({exc.msg})") from None
         if not isinstance(line, dict):
@@ -896,6 +942,7 @@ async def read_corpus(session: AsyncSession, label: str) -> Corpus:
             is_forward=row.is_forward,
             fwd_from_username=row.fwd_from_username,
             fwd_from_msg_id=row.fwd_from_msg_id,
+            owner_group=row.owner_group,
         )
         for row in await session.execute(
             select(
@@ -909,6 +956,7 @@ async def read_corpus(session: AsyncSession, label: str) -> Corpus:
                 Post.is_forward,
                 Post.fwd_from_username,
                 Post.fwd_from_msg_id,
+                Channel.owner_group,
             ).join(Channel, Channel.id == Post.channel_id)
         )
     }
@@ -925,12 +973,21 @@ async def read_corpus(session: AsyncSession, label: str) -> Corpus:
                 News.idx,
                 News.content_sha256,
                 News.canonical_sentence,
+                News.fragment,
                 News.embedding,
             )
             .where(News.embedding.is_not(None), News.embedding_model == label)
             .order_by(News.content_sha256, News.id)
         )
     ).all()
+    names: dict[int, list[str]] = {}
+    for news_id, name in await session.execute(
+        select(NewsEntity.news_id, Entity.name)
+        .join(Entity, Entity.id == NewsEntity.entity_id)
+        .order_by(NewsEntity.news_id, Entity.name_normalized, Entity.kind)
+    ):
+        if name not in names.setdefault(news_id, []):
+            names[news_id].append(name)
     vectors = np.zeros((len(rows), EMBEDDING_DIM), dtype=np.float64)
     for place, row in enumerate(rows):
         vectors[place] = np.asarray(row.embedding, dtype=np.float64)
@@ -943,6 +1000,8 @@ async def read_corpus(session: AsyncSession, label: str) -> Corpus:
                 idx=row.idx,
                 content_sha256=row.content_sha256,
                 sentence=row.canonical_sentence,
+                fragment=row.fragment,
+                names=tuple(names.get(row.id, ())),
             )
             for row in rows
         ),
@@ -1018,3 +1077,829 @@ async def sample_round1(
         path=path,
         written=bool(lines),
     )
+
+
+# --------------------------------------------------------------------------- the build
+
+#: Two item positions, the smaller first. What a build keys an answer on.
+Spot = tuple[int, int]
+
+#: The kinds of a merged pair, in the order an item takes its ``join_reason`` from.
+REASON_ORDER = ("forward", "arxiv", "github", "exact_link", "vector", "arbiter")
+
+#: Why a join was stopped: the three checks, and the weakest pair that got no answer.
+STOP_ONE_POST = "one post"
+STOP_NO = "no"
+STOP_WEAKEST = "weakest pair"
+STOP_NO_ANSWER = "no answer"
+
+#: The output tokens of one answer, for an estimate with no measured call behind it.
+ARBITER_OUTPUT_TOKENS = 10
+
+_ARBITER_INSTRUCTIONS = """\
+The input is two news items from Telegram channels. Each has a one-sentence summary, a
+quote from its post, the names it mentions, and the time its post was published. Decide
+whether both items report the same happening: one thing that happened once. Two items
+that give different details of that one thing are the same happening. A late report of
+that thing is the same happening. Two items are not the same happening when one of them
+reports an earlier or a later step of the story: a leak and the release, the date of an
+event and the event itself, a plan and its cancellation, a release and a reaction to it,
+a fact and its correction. Two items about the same company, product or person are not
+the same happening for that reason alone. When the items do not give enough to decide,
+answer false. Answer in "same" with true or false.\
+"""
+# The wording of the epic, word for word, written once and not fitted to the labels.
+
+ARBITER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["same"],
+    "properties": {"same": {"type": "boolean"}},
+}
+
+
+class BuildRefused(RuntimeError):
+    """A build that stops at its start. The message is the one line the command prints."""
+
+
+class Space:
+    """The items of a schema with all that a pair of them needs."""
+
+    def __init__(
+        self,
+        items: Sequence[ClusterItem],
+        similarity: Vectors,
+        posts: Mapping[int, ClusterPost],
+        signals: Mapping[PostPair, Signal],
+    ) -> None:
+        self.items = tuple(items)
+        self.similarity = similarity
+        self.posts = posts
+        self.signals = signals
+        self._places = {item.id: place for place, item in enumerate(self.items)}
+
+    @classmethod
+    def of(cls, corpus: Corpus, settings: ClusteringConfig) -> Space:
+        signals = find_signals(
+            list(corpus.posts.values()), corpus.item_counts, corpus.own_usernames, settings
+        )
+        return cls(corpus.items, cosine_matrix(corpus.vectors), corpus.posts, signals)
+
+    def pairs(self, settings: ClusteringConfig, *, floor: float) -> list[Pair]:
+        """The pairs at ``floor`` or more, and those with a signal."""
+        return find_pairs(
+            self.items, self.similarity, self.posts, self.signals, settings, floor=floor
+        )
+
+    def spot(self, pair: Pair) -> Spot:
+        first, second = self._places[pair.a.id], self._places[pair.b.id]
+        return (first, second) if first < second else (second, first)
+
+    def pair(self, spot: Spot) -> Pair:
+        return pair_at(self.items, self.similarity, self.posts, self.signals, *spot)
+
+
+def is_close(pair: Pair, settings: ClusteringConfig) -> bool:
+    """A close pair: two channels, and posts at most ``auto_gap_hours`` apart (ADR-169)."""
+    return not pair.one_channel and pair.gap <= settings.auto_gap
+
+
+def fate(pair: Pair, t_high: float, t_low: float, settings: ClusteringConfig) -> str | None:
+    """What happens to a pair: the first line of the table that fits.
+
+    ``forward`` and ``vector`` merge. A link kind and ``arbiter`` send the pair to the
+    arbiter. ``None`` is a pair that nothing happens to. A link never merges alone
+    (ADR-167), and only a close pair merges by its similarity alone (ADR-169): a far
+    pair and a pair of one channel at ``t_high`` or more go to the arbiter.
+    """
+    if pair.signal.forward:
+        return "forward"
+    if is_close(pair, settings) and pair.similarity >= t_high:
+        return "vector"
+    if pair.signal.link is not None:
+        return pair.signal.link
+    if pair.similarity >= t_low:
+        return "arbiter"
+    return None
+
+
+def strongest_first(pair: Pair) -> tuple[float, PairKey]:
+    """The fixed order of asking and of joining: by similarity, highest first, then by
+    the two content hashes."""
+    return (-pair.similarity, pair.key)
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    """The pairs of a build by the line of the table that takes them."""
+
+    forward: tuple[Pair, ...]
+    vector: tuple[Pair, ...]
+    #: The third line: a link signal sends the pair to the arbiter, also under ``t_low``.
+    link: tuple[Pair, ...]
+    #: The fourth line: the pair is at ``t_low`` or more.
+    arbiter: tuple[Pair, ...]
+    #: The pairs at ``t_low`` or more, whatever happens to them.
+    at_t_low: int
+
+    @property
+    def to_arbiter(self) -> tuple[Pair, ...]:
+        """The pairs the table sends to the arbiter, in the order they are asked in."""
+        return tuple(sorted((*self.link, *self.arbiter), key=strongest_first))
+
+
+def plan_pairs(
+    pairs: Iterable[Pair], t_high: float, t_low: float, settings: ClusteringConfig
+) -> Plan:
+    by_fate: dict[str, list[Pair]] = {"forward": [], "vector": [], "link": [], "arbiter": []}
+    at_t_low = 0
+    for pair in pairs:
+        if pair.similarity >= t_low:
+            at_t_low += 1
+        line = fate(pair, t_high, t_low, settings)
+        if line is not None:
+            by_fate["link" if line in LINK_KINDS else line].append(pair)
+    return Plan(
+        forward=tuple(sorted(by_fate["forward"], key=strongest_first)),
+        vector=tuple(sorted(by_fate["vector"], key=strongest_first)),
+        link=tuple(sorted(by_fate["link"], key=strongest_first)),
+        arbiter=tuple(sorted(by_fate["arbiter"], key=strongest_first)),
+        at_t_low=at_t_low,
+    )
+
+
+# ------------------------------------------------------------------------- the arbiter
+
+
+def arbiter_items(pair: Pair, posts: Mapping[int, ClusterPost]) -> tuple[ClusterItem, ClusterItem]:
+    """The two items in the order the arbiter reads them.
+
+    Item 1 is the item of the earlier post, and on a tie the item with the smaller
+    content hash. So a pair has one prompt, and the cache holds one answer for it.
+    """
+    first, second = sorted(
+        (pair.a, pair.b),
+        key=lambda item: (posts[item.post_id].published_at, item.content_sha256),
+    )
+    return first, second
+
+
+def _arbiter_block(number: int, item: ClusterItem, post: ClusterPost) -> str:
+    published = post.published_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    lines = [f"Item {number}, published {published}:", item.sentence]
+    quote = " ".join((item.fragment or "").split())
+    if quote:
+        lines.append(f"Quote: {quote}")
+    lines.append(f"Names: {', '.join(item.names) if item.names else 'none'}")
+    return "\n".join(lines)
+
+
+def arbiter_request(pair: Pair, posts: Mapping[int, ClusterPost], stage: str) -> LLMRequest:
+    """The call for one pair: the instruction, then the two items.
+
+    An item with no name has the line ``Names: none``, and an item with no quote has no
+    ``Quote:`` line. A quote is put on one line.
+    """
+    first, second = arbiter_items(pair, posts)
+    return LLMRequest(
+        stage=stage,
+        system=_ARBITER_INSTRUCTIONS,
+        user="\n\n".join(
+            _arbiter_block(number, item, posts[item.post_id])
+            for number, item in ((1, first), (2, second))
+        ),
+        schema=ARBITER_SCHEMA,
+    )
+
+
+def read_arbiter(content: str) -> bool | None:
+    """``True`` for "yes", ``False`` for "no", and nothing for an answer off the schema."""
+    parsed = parse_answer(content, ARBITER_SCHEMA)
+    return bool(parsed.payload["same"]) if parsed.ok else None
+
+
+# ----------------------------------------------------------------------------- joining
+
+
+@dataclass(frozen=True, slots=True)
+class Stopped:
+    """A join that one of the checks stopped."""
+
+    reason: str
+    #: The pair whose join was stopped.
+    pair: Pair
+    #: The pair with the "no", or the weakest pair. Nothing for the check of one post.
+    because: Pair | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Joined:
+    """What the joining gave."""
+
+    #: The positions of the items of each cluster. Every item is in exactly one.
+    clusters: tuple[tuple[int, ...], ...]
+    stopped: tuple[Stopped, ...]
+    #: The weakest pairs the arbiter was asked about, in the order they were asked in.
+    asked: tuple[Pair, ...]
+
+
+async def join_pairs(
+    space: Space,
+    plan: Plan,
+    answers: dict[Spot, bool | None],
+    settings: ClusteringConfig,
+    t_low: float,
+    ask: Callable[[Pair], Awaitable[bool | None]],
+) -> Joined:
+    """Join the pairs that merge into clusters (ADR-170).
+
+    Every item starts as its own cluster. The pairs are taken in this order: the
+    ``forward`` pairs, the ``vector`` pairs, then the pairs the arbiter said "yes" to;
+    inside each by :func:`strongest_first`. For a pair whose items are in two clusters
+    three checks run, and the first that holds stops the join:
+
+    1. one post: the joined cluster would hold two items of one post;
+    2. a "no": the arbiter answered "no" for some pair across the two clusters;
+    3. the weakest pair across the two clusters, when it is under ``t_low`` and has no
+       "yes": the arbiter is asked now, and a "no" or no answer stops the join.
+
+    Checks 2 and 3 run only for a pair the arbiter decided: a ``forward`` pair and a
+    ``vector`` pair always join, unless check 1 holds.
+
+    ``answers`` holds the answers of the pairs the table sent to the arbiter, by
+    :meth:`Space.spot`; ``None`` is a pair with no answer. The answers ``ask`` gives for
+    a weakest pair are added to it. A pair is asked once in a build: a weakest pair that
+    was asked before and has no answer stops the join without a second call.
+    """
+    count = len(space.items)
+    root = list(range(count))
+    members: dict[int, list[int]] = {place: [place] for place in range(count)}
+    post_ids: dict[int, set[int]] = {
+        place: {item.post_id} for place, item in enumerate(space.items)
+    }
+
+    def find(place: int) -> int:
+        while root[place] != place:
+            root[place] = root[root[place]]
+            place = root[place]
+        return place
+
+    def across(left: int, right: int) -> list[Spot]:
+        return [
+            (first, second) if first < second else (second, first)
+            for first in members[left]
+            for second in members[right]
+        ]
+
+    yes = [pair for pair in plan.to_arbiter if answers.get(space.spot(pair)) is True]
+    order = [
+        *((pair, False) for pair in sorted(plan.forward, key=strongest_first)),
+        *((pair, False) for pair in sorted(plan.vector, key=strongest_first)),
+        *((pair, True) for pair in sorted(yes, key=strongest_first)),
+    ]
+    stopped: list[Stopped] = []
+    asked: list[Pair] = []
+    for pair, decided in order:
+        left, right = (find(place) for place in space.spot(pair))
+        if left == right:
+            continue
+        if post_ids[left] & post_ids[right]:
+            stopped.append(Stopped(STOP_ONE_POST, pair))
+            continue
+        if decided:
+            spots = across(left, right)
+            refused = [space.pair(spot) for spot in spots if answers.get(spot) is False]
+            if refused:
+                because = min(refused, key=lambda found: found.key)
+                stopped.append(Stopped(STOP_NO, pair, because))
+                continue
+            # Two items further apart than the largest gap are not a pair.
+            near = [found for found in map(space.pair, spots) if found.gap <= settings.max_gap]
+            weakest = min(near, key=lambda found: (found.similarity, found.key))
+            spot = space.spot(weakest)
+            if weakest.similarity < t_low and answers.get(spot) is not True:
+                if spot not in answers:
+                    answers[spot] = await ask(weakest)
+                    asked.append(weakest)
+                if answers[spot] is not True:
+                    reason = STOP_WEAKEST if answers[spot] is False else STOP_NO_ANSWER
+                    stopped.append(Stopped(reason, pair, weakest))
+                    continue
+        keep, gone = (left, right) if left < right else (right, left)
+        root[gone] = keep
+        members[keep].extend(members.pop(gone))
+        post_ids[keep] |= post_ids.pop(gone)
+    return Joined(
+        clusters=tuple(sorted(tuple(sorted(group)) for group in members.values())),
+        stopped=tuple(stopped),
+        asked=tuple(asked),
+    )
+
+
+# ---------------------------------------------------------------------------- the rows
+
+
+@dataclass(frozen=True, slots=True)
+class Merge:
+    """A pair that merged, or that the arbiter said "yes" to, with the reason it gives."""
+
+    pair: Pair
+    reason: str
+
+
+def merged_pairs(space: Space, plan: Plan, answers: Mapping[Spot, bool | None]) -> list[Merge]:
+    """The pairs an item can take its ``join_reason`` from.
+
+    The ``forward`` pairs, the ``vector`` pairs and the pairs of the table with a "yes".
+    An answer the weakest-pair check asked for is not among them: it gives no reason.
+    """
+    merges = [Merge(pair, "forward") for pair in plan.forward]
+    merges.extend(Merge(pair, "vector") for pair in plan.vector)
+    merges.extend(
+        Merge(pair, str(pair.signal.link))
+        for pair in plan.link
+        if answers.get(space.spot(pair)) is True
+    )
+    merges.extend(
+        Merge(pair, "arbiter") for pair in plan.arbiter if answers.get(space.spot(pair)) is True
+    )
+    return merges
+
+
+@dataclass(frozen=True, slots=True)
+class Member:
+    """One row of ``cluster_news``."""
+
+    item: ClusterItem
+    reason: str
+    #: Nothing for the seed.
+    similarity: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterRow:
+    """One row of ``clusters``, with its items. The seed comes first."""
+
+    first_published_at: datetime
+    size: int
+    independent_channels: int
+    attributed_post_id: int
+    members: tuple[Member, ...]
+
+
+def cluster_rows(
+    space: Space, clusters: Sequence[Sequence[int]], merges: Sequence[Merge]
+) -> list[ClusterRow]:
+    """The rows a build writes, in the order of their first post.
+
+    - The attributed post is the earliest post that is not a forward, and on a tie the
+      one of the lowest ``channel_id`` (ADR-011). When every post is a forward it is the
+      earliest post, with the same tie rule.
+    - ``independent_channels`` counts the channels of the posts that are not forwards,
+      and channels with one owner group once (ADR-013). It is 0 when every post is a
+      forward.
+    - The item of the attributed post is the seed. Every other item takes the merged
+      pair it is part of, with another item of its cluster, whose kind comes first in
+      :data:`REASON_ORDER`, and inside that kind the pair with the highest similarity.
+    """
+    cluster_of = {place: number for number, cluster in enumerate(clusters) for place in cluster}
+    best: dict[int, tuple[tuple[int, float, PairKey], Merge]] = {}
+    for merge in merges:
+        spot = space.spot(merge.pair)
+        if cluster_of[spot[0]] != cluster_of[spot[1]]:
+            continue
+        rank = (REASON_ORDER.index(merge.reason), -merge.pair.similarity, merge.pair.key)
+        for place in spot:
+            if place not in best or rank < best[place][0]:
+                best[place] = (rank, merge)
+
+    rows = []
+    for cluster in clusters:
+        posts = [space.posts[space.items[place].post_id] for place in cluster]
+        own = [post for post in posts if not post.is_forward]
+        attributed = min(
+            own or posts, key=lambda post: (post.published_at, post.channel_id, post.msg_id)
+        )
+        members = []
+        for place in cluster:
+            item = space.items[place]
+            if item.post_id == attributed.id:
+                members.append(Member(item, "seed", None))
+            else:
+                merge = best[place][1]
+                members.append(Member(item, merge.reason, merge.pair.similarity))
+        members.sort(key=lambda member: (member.reason != "seed", member.item.content_sha256))
+        rows.append(
+            ClusterRow(
+                first_published_at=min(post.published_at for post in posts),
+                size=len(cluster),
+                independent_channels=len({post.owner_group or post.channel_id for post in own}),
+                attributed_post_id=attributed.id,
+                members=tuple(members),
+            )
+        )
+    rows.sort(key=lambda row: (row.first_published_at, row.members[0].item.content_sha256))
+    return rows
+
+
+# -------------------------------------------------------------------------- the report
+
+
+@dataclass(slots=True)
+class ClusterReport:
+    """What one build did, in the numbers of its report lines."""
+
+    label: str
+    stage: str
+    t_high: float
+    t_low: float
+    max_gap_days: int
+    max_unanswered_share: float
+    dry_run: bool = False
+    items: int = 0
+    #: The pairs at ``t_low`` or more.
+    pairs: int = 0
+    forward: int = 0
+    vector: int = 0
+    #: The pairs of the fourth line of the table, and the "yes" answers among them.
+    arbiter_sent: int = 0
+    arbiter_yes: int = 0
+    #: The pairs of the third line, and the "yes" answers among them.
+    link_sent: int = 0
+    link_yes: int = 0
+    #: The pairs the weakest-pair check sent to the arbiter.
+    weakest_sent: int = 0
+    #: Pairs with no answer: the call failed, or the ceiling was reached before it.
+    failed: int = 0
+    not_asked: int = 0
+    stopped: dict[str, int] = field(default_factory=dict)
+    clusters: int = 0
+    clusters_of_many: int = 0
+    largest: int = 0
+    clusters_of_many_channels: int = 0
+    #: Calls that reached the model, and answers that came from the cache.
+    calls: int = 0
+    from_cache: int = 0
+    cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    #: The table cost of the charged calls against what OpenRouter billed (ADR-146).
+    billed: BilledCheck = field(default_factory=BilledCheck)
+    budget_exceeded: bool = False
+    #: False for a dry run, and for a build with too many pairs without an answer.
+    written: bool = False
+    # A dry run only.
+    estimate_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    per_call_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    #: The calls of the stage in ``llm_calls`` the cost of one call is the mean of. With
+    #: 0 the estimate comes from the price table.
+    measured_calls: int = 0
+    #: True when the stage thinks: the price table cannot estimate its thinking tokens.
+    thinks: bool = False
+
+    @property
+    def sent(self) -> int:
+        """Every pair that was sent to the arbiter, by the table or by the weakest-pair check."""
+        return self.arbiter_sent + self.link_sent + self.weakest_sent
+
+    @property
+    def no_answer(self) -> int:
+        return self.failed + self.not_asked
+
+    @property
+    def too_many_unanswered(self) -> bool:
+        """Over the share of the settings: such a build writes nothing (ADR-173)."""
+        return self.no_answer > self.max_unanswered_share * self.sent + 1e-9
+
+    @property
+    def ok(self) -> bool:
+        """False when a pair has no answer, also when the rows were written."""
+        return self.dry_run or (self.written and not self.no_answer)
+
+
+@dataclass(frozen=True, slots=True)
+class BuildOutcome:
+    """Everything a build decided, for whoever wants to look at its clusters."""
+
+    space: Space
+    plan: Plan
+    answers: Mapping[Spot, bool | None]
+    joined: Joined
+    rows: tuple[ClusterRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BuildValues:
+    """The two thresholds and the arbiter of one build, read as one set."""
+
+    t_high: float
+    t_low: float
+    arbiter_stage: str
+
+
+def resolve_values(
+    config: ClusteringConfig,
+    label: str,
+    *,
+    t_high: float | None = None,
+    t_low: float | None = None,
+    arbiter_stage: str | None = None,
+) -> BuildValues:
+    """The values of a build: a flag replaces the value of the file for one run.
+
+    Raises :class:`BuildRefused` when a value is missing. A threshold is a number about
+    one kind of vector, so the label of the file is checked against the embedder, but
+    only when both thresholds come from the file.
+    """
+    high = config.t_high if t_high is None else t_high
+    low = config.t_low if t_low is None else t_low
+    if high is None or low is None:
+        raise BuildRefused(
+            "the thresholds are not set: put t_high and t_low into configs/clustering.yaml, "
+            "or pass --t-high and --t-low"
+        )
+    stage = arbiter_stage or config.arbiter_stage
+    if not stage:
+        raise BuildRefused(
+            "no arbiter is set: put arbiter_stage into configs/clustering.yaml, "
+            "or pass --arbiter-stage"
+        )
+    if t_high is None and t_low is None and config.measured_on != label:
+        raise BuildRefused(
+            f"the thresholds of configs/clustering.yaml were measured on "
+            f"{config.measured_on or 'no embedder'}, and the embedder is {label}"
+        )
+    if low > high:
+        raise BuildRefused(f"t_low {low:g} is above t_high {high:g}")
+    return BuildValues(t_high=high, t_low=low, arbiter_stage=stage)
+
+
+# ------------------------------------------------------------------------------- run
+
+
+class ClusterBuild:
+    """Runs one build: read, refuse or plan, ask, join, write.
+
+    Every build starts from nothing. The same items, the same settings and the same
+    model answers give the same clusters. The arbiter is asked through the provider the
+    command wraps in the cache, so a second build pays for nothing, and a failed call is
+    asked again by the next build.
+
+    The pairs of the table are asked first, in chunks, in a fixed order. At the dollar
+    ceiling no further chunk starts, so the same pairs get an answer on every run. The
+    calls of the weakest-pair check come during the joining, one at a time.
+
+    A dry run needs no provider: it asks nothing and writes nothing.
+    """
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        provider: LLMProvider | None,
+        config: ClusteringConfig,
+        embedder_label: str,
+        *,
+        routing: Routing | None = None,
+        t_high: float | None = None,
+        t_low: float | None = None,
+        arbiter_stage: str | None = None,
+        max_usd: Decimal | None = None,
+        now: datetime | None = None,
+        concurrency: int = DEFAULT_CONCURRENCY,
+    ) -> None:
+        self._session = session
+        self._provider = provider
+        self._config = config
+        self._label = embedder_label
+        self._routing = routing or Routing.load()
+        self._flags = (t_high, t_low, arbiter_stage)
+        self._budget = CostBudget.from_routing(self._routing, max_usd)
+        self._now = now
+        self._concurrency = max(1, concurrency)
+        #: What the last run decided. Empty after a dry run and after a refusal.
+        self.outcome: BuildOutcome | None = None
+
+    def _moment(self) -> datetime:
+        return self._now or datetime.now(UTC)
+
+    async def run(self, *, dry_run: bool = False) -> ClusterReport:
+        self.outcome = None
+        corpus = await read_corpus(self._session, self._label)
+        values = await self._values(corpus)
+        space = Space.of(corpus, self._config)
+        plan = plan_pairs(
+            space.pairs(self._config, floor=values.t_low),
+            values.t_high,
+            values.t_low,
+            self._config,
+        )
+        report = ClusterReport(
+            label=self._label,
+            stage=values.arbiter_stage,
+            t_high=values.t_high,
+            t_low=values.t_low,
+            max_gap_days=self._config.max_gap_days,
+            max_unanswered_share=self._config.max_unanswered_share,
+            dry_run=dry_run,
+            items=len(corpus.items),
+            pairs=plan.at_t_low,
+            forward=len(plan.forward),
+            vector=len(plan.vector),
+            arbiter_sent=len(plan.arbiter),
+            link_sent=len(plan.link),
+        )
+        if dry_run:
+            await self._estimate(space, plan, report)
+            return report
+
+        answers = await self._ask_table(space, plan, report)
+        report.arbiter_yes = sum(answers[space.spot(pair)] is True for pair in plan.arbiter)
+        report.link_yes = sum(answers[space.spot(pair)] is True for pair in plan.link)
+
+        async def ask(pair: Pair) -> bool | None:
+            return await self._ask_weakest(space, pair, report)
+
+        joined = await join_pairs(space, plan, answers, self._config, values.t_low, ask)
+        for stop in joined.stopped:
+            report.stopped[stop.reason] = report.stopped.get(stop.reason, 0) + 1
+            log.info(
+                "cluster_join_stopped",
+                reason=stop.reason,
+                similarity=round(stop.pair.similarity, 4),
+                a=stop.pair.a.sentence,
+                b=stop.pair.b.sentence,
+            )
+        rows = cluster_rows(space, joined.clusters, merged_pairs(space, plan, answers))
+        self.outcome = BuildOutcome(
+            space=space, plan=plan, answers=answers, joined=joined, rows=tuple(rows)
+        )
+        report.clusters = len(rows)
+        report.clusters_of_many = sum(row.size >= 2 for row in rows)
+        report.largest = max((row.size for row in rows), default=0)
+        report.clusters_of_many_channels = sum(row.independent_channels >= 2 for row in rows)
+        if not report.too_many_unanswered:
+            await self._write(rows)
+            report.written = True
+        return report
+
+    async def _values(self, corpus: Corpus) -> BuildValues:
+        """The five refusals of the start, in the order of the design, or the values."""
+        if corpus.without_vector:
+            raise BuildRefused(
+                f"{corpus.without_vector} item(s) have no vector under {self._label}: "
+                "run `embed run` first"
+            )
+        t_high, t_low, arbiter_stage = self._flags
+        values = resolve_values(
+            self._config, self._label, t_high=t_high, t_low=t_low, arbiter_stage=arbiter_stage
+        )
+        try:
+            self._routing.stage(values.arbiter_stage)
+        except KeyError as exc:
+            raise BuildRefused(str(exc.args[0])) from None
+        column = (
+            await self._session.execute(
+                text(
+                    "SELECT table_schema, column_name FROM information_schema.columns"
+                    " WHERE table_schema = current_schema() AND table_name = 'clusters'"
+                    " AND column_name IN ('window_start', 'window_end')"
+                    " ORDER BY column_name DESC"
+                )
+            )
+        ).first()
+        if column is not None:
+            raise BuildRefused(
+                f'"{column[0]}".clusters still has the column {column[1]}: '
+                'see docs/epics/clustering.md, "The two window columns"'
+            )
+        return values
+
+    def _charge(self, result: LLMResult, report: ClusterReport) -> None:
+        """Count one call against the dollar ceiling and in the report."""
+        try:
+            self._budget.charge(result.cost_usd)
+        except BudgetExceeded as exc:
+            report.budget_exceeded = True
+            log.warning("cluster_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
+        report.cost_usd = self._budget.spent
+        report.billed.add(result)
+        if result.from_cache:
+            report.from_cache += 1
+        else:
+            report.calls += 1
+
+    async def _account(
+        self, space: Space, pair: Pair, result: LLMResult, report: ClusterReport
+    ) -> bool | None:
+        """Log one call against item 1 of its pair, charge it, and read its answer."""
+        first, _second = arbiter_items(pair, space.posts)
+        await record_calls(self._session, [result], "news", first.id)
+        self._charge(result, report)
+        answer = read_arbiter(result.content) if result.ok else None
+        if answer is None:
+            report.failed += 1
+            log.warning("cluster_arbiter_failed", news_id=first.id, error=result.error)
+        return answer
+
+    async def _ask_table(
+        self, space: Space, plan: Plan, report: ClusterReport
+    ) -> dict[Spot, bool | None]:
+        """Ask the arbiter about every pair the table sends to it, in the fixed order."""
+        if self._provider is None:
+            raise RuntimeError("a build that is not a dry run needs a provider")
+        answers: dict[Spot, bool | None] = {}
+        for chunk in batched(plan.to_arbiter, self._concurrency):
+            if report.budget_exceeded:
+                report.not_asked += len(chunk)
+                answers.update((space.spot(pair), None) for pair in chunk)
+                continue
+            results = await self._provider.complete_many(
+                [arbiter_request(pair, space.posts, report.stage) for pair in chunk]
+            )
+            for pair, result in zip(chunk, results, strict=True):
+                answers[space.spot(pair)] = await self._account(space, pair, result, report)
+            await self._session.commit()
+        return answers
+
+    async def _ask_weakest(self, space: Space, pair: Pair, report: ClusterReport) -> bool | None:
+        """Ask about one weakest pair. At the ceiling no call starts, and it has no answer."""
+        if self._provider is None:
+            raise RuntimeError("a build that is not a dry run needs a provider")
+        report.weakest_sent += 1
+        if report.budget_exceeded:
+            report.not_asked += 1
+            return None
+        result = await self._provider.complete(arbiter_request(pair, space.posts, report.stage))
+        answer = await self._account(space, pair, result, report)
+        await self._session.commit()
+        return answer
+
+    async def _estimate(self, space: Space, plan: Plan, report: ClusterReport) -> None:
+        """Price the pairs the table sends to the arbiter, calling nothing.
+
+        The cost of one call is the mean table cost of the paid calls of this stage in
+        ``llm_calls``, when there are any: that number holds the thinking tokens of a
+        stage that thinks. With no such call the prompts are built for real and priced
+        from the table, with :data:`ARBITER_OUTPUT_TOKENS` for the answer.
+        """
+        stage = self._routing.stage(report.stage)
+        report.thinks = bool(stage.reasoning)
+        pairs = plan.to_arbiter
+        measured, mean = (
+            await self._session.execute(
+                select(func.count(), func.avg(LLMCall.cost_usd)).where(
+                    LLMCall.stage == stage.stage,
+                    LLMCall.from_cache.is_(False),
+                    LLMCall.status == "ok",
+                )
+            )
+        ).one()
+        if measured:
+            report.measured_calls = measured
+            report.per_call_usd = Decimal(str(mean))
+            report.estimate_usd = report.per_call_usd * len(pairs)
+            return
+        total = Decimal(0)
+        for pair in pairs:
+            request = arbiter_request(pair, space.posts, stage.stage)
+            usage = LLMUsage(
+                input_tokens=int((len(request.system) + len(request.user)) / CHARS_PER_TOKEN),
+                output_tokens=ARBITER_OUTPUT_TOKENS,
+            )
+            total += self._routing.price(stage.model, usage)
+        report.estimate_usd = total
+        report.per_call_usd = total / len(pairs) if pairs else Decimal(0)
+
+    async def _write(self, rows: Sequence[ClusterRow]) -> None:
+        """Replace every row of ``clusters`` and ``cluster_news`` in one transaction.
+
+        The ids come from the sequence, so a cluster number is new at every build, and
+        the scores of the ranker go with the old rows (ADR-168).
+        """
+        await self._session.execute(delete(ClusterNews))
+        await self._session.execute(delete(Cluster))
+        now = self._moment()
+        stored = [
+            Cluster(
+                first_published_at=row.first_published_at,
+                size=row.size,
+                independent_channels=row.independent_channels,
+                attributed_post_id=row.attributed_post_id,
+                attribution_policy="first_published",
+                created_at=now,
+            )
+            for row in rows
+        ]
+        self._session.add_all(stored)
+        await self._session.flush()
+        self._session.add_all(
+            [
+                ClusterNews(
+                    cluster_id=cluster.id,
+                    news_id=member.item.id,
+                    similarity=member.similarity,
+                    join_reason=member.reason,
+                )
+                for cluster, row in zip(stored, rows, strict=True)
+                for member in row.members
+            ]
+        )
+        await self._session.commit()

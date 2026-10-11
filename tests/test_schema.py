@@ -15,7 +15,8 @@ columns, never a row and never a check constraint.
 
 Migration ``0012`` gets two more, ``<db>_migration_0012`` and
 ``<db>_migration_0012_guard``: its downgrade and its guard are steps that
-``upgrade head`` never takes.
+``upgrade head`` never takes. Migration ``0013`` gets two of the same kind,
+``<db>_migration_0013`` and ``<db>_migration_0013_guard``.
 """
 
 from __future__ import annotations
@@ -302,5 +303,85 @@ def test_migration_0012_drops_nothing_when_a_row_has_a_baseline() -> None:
             assert [tuple(row) for row in stored] == [(0.021, None)]
             version = connection.execute(text("SELECT version_num FROM alembic_version"))
             assert version.scalar_one() == "0011"
+    finally:
+        engine.dispose()
+
+
+# ------------------------------------------------------------------- migration 0013
+
+_WINDOW_COLUMNS = {"window_start", "window_end"}
+
+#: One cluster, as a build of before `0013` would have had to write it.
+_ONE_CLUSTER_ROW = """
+INSERT INTO clusters
+    (id, window_start, window_end, first_published_at, size, independent_channels,
+     attribution_policy, created_at)
+    VALUES (1, '2026-09-14', '2026-09-28', '2026-09-20', 1, 1, 'first_published', now());
+"""
+
+
+def _window_columns(connection: Connection) -> dict[str, str]:
+    """The two window columns that ``clusters`` has, each with its ``is_nullable``."""
+    rows = connection.execute(
+        text(
+            "SELECT column_name, is_nullable FROM information_schema.columns"
+            " WHERE table_schema = 'public' AND table_name = 'clusters'"
+            " AND column_name = ANY(:names)"
+        ),
+        {"names": sorted(_WINDOW_COLUMNS)},
+    )
+    return {name: nullable for name, nullable in rows}
+
+
+def test_migration_0013_drops_the_window_columns_and_the_downgrade_brings_them_back() -> None:
+    """ADR-174: both columns go, and a downgrade adds both again, nullable."""
+    name = f"{get_settings().postgres_db}_migration_0013"
+    _fresh_database(name)
+    _alembic(name, "upgrade", "0012")
+
+    engine = create_engine(_sync_url(name))
+    try:
+        with engine.connect() as connection:
+            assert _window_columns(connection) == dict.fromkeys(_WINDOW_COLUMNS, "NO")
+
+        _alembic(name, "upgrade", "0013")
+
+        with engine.connect() as connection:
+            assert _window_columns(connection) == {}
+
+        _alembic(name, "downgrade", "0012")
+
+        with engine.connect() as connection:
+            assert _window_columns(connection) == dict.fromkeys(_WINDOW_COLUMNS, "YES")
+    finally:
+        engine.dispose()
+
+
+def test_migration_0013_drops_nothing_when_clusters_has_a_row() -> None:
+    """ADR-174: the guard is inside the upgrade, so one stored cluster stops it."""
+    name = f"{get_settings().postgres_db}_migration_0013_guard"
+    _fresh_database(name)
+    _alembic(name, "upgrade", "0012")
+
+    engine = create_engine(_sync_url(name))
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(_ONE_CLUSTER_ROW))
+
+        result = _run_alembic(name, "upgrade", "0013")
+
+        assert result.returncode != 0
+        # One line, and no traceback next to it.
+        output = result.stdout + result.stderr
+        failed = [line for line in output.splitlines() if line.startswith("FAILED:")]
+        assert len(failed) == 1
+        assert "clusters has 1 row(s)" in failed[0]
+        assert "Traceback" not in output
+
+        with engine.connect() as connection:
+            assert _window_columns(connection) == dict.fromkeys(_WINDOW_COLUMNS, "NO")
+            assert connection.execute(text("SELECT count(*) FROM clusters")).scalar_one() == 1
+            version = connection.execute(text("SELECT version_num FROM alembic_version"))
+            assert version.scalar_one() == "0012"
     finally:
         engine.dispose()

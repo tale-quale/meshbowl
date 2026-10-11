@@ -1828,3 +1828,24 @@ Search it by keyword and read only the matching item. Never read it whole.
   printed counts per stratum say which stratum was short; a second run refuses to overwrite
   it; and `CHANGELOG.md` has the entry with the pairs that exist and were taken per stratum.
 
+- [x] **[phase 5]** `cluster build`, and the two window columns leave `clusters` (ADR-167
+  to ADR-170, ADR-173, ADR-174). Section "Step 2 — the build". It does not wait for the
+  labels.
+  - `clusterer.py`: the five refusals at the start; the table "What happens to a pair";
+    the arbiter call with the instruction and the input of "The arbiter", as written; the
+    three answers of a pair and the fixed order of asking; joining with its three checks
+    and their order; the 2% rule; the rows of `clusters` and `cluster_news`; the report
+  - `cli.py`: `cluster build` with `--schema`, `--t-high`, `--t-low`, `--arbiter-stage`,
+    `--dry-run` and `--max-usd`
+  - migration `0013`: the upgrade counts the rows of `clusters`, raises with one line when
+    the count is above 0, and only then drops `window_start` and `window_end`; the
+    downgrade adds both back, nullable. `db/models.py`: the two fields leave `Cluster`.
+    `alembic upgrade head` on `public`. No statement is run in a scratch schema here
+  - tests: the bullets from "each line of the table" to "the arbiter prompt" of "Testing",
+    with vectors made by hand and a fake provider
+  - `configs/models.yaml` does not change, and `dedup_arbiter` keeps its placeholder
+  - the build is not run on `canon_v6`, and no model is called
+  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
+  live, `uv run alembic check` exits 0, `public` is at `0013`, and `CHANGELOG.md` has the
+  entry.
+

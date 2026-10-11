@@ -6,9 +6,11 @@ Phase 5. Where news items that report one happening become one cluster.
 after the review. The decisions are ADR-164 to ADR-175 in `decision-log.md`; ADR-175
 holds the objections of the review and their outcome.
 
-**Built, 2026-10-11:** step 1 of the work: the signals, the settings file,
-`cluster sample --round 1` and `cluster label`. The sample of round 1 is in
-`eval/gold/pairs_round1.sample.jsonl`. Nothing else is built.
+**Built, 2026-10-11:** steps 1 and 2 of the work. Step 1: the signals, the settings file,
+`cluster sample --round 1` and `cluster label`; the sample of round 1 is in
+`eval/gold/pairs_round1.sample.jsonl`. Step 2: `cluster build` and migration `0013`; the
+build was not run on the corpus. The study and round 2 are not built. `CHANGELOG.md` says
+what the code does where this file names no rule.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
 vectors come from the local embedding model (`embedder.md`). The ranker of phase 5 is not

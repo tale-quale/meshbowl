@@ -18,63 +18,98 @@ import math
 import random
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import meshbowl.pipeline.clusterer as clusterer_module
-from meshbowl.cli import build_parser, cmd_cluster_label, cmd_cluster_sample
+from meshbowl.cli import (
+    _print_cluster_build,
+    build_parser,
+    cmd_cluster_build,
+    cmd_cluster_label,
+    cmd_cluster_sample,
+)
 from meshbowl.config import EMBEDDING_DIM
 from meshbowl.db.base import Base
-from meshbowl.db.models import Channel, ChannelAlias, News, Post
+from meshbowl.db.models import Channel, ChannelAlias, Cluster, ClusterNews, LLMCall, News, Post
+from meshbowl.llm.base import LLMRequest, LLMResult, LLMUsage
+from meshbowl.llm.cache import CachedProvider
+from meshbowl.llm.routing import Routing
 from meshbowl.pipeline.canonicalizer import content_sha256
 from meshbowl.pipeline.clusterer import (
     ANSWERS,
+    ARBITER_SCHEMA,
     LABELS,
+    REASON_ORDER,
     ROUND1_QUOTAS,
+    STOP_NO,
+    STOP_NO_ANSWER,
+    STOP_ONE_POST,
+    STOP_WEAKEST,
+    BuildRefused,
+    BuildValues,
+    ClusterBuild,
     ClusteringConfig,
     ClusterItem,
     ClusterPost,
+    ClusterReport,
+    ClusterRow,
     GoldFileInvalid,
+    Joined,
     LinkKey,
     Pair,
     SampleExists,
     Signal,
+    Space,
     append_gold,
+    arbiter_items,
+    arbiter_request,
     band_name,
     band_of,
     clean_link,
+    cluster_rows,
     corpus_pairs,
     cosine_matrix,
     counted_links,
     draw_round1,
+    fate,
     find_pairs,
     find_signals,
     gold_path,
+    join_pairs,
     label_order,
     label_pairs,
     labelled_pairs,
     last_answers,
     link_key,
+    merged_pairs,
+    plan_pairs,
     points_to_telegram,
+    read_arbiter,
     read_corpus,
     read_gold,
     read_samples,
     render_pair,
+    resolve_values,
     round1_stratum,
     sample_line,
     sample_order,
     sample_path,
     sample_round1,
+    strongest_first,
     write_sample,
 )
 from meshbowl.pipeline.embedder import EmbedderConfig
+from tests.conftest import FakeAnswer, FakeProvider
 
 SETTINGS = ClusteringConfig(
     max_gap_days=10,
@@ -116,6 +151,7 @@ def post(
     links: Sequence[str] = (),
     forward: tuple[str | None, int | None] | None = None,
     msg_id: int | None = None,
+    owner_group: str | None = None,
 ) -> ClusterPost:
     channel = NAMES[channel_id][0]
     number = post_id if msg_id is None else msg_id
@@ -130,6 +166,7 @@ def post(
         is_forward=forward is not None,
         fwd_from_username=forward[0] if forward else None,
         fwd_from_msg_id=forward[1] if forward else None,
+        owner_group=owner_group,
     )
 
 
@@ -510,7 +547,15 @@ def twins(base: int, similarity: float) -> tuple[list[float], list[float]]:
     )
 
 
-def item(item_id: int, post_id: int, *, idx: int = 0, text: str | None = None) -> ClusterItem:
+def item(
+    item_id: int,
+    post_id: int,
+    *,
+    idx: int = 0,
+    text: str | None = None,
+    fragment: str | None = None,
+    names: Sequence[str] = (),
+) -> ClusterItem:
     sentence = text or f"Событие номер {item_id} произошло."
     return ClusterItem(
         id=item_id,
@@ -518,6 +563,8 @@ def item(item_id: int, post_id: int, *, idx: int = 0, text: str | None = None) -
         idx=idx,
         content_sha256=sha(f"{sentence}|{post_id}"),
         sentence=sentence,
+        fragment=fragment,
+        names=tuple(names),
     )
 
 
@@ -671,6 +718,7 @@ def made_pair(
     link: str | None = None,
     forward: bool = False,
     name: str = "pair",
+    gap: timedelta = timedelta(hours=1),
 ) -> Pair:
     """A pair with the similarity given by hand, for the rules that read nothing else."""
     first, second = sorted((sha(f"{name}/1"), sha(f"{name}/2")))
@@ -679,7 +727,7 @@ def made_pair(
         b=ClusterItem(id=2, post_id=2, idx=0, content_sha256=second, sentence="Второе."),
         similarity=similarity,
         one_channel=one_channel,
-        gap=timedelta(hours=1),
+        gap=gap,
         signal=Signal(forward=forward, link=link),
     )
 
@@ -1684,3 +1732,1651 @@ def test_the_parser_takes_the_two_cluster_commands() -> None:
     for wrong in (["cluster", "sample"], ["cluster", "sample", "--round", "3"], ["cluster"]):
         with pytest.raises(SystemExit):
             parser.parse_args(wrong)
+
+
+# ===================================================================== `cluster build`
+#
+# From here on: the table "What happens to a pair", the arbiter prompt, the joining, the
+# written rows and the command. The thresholds of these tests are 0.85 and 0.60, and the
+# arbiter is a fake that answers a pair by its two sentences.
+
+T_HIGH, T_LOW = 0.85, 0.60
+ARBITER_STAGE = "dedup_arbiter"
+DAY = 24.0
+
+
+def shaped(
+    count: int, sims: Mapping[tuple[int, int], float], *, base: int = 0
+) -> list[list[float]]:
+    """``count`` unit vectors with the similarities given by hand, and 0 for every other pair.
+
+    They take the axes from ``base`` on. The numbers must be able to hold at once: three
+    vectors cannot be at 0.9, 0.9 and 0.1 to each other, and the factoring then raises.
+    """
+    gram = np.eye(count)
+    for (first, second), value in sims.items():
+        gram[first, second] = gram[second, first] = value
+    vectors = np.zeros((count, EMBEDDING_DIM))
+    vectors[:, base : base + count] = np.linalg.cholesky(gram)
+    rows: list[list[float]] = vectors.tolist()
+    return rows
+
+
+def space_for(
+    posts: Sequence[ClusterPost],
+    items: Sequence[ClusterItem],
+    vectors: Sequence[Sequence[float]],
+) -> Space:
+    counts: dict[int, int] = {}
+    for entry in items:
+        counts[entry.post_id] = counts.get(entry.post_id, 0) + 1
+    return Space(
+        items,
+        cosine_matrix(np.asarray(vectors, dtype=np.float64)),
+        {entry.id: entry for entry in posts},
+        find_signals(posts, counts, NAMES, SETTINGS),
+    )
+
+
+Said = Mapping[tuple[int, int], bool | None]
+
+
+class Joining:
+    """One run of the joining over a hand-made space, with the arbiter played by a table.
+
+    ``said`` gives the answer for two item ids: ``True``, ``False``, or ``None`` for a
+    call that failed. Every other pair gets ``default``.
+    """
+
+    def __init__(self, space: Space, said: Said | None = None, *, default: bool | None = True):
+        self.space = space
+        self._said = {frozenset(pair): verdict for pair, verdict in (said or {}).items()}
+        self._default = default
+        self.plan = plan_pairs(space.pairs(SETTINGS, floor=T_LOW), T_HIGH, T_LOW, SETTINGS)
+        self.answers: dict[tuple[int, int], bool | None] = {
+            space.spot(pair): self.verdict(pair) for pair in self.plan.to_arbiter
+        }
+        #: The weakest pairs the joining asked about, as two item ids each.
+        self.asked: list[set[int]] = []
+        self.joined: Joined | None = None
+
+    def verdict(self, pair: Pair) -> bool | None:
+        return self._said.get(frozenset((pair.a.id, pair.b.id)), self._default)
+
+    async def _ask(self, pair: Pair) -> bool | None:
+        self.asked.append({pair.a.id, pair.b.id})
+        return self.verdict(pair)
+
+    async def run(self) -> Joining:
+        self.joined = await join_pairs(
+            self.space, self.plan, self.answers, SETTINGS, T_LOW, self._ask
+        )
+        return self
+
+    @property
+    def clusters(self) -> set[frozenset[int]]:
+        """The clusters as sets of item ids."""
+        assert self.joined is not None
+        return {
+            frozenset(self.space.items[place].id for place in cluster)
+            for cluster in self.joined.clusters
+        }
+
+    @property
+    def stops(self) -> list[tuple[str, set[int]]]:
+        """Each stopped join: its reason, and the two item ids of the pair."""
+        assert self.joined is not None
+        return [(stop.reason, {stop.pair.a.id, stop.pair.b.id}) for stop in self.joined.stopped]
+
+    def rows(self) -> list[ClusterRow]:
+        assert self.joined is not None
+        merges = merged_pairs(self.space, self.plan, self.answers)
+        return cluster_rows(self.space, self.joined.clusters, merges)
+
+
+def groups(*clusters: Sequence[int]) -> set[frozenset[int]]:
+    return {frozenset(cluster) for cluster in clusters}
+
+
+# ------------------------------------------------------------- what happens to a pair
+
+
+def fated(
+    similarity: float,
+    *,
+    hours: float = 1.0,
+    one_channel: bool = False,
+    link: str | None = None,
+    forward: bool = False,
+) -> str | None:
+    pair = made_pair(
+        similarity, one_channel=one_channel, link=link, forward=forward, gap=timedelta(hours=hours)
+    )
+    return fate(pair, T_HIGH, T_LOW, SETTINGS)
+
+
+def test_a_forward_merges_at_any_similarity_and_comes_first() -> None:
+    assert fated(0.30, forward=True) == "forward"
+    assert fated(0.95, forward=True) == "forward"
+    assert fated(0.30, forward=True, link="exact_link") == "forward"
+    assert fated(0.30, forward=True, hours=9 * DAY, one_channel=True) == "forward"
+
+
+def test_a_close_pair_at_t_high_or_more_merges_by_its_vector() -> None:
+    assert fated(0.85) == "vector"
+    assert fated(0.99, hours=72) == "vector"
+    # A link changes nothing there: the second line comes before the third.
+    assert fated(0.90, link="github") == "vector"
+    assert fated(0.8499) == "arbiter"
+
+
+def test_a_shared_link_never_merges_alone_and_sends_the_pair_to_the_arbiter() -> None:
+    assert fated(0.70, link="exact_link") == "exact_link"
+    assert fated(0.84, link="arxiv") == "arxiv"
+    # Also under t_low.
+    assert fated(0.44, link="github") == "github"
+    assert fated(-0.10, link="exact_link") == "exact_link"
+
+
+def test_a_far_pair_and_a_pair_of_one_channel_at_t_high_go_to_the_arbiter() -> None:
+    assert fated(0.97, hours=72.01) == "arbiter"
+    assert fated(0.97, hours=9 * DAY) == "arbiter"
+    assert fated(0.94, one_channel=True) == "arbiter"
+    # With a link the reason is the link, as the third line comes before the fourth.
+    assert fated(0.97, hours=175, link="exact_link") == "exact_link"
+    assert fated(0.94, one_channel=True, link="github") == "github"
+
+
+def test_a_pair_at_t_low_or_more_goes_to_the_arbiter_and_one_under_it_is_left() -> None:
+    assert fated(0.60) == "arbiter"
+    assert fated(0.72) == "arbiter"
+    assert fated(0.5999) is None
+    assert fated(0.5999, one_channel=True) is None
+    assert fated(0.10, hours=9 * DAY) is None
+
+
+def test_the_plan_sorts_the_pairs_into_the_lines_of_the_table() -> None:
+    pairs = [
+        made_pair(0.30, forward=True, name="f"),
+        made_pair(0.91, name="v1"),
+        made_pair(0.88, name="v2"),
+        made_pair(0.44, link="exact_link", name="l1"),
+        made_pair(0.70, link="github", name="l2"),
+        made_pair(0.70, name="a1"),
+        made_pair(0.94, one_channel=True, name="a2"),
+        made_pair(0.62, name="a3"),
+        made_pair(0.59, name="nothing"),
+    ]
+    random.Random(5).shuffle(pairs)
+
+    plan = plan_pairs(pairs, T_HIGH, T_LOW, SETTINGS)
+
+    assert [pair.similarity for pair in plan.forward] == [0.30]
+    assert [pair.similarity for pair in plan.vector] == [0.91, 0.88]
+    assert [pair.similarity for pair in plan.link] == [0.70, 0.44]
+    assert [pair.similarity for pair in plan.arbiter] == [0.94, 0.70, 0.62]
+    # At 0.60 or more: all but the forward at 0.30, the link at 0.44 and the pair at 0.59.
+    assert plan.at_t_low == 6
+    # The fixed order of asking: by similarity, highest first, then by the two hashes.
+    asked = plan.to_arbiter
+    assert [pair.similarity for pair in asked] == [0.94, 0.70, 0.70, 0.62, 0.44]
+    tied = [pair for pair in asked if pair.similarity == 0.70]
+    assert [pair.key for pair in tied] == sorted(pair.key for pair in tied)
+    assert strongest_first(asked[0]) == (-0.94, asked[0].key)
+
+
+# --------------------------------------------------------------------- the arbiter prompt
+
+
+def test_the_arbiter_reads_the_earlier_post_as_item_1() -> None:
+    posts = {1: post(1, ALPHA, hours=1.1), 2: post(2, BETA, hours=0)}
+    late = item(
+        1, 1, text="Вышла модель.", fragment="Модель\n  уже   вышла", names=("OpenAI", "Sol")
+    )
+    early = item(2, 2, text="Модель заметили в облаке.")
+    a, b = sorted((late, early), key=lambda entry: entry.content_sha256)
+    pair = Pair(a=a, b=b, similarity=0.72, one_channel=False, gap=timedelta(hours=1.1))
+
+    request = arbiter_request(pair, posts, ARBITER_STAGE)
+
+    assert arbiter_items(pair, posts) == (early, late)
+    assert request.user == (
+        "Item 1, published 2026-09-20 12:00 UTC:\n"
+        "Модель заметили в облаке.\n"
+        "Names: none\n"
+        "\n"
+        "Item 2, published 2026-09-20 13:06 UTC:\n"
+        "Вышла модель.\n"
+        "Quote: Модель уже вышла\n"
+        "Names: OpenAI, Sol"
+    )
+    assert request.stage == ARBITER_STAGE
+    assert request.schema == ARBITER_SCHEMA
+    assert request.max_output_tokens is None
+
+
+def test_on_a_tie_item_1_is_the_item_with_the_smaller_hash_so_a_pair_has_one_prompt() -> None:
+    posts = {1: post(1, ALPHA), 2: post(2, BETA)}
+    first, second = item(1, 1), item(2, 2)
+    a, b = sorted((first, second), key=lambda entry: entry.content_sha256)
+    pair = Pair(a=a, b=b, similarity=0.9, one_channel=False, gap=timedelta(0))
+
+    assert arbiter_items(pair, posts) == (a, b)
+    assert arbiter_request(pair, posts, ARBITER_STAGE).user.splitlines()[1] == a.sentence
+
+
+def test_the_arbiter_prompt_holds_no_cyrillic_letter_and_is_the_text_of_the_design() -> None:
+    posts = {1: post(1, ALPHA), 2: post(2, BETA)}
+    pair = Pair(
+        a=ClusterItem(id=1, post_id=1, idx=0, content_sha256="a", sentence="First."),
+        b=ClusterItem(id=2, post_id=2, idx=0, content_sha256="b", sentence="Second."),
+        similarity=0.9,
+        one_channel=False,
+        gap=timedelta(0),
+    )
+
+    request = arbiter_request(pair, posts, ARBITER_STAGE)
+
+    for part in (request.system, request.user):
+        assert not any("Ѐ" <= char <= "ӿ" for char in part)
+    assert request.system.startswith("The input is two news items from Telegram channels.")
+    assert request.system.endswith('Answer in "same" with true or false.')
+    assert "one thing that happened once" in request.system
+    assert "a leak and the release" in request.system
+    assert "When the items do not give enough to decide,\nanswer false." in request.system
+    # The instruction is the wording of the epic, line for line.
+    epic = (Path(__file__).resolve().parents[1] / "docs" / "epics" / "clustering.md").read_text(
+        encoding="utf-8"
+    )
+    assert request.system in epic
+
+
+@pytest.mark.parametrize(
+    ("content", "answer"),
+    [
+        ('{"same": true}', True),
+        ('{"same": false}', False),
+        ('{"same": "yes"}', None),
+        ('{"same": true, "why": "x"}', None),
+        ("{}", None),
+        ("", None),
+        ("true", None),
+    ],
+)
+def test_an_answer_of_the_arbiter_is_yes_no_or_nothing(content: str, answer: bool | None) -> None:
+    assert read_arbiter(content) is answer
+
+
+# ------------------------------------------------------------------------------ joining
+
+
+def three(
+    sims: Mapping[tuple[int, int], float], *, hours: Sequence[float] = (0.0, 1.0, 2.0)
+) -> Space:
+    """Items 1, 2 and 3 of three channels, one post each."""
+    posts = [
+        post(1, ALPHA, hours=hours[0]),
+        post(2, BETA, hours=hours[1]),
+        post(3, GAMMA, hours=hours[2]),
+    ]
+    return space_for(posts, [item(1, 1), item(2, 2), item(3, 3)], shaped(3, sims))
+
+
+async def test_every_item_is_in_exactly_one_cluster() -> None:
+    posts = [post(number, 1 + number % 3, hours=number) for number in range(1, 9)]
+    items = [item(number, number) for number in range(1, 9)]
+    vectors = shaped(8, {(0, 1): 0.92, (2, 3): 0.72, (4, 5): 0.50})
+
+    joining = await Joining(space_for(posts, items, vectors)).run()
+
+    assert joining.clusters == groups([1, 2], [3, 4], [5], [6], [7], [8])
+    assert joining.joined is not None
+    places = [place for cluster in joining.joined.clusters for place in cluster]
+    assert sorted(places) == list(range(8))
+    assert joining.asked == []
+    assert joining.stops == []
+
+
+async def test_a_forward_a_vector_pair_and_a_yes_of_the_arbiter_each_join() -> None:
+    posts = [
+        post(1, ALPHA, msg_id=50),
+        post(2, BETA, hours=1, forward=("alfa", 50)),
+        post(3, ALPHA, hours=2),
+        post(4, GAMMA, hours=3),
+        post(5, BETA, hours=4),
+        post(6, GAMMA, hours=5),
+        post(7, ALPHA, hours=6),
+        post(8, GAMMA, hours=7),
+    ]
+    items = [item(number, number) for number in range(1, 9)]
+    vectors = shaped(8, {(0, 1): 0.30, (2, 3): 0.90, (4, 5): 0.70, (6, 7): 0.70})
+
+    joining = await Joining(space_for(posts, items, vectors), {(7, 8): False}).run()
+
+    assert joining.clusters == groups([1, 2], [3, 4], [5, 6], [7], [8])
+    assert [len(part) for part in (joining.plan.forward, joining.plan.vector)] == [1, 1]
+    assert len(joining.plan.arbiter) == 2
+
+
+async def test_the_order_of_the_rows_does_not_change_the_clusters() -> None:
+    sims = {(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.70, (6, 7): 0.61}
+    sims |= {(3, 4): 0.88, (4, 5): 0.66, (3, 5): 0.50}
+    posts = [post(number, 1 + number % 3, hours=number) for number in range(1, 9)]
+    items = [item(number, number) for number in range(1, 9)]
+    vectors = shaped(8, sims)
+    said = {(2, 3): True, (1, 3): False, (5, 6): True, (7, 8): True}
+    rows = list(zip(items, vectors, strict=True))
+    random.Random(3).shuffle(rows)
+
+    straight = await Joining(space_for(posts, items, vectors), said).run()
+    shuffled = await Joining(
+        space_for(posts[::-1], [row[0] for row in rows], [row[1] for row in rows]), said
+    ).run()
+
+    # Items 4 and 6 are at 0.50, the weakest pair of their join, and the arbiter is asked.
+    assert straight.clusters == groups([1, 2], [3], [4, 5, 6], [7, 8])
+    assert straight.asked == [{4, 6}]
+    assert straight.stops == [(STOP_NO, {2, 3})]
+    assert shuffled.clusters == straight.clusters
+    assert shuffled.stops == straight.stops
+    assert shuffled.asked == straight.asked
+
+
+async def test_two_items_of_one_post_never_share_a_cluster() -> None:
+    posts = [post(1, ALPHA), post(3, BETA, hours=1)]
+    items = [item(1, 1, idx=0), item(2, 1, idx=1), item(3, 3)]
+    vectors = shaped(3, {(0, 2): 0.92, (1, 2): 0.90, (0, 1): 0.70})
+
+    joining = await Joining(space_for(posts, items, vectors)).run()
+
+    # Both pairs merge by their vectors. The stronger one joins, and the other would put
+    # the two items of post 1 into one cluster.
+    assert len(joining.plan.vector) == 2
+    assert joining.clusters == groups([1, 3], [2])
+    assert joining.stops == [(STOP_ONE_POST, {2, 3})]
+    assert joining.joined is not None
+    assert joining.joined.stopped[0].because is None
+
+
+async def test_two_items_of_one_post_never_share_a_cluster_through_a_third_item() -> None:
+    posts = [post(1, ALPHA), post(3, BETA, hours=1), post(4, GAMMA, hours=2)]
+    items = [item(1, 1, idx=0), item(2, 1, idx=1), item(3, 3), item(4, 4)]
+    vectors = shaped(
+        4, {(0, 2): 0.92, (1, 3): 0.92, (2, 3): 0.70, (0, 3): 0.50, (1, 2): 0.50, (0, 1): 0.30}
+    )
+
+    joining = await Joining(space_for(posts, items, vectors)).run()
+
+    # Item 1 joins item 3, item 2 joins item 4, and the "yes" for 3 and 4 is stopped.
+    assert joining.clusters == groups([1, 3], [2, 4])
+    assert joining.stops == [(STOP_ONE_POST, {3, 4})]
+    assert joining.asked == []
+
+
+async def test_two_items_of_one_post_never_share_a_cluster_through_a_forward() -> None:
+    posts = [
+        post(1, ALPHA, msg_id=50),
+        post(2, GAMMA, hours=1, forward=("alpha", 50)),
+        post(3, BETA, hours=2),
+    ]
+    items = [item(1, 1), item(2, 2), item(3, 3, idx=0), item(4, 3, idx=1)]
+    vectors = shaped(
+        4, {(0, 1): 0.30, (2, 0): 0.90, (3, 1): 0.90, (2, 3): 0.20, (2, 1): 0.25, (3, 0): 0.25}
+    )
+
+    joining = await Joining(space_for(posts, items, vectors)).run()
+
+    # The forward ties items 1 and 2. Item 3 joins them through item 1, and item 4, of
+    # the same post as item 3, is then kept out.
+    assert len(joining.plan.forward) == 1
+    assert joining.clusters == groups([1, 2, 3], [4]) or joining.clusters == groups([1, 2, 4], [3])
+    assert [reason for reason, _pair in joining.stops] == [STOP_ONE_POST]
+
+
+async def test_a_no_stops_a_join_that_the_arbiter_made() -> None:
+    space = three({(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.70})
+
+    joining = await Joining(space, {(1, 3): False, (2, 3): True}).run()
+
+    # Items 1 and 2 merge by their vectors. The "yes" for 2 and 3 would join item 3 to a
+    # cluster that holds item 1, and the arbiter said "no" for 1 and 3.
+    assert joining.clusters == groups([1, 2], [3])
+    assert joining.stops == [(STOP_NO, {2, 3})]
+    assert joining.joined is not None
+    because = joining.joined.stopped[0].because
+    assert because is not None
+    assert {because.a.id, because.b.id} == {1, 3}
+    assert joining.asked == []
+
+
+async def test_a_no_does_not_stop_a_vector_join() -> None:
+    space = three({(0, 1): 0.90, (1, 2): 0.90, (0, 2): 0.70})
+
+    joining = await Joining(space, {(1, 3): False}).run()
+
+    # A strong join is never stopped by an answer, so a cluster can hold a pair with a "no".
+    assert joining.clusters == groups([1, 2, 3])
+    assert joining.stops == []
+
+
+async def test_a_no_does_not_stop_a_forward_join() -> None:
+    posts = [
+        post(1, ALPHA, msg_id=50),
+        post(2, BETA, hours=1, forward=("alpha", 50)),
+        post(3, GAMMA, hours=2),
+    ]
+    items = [item(1, 1), item(2, 2), item(3, 3)]
+    vectors = shaped(3, {(0, 1): 0.65, (0, 2): 0.90, (1, 2): 0.70})
+
+    joining = await Joining(space_for(posts, items, vectors), {(2, 3): False}).run()
+
+    assert joining.clusters == groups([1, 2, 3])
+    assert joining.stops == []
+
+
+@pytest.mark.parametrize(
+    ("verdict", "clusters", "stops"),
+    [
+        (True, groups([1, 2, 3]), []),
+        (False, groups([1, 2], [3]), [(STOP_WEAKEST, {2, 3})]),
+        (None, groups([1, 2], [3]), [(STOP_NO_ANSWER, {2, 3})]),
+    ],
+)
+async def test_the_weakest_pair_under_t_low_is_asked_and_only_a_yes_lets_the_join_through(
+    verdict: bool | None, clusters: set[frozenset[int]], stops: list[tuple[str, set[int]]]
+) -> None:
+    space = three({(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.45})
+
+    joining = await Joining(space, {(1, 3): verdict}).run()
+
+    # Items 1 and 3 are at 0.45: under t_low, so the table never sent them to the arbiter.
+    assert len(joining.plan.to_arbiter) == 1
+    assert joining.asked == [{1, 3}]
+    assert joining.clusters == clusters
+    assert joining.stops == stops
+    assert joining.joined is not None
+    assert [{pair.a.id, pair.b.id} for pair in joining.joined.asked] == [{1, 3}]
+    if stops:
+        because = joining.joined.stopped[0].because
+        assert because is not None
+        assert {because.a.id, because.b.id} == {1, 3}
+    # The answer is an answer like any other, and it is no pair that merges.
+    assert joining.answers[joining.space.spot(joining.joined.asked[0])] is verdict
+    merges = merged_pairs(joining.space, joining.plan, joining.answers)
+    assert {1, 3} not in [{merge.pair.a.id, merge.pair.b.id} for merge in merges]
+
+
+@pytest.mark.parametrize(("verdict", "second_stop"), [(False, STOP_NO), (None, STOP_NO_ANSWER)])
+async def test_the_weakest_pair_is_asked_once(verdict: bool | None, second_stop: str) -> None:
+    posts = [post(1, ALPHA), post(2, BETA, hours=1), post(3, GAMMA, hours=2), post(4, GAMMA)]
+    items = [item(number, number) for number in range(1, 5)]
+    vectors = shaped(
+        4, {(0, 1): 0.90, (0, 3): 0.90, (1, 3): 0.90, (1, 2): 0.72, (3, 2): 0.70, (0, 2): 0.55}
+    )
+
+    joining = await Joining(space_for(posts, items, vectors), {(1, 3): verdict}).run()
+
+    # Items 1, 2 and 4 merge by their vectors. Two "yes" answers would join item 3, and
+    # both meet the same weakest pair, 1 and 3 at 0.55.
+    assert joining.clusters == groups([1, 2, 4], [3])
+    assert joining.asked == [{1, 3}]
+    first_stop = STOP_WEAKEST if verdict is False else STOP_NO_ANSWER
+    assert joining.stops == [(first_stop, {2, 3}), (second_stop, {3, 4})]
+
+
+async def test_a_weakest_pair_at_t_low_or_more_is_not_asked_again() -> None:
+    space = three({(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.70})
+
+    joining = await Joining(space).run()
+
+    assert joining.clusters == groups([1, 2, 3])
+    assert joining.asked == []
+
+
+async def test_a_weakest_pair_with_a_yes_for_its_link_is_not_asked_again() -> None:
+    posts = [post(1, ALPHA, links=[PAGE]), post(2, BETA, hours=1), post(3, GAMMA, links=[PAGE])]
+    items = [item(1, 1), item(2, 2), item(3, 3)]
+    vectors = shaped(3, {(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.45})
+
+    joining = await Joining(space_for(posts, items, vectors)).run()
+
+    assert [pair.signal.link for pair in joining.plan.link] == ["exact_link"]
+    assert joining.clusters == groups([1, 2, 3])
+    assert joining.asked == []
+
+
+async def test_a_pair_over_the_largest_gap_is_not_the_weakest_pair() -> None:
+    sims = {(0, 1): 0.75, (1, 2): 0.75, (0, 2): 0.30}
+
+    far = await Joining(three(sims, hours=(0.0, 6 * DAY, 12 * DAY))).run()
+    near = await Joining(three(sims, hours=(0.0, 4 * DAY, 9 * DAY)), {(1, 3): False}).run()
+
+    # Posts 1 and 3 are 12 days apart: no pair, so nothing is asked about them.
+    assert far.clusters == groups([1, 2, 3])
+    assert far.asked == []
+    # At 9 days they are a pair, the weakest one, and its "no" stops the second join.
+    assert near.asked == [{1, 3}]
+    assert len(near.clusters) == 2
+    assert [reason for reason, _pair in near.stops] == [STOP_WEAKEST]
+
+
+@pytest.mark.parametrize(
+    ("with_1", "with_2", "clusters"),
+    [(0.80, 0.75, groups([1, 3], [2])), (0.75, 0.80, groups([2, 3], [1]))],
+)
+async def test_the_stronger_yes_joins_first(
+    with_1: float, with_2: float, clusters: set[frozenset[int]]
+) -> None:
+    space = three({(0, 1): 0.70, (0, 2): with_1, (1, 2): with_2})
+
+    joining = await Joining(space, {(1, 2): False}).run()
+
+    # Item 3 has a "yes" with both, and the arbiter said "no" for items 1 and 2. The
+    # pair with the higher similarity joins, and the other join meets the "no".
+    assert joining.clusters == clusters
+    assert [reason for reason, _pair in joining.stops] == [STOP_NO]
+
+
+async def test_a_link_with_a_no_gives_no_reason_inside_a_cluster_the_vectors_made() -> None:
+    posts = [
+        post(1, ALPHA, links=[PAGE]),
+        post(2, BETA, hours=1),
+        post(3, GAMMA, hours=2, links=[PAGE]),
+    ]
+    items = [item(1, 1), item(2, 2), item(3, 3)]
+    vectors = shaped(3, {(0, 1): 0.90, (1, 2): 0.90, (0, 2): 0.70})
+
+    joining = await Joining(space_for(posts, items, vectors), {(1, 3): False}).run()
+    (row,) = joining.rows()
+
+    # The arbiter refused the linked pair, and the two vector pairs made the cluster all
+    # the same. The link is no reason for item 3: its pair did not merge.
+    by_id = {member.item.id: member for member in row.members}
+    assert joining.clusters == groups([1, 2, 3])
+    assert (by_id[3].reason, by_id[3].similarity) == ("vector", pytest.approx(0.90))
+
+
+async def test_a_failed_call_merges_nothing_and_stops_no_join() -> None:
+    posts = [post(number, 1 + number % 3, hours=number) for number in range(1, 6)]
+    items = [item(number, number) for number in range(1, 6)]
+    vectors = shaped(5, {(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.70, (3, 4): 0.80})
+
+    joining = await Joining(
+        space_for(posts, items, vectors), {(1, 3): None, (4, 5): None, (2, 3): True}
+    ).run()
+
+    # The pair 4 and 5 has no answer and does not merge. The pair 1 and 3 has none
+    # either, and it does not stand in the way of the "yes" for 2 and 3.
+    assert joining.clusters == groups([1, 2, 3], [4], [5])
+    assert joining.stops == []
+    assert joining.asked == []
+
+
+# -------------------------------------------------------------------------- the rows
+
+
+async def test_the_item_of_the_attributed_post_is_the_seed() -> None:
+    space = three({(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.70}, hours=(5.0, 3.0, 4.0))
+
+    (row,) = (await Joining(space).run()).rows()
+
+    by_id = {member.item.id: member for member in row.members}
+    assert (row.size, row.independent_channels) == (3, 3)
+    # Post 2 is the earliest.
+    assert row.attributed_post_id == 2
+    assert row.first_published_at == T0 + timedelta(hours=3)
+    assert row.members[0].item.id == 2
+    assert (by_id[2].reason, by_id[2].similarity) == ("seed", None)
+    # Item 1: a vector pair with 2 at 0.90, and a "yes" with 3 at 0.70.
+    assert (by_id[1].reason, by_id[1].similarity) == ("vector", pytest.approx(0.90))
+    # Item 3: two "yes" answers, and the stronger one is stored.
+    assert (by_id[3].reason, by_id[3].similarity) == ("arbiter", pytest.approx(0.75))
+
+
+async def test_an_item_takes_the_reason_that_comes_first_in_the_order_of_kinds() -> None:
+    posts = [
+        post(1, ALPHA, links=[PAGE]),
+        post(2, BETA, hours=2),
+        post(3, GAMMA, hours=1, links=[PAGE]),
+    ]
+    items = [item(1, 1), item(2, 2), item(3, 3)]
+    vectors = shaped(3, {(0, 2): 0.62, (1, 2): 0.90, (0, 1): 0.70})
+
+    (row,) = (await Joining(space_for(posts, items, vectors)).run()).rows()
+
+    by_id = {member.item.id: member for member in row.members}
+    assert REASON_ORDER == ("forward", "arxiv", "github", "exact_link", "vector", "arbiter")
+    # Item 3 shares a link with the seed at 0.62 and merges by its vector with item 2 at
+    # 0.90. The signal is recorded, with the similarity of that pair.
+    assert (by_id[3].reason, by_id[3].similarity) == ("exact_link", pytest.approx(0.62))
+    # Item 2: the vector pair comes before the "yes" with item 1.
+    assert (by_id[2].reason, by_id[2].similarity) == ("vector", pytest.approx(0.90))
+    assert by_id[1].reason == "seed"
+
+
+async def test_a_forward_is_the_first_reason_and_its_channel_is_not_independent() -> None:
+    posts = [
+        post(1, ALPHA, hours=2, msg_id=50, links=[REPO]),
+        post(2, BETA, hours=1, forward=("alpha", 50), links=[REPO]),
+    ]
+    items = [item(1, 1), item(2, 2)]
+
+    (row,) = (await Joining(space_for(posts, items, shaped(2, {(0, 1): 0.95}))).run()).rows()
+
+    by_id = {member.item.id: member for member in row.members}
+    # The forward was seen first, and the origin is the earliest post that is no forward.
+    assert row.attributed_post_id == 1
+    assert row.first_published_at == T0 + timedelta(hours=1)
+    assert row.independent_channels == 1
+    assert (by_id[2].reason, by_id[2].similarity) == ("forward", pytest.approx(0.95))
+
+
+async def test_channels_of_one_owner_group_count_once() -> None:
+    posts = [
+        post(1, ALPHA, owner_group="holding"),
+        post(2, BETA, hours=1, owner_group="holding"),
+        post(3, GAMMA, hours=2),
+    ]
+    items = [item(1, 1), item(2, 2), item(3, 3)]
+    vectors = shaped(3, {(0, 1): 0.90, (1, 2): 0.90, (0, 2): 0.90})
+
+    (row,) = (await Joining(space_for(posts, items, vectors)).run()).rows()
+
+    assert (row.size, row.independent_channels) == (3, 2)
+
+
+async def test_a_cluster_of_forwards_only_has_no_independent_channel() -> None:
+    posts = [
+        post(1, BETA, hours=3, forward=("elsewhere", 7)),
+        post(2, ALPHA, hours=3, forward=("elsewhere", 7)),
+        post(3, GAMMA, hours=4, forward=("elsewhere", 7)),
+    ]
+    items = [item(1, 1), item(2, 2), item(3, 3)]
+
+    (row,) = (await Joining(space_for(posts, items, shaped(3, {}))).run()).rows()
+
+    assert (row.size, row.independent_channels) == (3, 0)
+    # The earliest post, and on a tie the one of the lowest channel id.
+    assert row.attributed_post_id == 2
+    assert [member.reason for member in row.members] == ["seed", "forward", "forward"]
+
+
+async def test_on_a_tie_the_attributed_post_is_that_of_the_lowest_channel_id() -> None:
+    posts = [post(1, GAMMA, hours=1), post(2, ALPHA, hours=1), post(3, BETA, hours=1)]
+    items = [item(1, 1), item(2, 2), item(3, 3)]
+    vectors = shaped(3, {(0, 1): 0.90, (1, 2): 0.90, (0, 2): 0.90})
+
+    (row,) = (await Joining(space_for(posts, items, vectors)).run()).rows()
+
+    assert row.attributed_post_id == 2
+
+
+async def test_a_cluster_of_one_item_has_its_item_as_the_seed_and_the_rows_go_by_time() -> None:
+    posts = [post(1, ALPHA, hours=9), post(2, BETA, hours=1), post(3, GAMMA, hours=5)]
+    items = [item(1, 1), item(2, 2), item(3, 3)]
+
+    rows = (await Joining(space_for(posts, items, shaped(3, {}))).run()).rows()
+
+    assert [row.attributed_post_id for row in rows] == [2, 3, 1]
+    assert all(row.size == 1 and row.independent_channels == 1 for row in rows)
+    assert [[member.reason for member in row.members] for row in rows] == [["seed"]] * 3
+
+
+# ------------------------------------------------------------------------- the values
+
+
+def owners(**values: Any) -> ClusteringConfig:
+    """The settings with the values the owner sets after the study."""
+    return replace(SETTINGS, **values)
+
+
+def test_a_flag_replaces_the_value_of_the_file_for_one_run() -> None:
+    config = owners(t_high=0.9, t_low=0.7, measured_on=LABEL, arbiter_stage="dedup_arbiter")
+
+    assert resolve_values(config, LABEL) == BuildValues(0.9, 0.7, "dedup_arbiter")
+    assert resolve_values(config, LABEL, t_high=0.95) == BuildValues(0.95, 0.7, "dedup_arbiter")
+    assert resolve_values(config, LABEL, t_low=0.5, arbiter_stage="group_namer") == BuildValues(
+        0.9, 0.5, "group_namer"
+    )
+    assert resolve_values(
+        SETTINGS, LABEL, t_high=0.85, t_low=0.6, arbiter_stage="group_namer"
+    ) == BuildValues(0.85, 0.6, "group_namer")
+
+
+@pytest.mark.parametrize(
+    "flags", [{}, {"t_high": 0.9}, {"t_low": 0.6}, {"arbiter_stage": "dedup_arbiter"}]
+)
+def test_a_build_with_no_thresholds_is_refused(flags: dict[str, Any]) -> None:
+    with pytest.raises(BuildRefused) as refused:
+        resolve_values(SETTINGS, LABEL, **flags)
+
+    assert str(refused.value) == (
+        "the thresholds are not set: put t_high and t_low into configs/clustering.yaml, "
+        "or pass --t-high and --t-low"
+    )
+
+
+def test_a_build_with_no_arbiter_is_refused() -> None:
+    with pytest.raises(BuildRefused) as refused:
+        resolve_values(SETTINGS, LABEL, t_high=0.9, t_low=0.6)
+
+    assert str(refused.value) == (
+        "no arbiter is set: put arbiter_stage into configs/clustering.yaml, or pass --arbiter-stage"
+    )
+
+
+def test_thresholds_measured_on_another_embedder_are_refused_when_both_come_from_the_file() -> None:
+    config = owners(t_high=0.9, t_low=0.7, measured_on="old/model@000", arbiter_stage="x")
+
+    with pytest.raises(BuildRefused) as refused:
+        resolve_values(config, LABEL)
+
+    assert str(refused.value) == (
+        "the thresholds of configs/clustering.yaml were measured on old/model@000, "
+        f"and the embedder is {LABEL}"
+    )
+    # With one threshold as a flag the label of the file is not checked.
+    assert resolve_values(config, LABEL, t_high=0.92).t_high == 0.92
+    assert resolve_values(config, LABEL, t_low=0.6).t_low == 0.6
+    with pytest.raises(BuildRefused, match="were measured on no embedder"):
+        resolve_values(replace(config, measured_on=None), LABEL)
+
+
+def test_a_t_low_above_t_high_is_refused() -> None:
+    with pytest.raises(BuildRefused, match=r"t_low 0\.9 is above t_high 0\.8"):
+        resolve_values(SETTINGS, LABEL, t_high=0.8, t_low=0.9, arbiter_stage="x")
+
+
+# ------------------------------------------------------------------- the build, stored
+
+
+class Arbiter(FakeProvider):
+    """A fake arbiter that answers a pair by its two sentences.
+
+    ``said`` maps two sentences to ``True``, ``False``, or ``None`` for a call that fails.
+    Every other pair gets ``default``.
+    """
+
+    def __init__(
+        self,
+        said: Mapping[tuple[str, str], bool | None] | None = None,
+        *,
+        default: bool | None = True,
+        usage: LLMUsage | None = None,
+    ) -> None:
+        super().__init__()
+        self._said = {frozenset(pair): verdict for pair, verdict in (said or {}).items()}
+        self._default = default
+        self._usage = usage
+
+    @staticmethod
+    def sentences(request: LLMRequest) -> frozenset[str]:
+        return frozenset(block.splitlines()[1] for block in request.user.split("\n\n"))
+
+    @property
+    def asked(self) -> list[frozenset[str]]:
+        return [self.sentences(request) for request in self.requests]
+
+    async def complete(self, request: LLMRequest) -> LLMResult:
+        self.requests.append(request)
+        verdict = self._said.get(self.sentences(request), self._default)
+        if verdict is None:
+            return self.result_for(request, FakeAnswer(content="", status="error", error="502"))
+        answer = FakeAnswer(content=json.dumps({"same": verdict}))
+        if self._usage is not None:
+            answer.usage = self._usage
+        return self.result_for(request, answer)
+
+
+RELEASE = ("Компания выпустила модель.", "Вышла новая модель компании.", "Модель уже доступна.")
+STATEMENT = ("Министр объявил о сборе.", "Сбор вырастет, сказал министр.")
+DATES = ("Игра выйдет 3 октября.", "Игра выйдет 26 сентября.")
+ORIGIN = ("Сервис открыл доступ.", "Доступ к сервису открыт.")
+DIGEST = ("Первая новость подборки.", "Вторая новость подборки.", "Вышла библиотека.")
+ALONE = "Ничего похожего."
+
+#: What the arbiter says about the two dates. Every other pair gets a "yes".
+SAID = {DATES: False}
+
+
+@pytest_asyncio.fixture
+async def happenings(committing_session: AsyncSession) -> AsyncSession:
+    """Three channels, twelve posts and thirteen items. Each story has axes of its own.
+
+    - a release: alpha and beta at 0.92 two hours apart, and gamma a day later at 0.70
+      and 0.66 to them;
+    - a statement told by two channels that share a link, at 0.62;
+    - a date and its change in one channel, at 0.94 and 84 hours apart;
+    - a forward and its origin, found through an alias, at 0.30;
+    - a post of beta with two items, both near one post of gamma: 0.90 and 0.88;
+    - one item that is near nothing.
+
+    alpha and beta have one owner group.
+    """
+    session = committing_session
+    alpha = await add_channel(session, "alpha", "alfa")
+    beta = await add_channel(session, "beta")
+    gamma = await add_channel(session, "gamma")
+    alpha.owner_group = beta.owner_group = "holding"
+
+    release = shaped(3, {(0, 1): 0.92, (0, 2): 0.70, (1, 2): 0.66}, base=0)
+    await add_post(session, alpha, 1, (RELEASE[0], release[0]))
+    await add_post(session, beta, 1, (RELEASE[1], release[1]), hours=2)
+    await add_post(session, gamma, 1, (RELEASE[2], release[2]), hours=30)
+
+    statement = shaped(2, {(0, 1): 0.62}, base=10)
+    await add_post(session, alpha, 2, (STATEMENT[0], statement[0]), links=[PAGE])
+    await add_post(session, gamma, 2, (STATEMENT[1], statement[1]), hours=20, links=[PAGE])
+
+    dates = shaped(2, {(0, 1): 0.94}, base=20)
+    await add_post(session, beta, 3, (DATES[0], dates[0]), hours=1)
+    await add_post(session, beta, 4, (DATES[1], dates[1]), hours=85)
+
+    origin = shaped(2, {(0, 1): 0.30}, base=30)
+    await add_post(session, alpha, 50, (ORIGIN[0], origin[0]), hours=3)
+    await add_post(session, gamma, 5, (ORIGIN[1], origin[1]), hours=4, forward=("Alfa", 50))
+
+    digest = shaped(3, {(0, 2): 0.90, (1, 2): 0.88, (0, 1): 0.62}, base=40)
+    await add_post(session, beta, 6, (DIGEST[0], digest[0]), (DIGEST[1], digest[1]), hours=5)
+    await add_post(session, gamma, 7, (DIGEST[2], digest[2]), hours=6)
+
+    await add_post(session, alpha, 9, (ALONE, point({50: 1.0})), hours=7)
+    await session.commit()
+    return session
+
+
+def cluster_build(
+    session: AsyncSession,
+    provider: FakeProvider | CachedProvider | None = None,
+    *,
+    config: ClusteringConfig = SETTINGS,
+    t_high: float | None = T_HIGH,
+    t_low: float | None = T_LOW,
+    arbiter_stage: str | None = ARBITER_STAGE,
+    max_usd: Decimal | None = None,
+    concurrency: int = 8,
+) -> ClusterBuild:
+    return ClusterBuild(
+        session,
+        provider,
+        config,
+        LABEL,
+        routing=Routing.load(),
+        t_high=t_high,
+        t_low=t_low,
+        arbiter_stage=arbiter_stage,
+        max_usd=max_usd,
+        now=NOW,
+        concurrency=concurrency,
+    )
+
+
+async def stored_clusters(session: AsyncSession) -> dict[frozenset[str], dict[str, Any]]:
+    """Every stored cluster by the sentences of its items, with its columns and its rows."""
+    members: dict[int, dict[str, tuple[str, float | None]]] = {}
+    for cluster_id, sentence, reason, similarity in await session.execute(
+        select(
+            ClusterNews.cluster_id,
+            News.canonical_sentence,
+            ClusterNews.join_reason,
+            ClusterNews.similarity,
+        ).join(News, News.id == ClusterNews.news_id)
+    ):
+        shown = None if similarity is None else round(similarity, 2)
+        members.setdefault(cluster_id, {})[sentence] = (reason, shown)
+    clusters = {}
+    for cluster, url in await session.execute(
+        select(Cluster, Post.url).join(Post, Post.id == Cluster.attributed_post_id)
+    ):
+        clusters[frozenset(members[cluster.id])] = {
+            "size": cluster.size,
+            "channels": cluster.independent_channels,
+            "attributed": url.removeprefix("https://t.me/"),
+            "first": cluster.first_published_at,
+            "policy": cluster.attribution_policy,
+            "score": (cluster.score, cluster.score_config_sha256, cluster.scored_at),
+            "created": cluster.created_at,
+            "members": members[cluster.id],
+        }
+    return clusters
+
+
+EXPECTED_CLUSTERS = {
+    frozenset(RELEASE),
+    frozenset(STATEMENT),
+    frozenset({DATES[0]}),
+    frozenset({DATES[1]}),
+    frozenset(ORIGIN),
+    frozenset({DIGEST[0], DIGEST[2]}),
+    frozenset({DIGEST[1]}),
+    frozenset({ALONE}),
+}
+
+
+async def test_a_build_writes_the_clusters_and_every_item_is_in_exactly_one(
+    happenings: AsyncSession,
+) -> None:
+    arbiter = Arbiter(SAID)
+
+    report = await cluster_build(happenings, arbiter).run()
+
+    clusters = await stored_clusters(happenings)
+    assert set(clusters) == EXPECTED_CLUSTERS
+    in_clusters = (
+        (await happenings.execute(select(ClusterNews.news_id).order_by(ClusterNews.news_id)))
+        .scalars()
+        .all()
+    )
+    all_items = (await happenings.execute(select(News.id).order_by(News.id))).scalars().all()
+    assert in_clusters == all_items
+    assert len(all_items) == 13
+
+    assert (report.items, report.pairs) == (13, 7)
+    assert (report.forward, report.vector) == (1, 3)
+    assert (report.arbiter_yes, report.arbiter_sent) == (2, 3)
+    assert (report.link_yes, report.link_sent) == (1, 1)
+    assert (report.failed, report.not_asked, report.weakest_sent) == (0, 0, 0)
+    assert report.stopped == {STOP_ONE_POST: 1}
+    assert (report.clusters, report.clusters_of_many, report.largest) == (8, 4, 3)
+    assert report.clusters_of_many_channels == 3
+    assert (report.calls, report.from_cache) == (4, 0)
+    assert report.written is True
+    assert report.ok is True
+    # The fixed order of asking: by similarity, highest first.
+    assert arbiter.asked == [
+        frozenset(DATES),
+        frozenset({RELEASE[0], RELEASE[2]}),
+        frozenset({RELEASE[1], RELEASE[2]}),
+        frozenset(STATEMENT),
+    ]
+
+
+async def test_the_rows_of_a_build_hold_the_columns_of_the_design(
+    happenings: AsyncSession,
+) -> None:
+    await cluster_build(happenings, Arbiter(SAID)).run()
+
+    clusters = await stored_clusters(happenings)
+    release = clusters[frozenset(RELEASE)]
+    assert (release["size"], release["attributed"]) == (3, "alpha/1")
+    # Three channels reported it, and alpha and beta have one owner group.
+    assert release["channels"] == 2
+    assert release["first"] == T0
+    assert release["members"] == {
+        RELEASE[0]: ("seed", None),
+        RELEASE[1]: ("vector", 0.92),
+        RELEASE[2]: ("arbiter", 0.70),
+    }
+    assert clusters[frozenset(STATEMENT)]["members"] == {
+        STATEMENT[0]: ("seed", None),
+        STATEMENT[1]: ("exact_link", 0.62),
+    }
+    forwarded = clusters[frozenset(ORIGIN)]
+    assert (forwarded["attributed"], forwarded["channels"]) == ("alpha/50", 1)
+    assert forwarded["members"][ORIGIN[1]] == ("forward", 0.30)
+    digest = clusters[frozenset({DIGEST[0], DIGEST[2]})]
+    assert (digest["attributed"], digest["channels"]) == ("beta/6", 2)
+    assert digest["members"] == {DIGEST[0]: ("seed", None), DIGEST[2]: ("vector", 0.90)}
+    assert clusters[frozenset({DIGEST[1]})]["attributed"] == "beta/6"
+    for cluster in clusters.values():
+        assert cluster["policy"] == "first_published"
+        assert cluster["score"] == (None, None, None)
+        assert cluster["created"] == NOW
+        assert cluster["size"] == len(cluster["members"])
+
+
+async def test_every_call_of_the_arbiter_is_logged_against_item_1_of_its_pair(
+    happenings: AsyncSession,
+) -> None:
+    await cluster_build(happenings, Arbiter(SAID)).run()
+
+    calls = (
+        await happenings.execute(
+            select(LLMCall.stage, LLMCall.ref_table, News.canonical_sentence, LLMCall.status)
+            .join(News, News.id == LLMCall.ref_id)
+            .order_by(LLMCall.id)
+        )
+    ).all()
+    # Item 1 is the item of the earlier post.
+    assert [tuple(call) for call in calls] == [
+        (ARBITER_STAGE, "news", DATES[0], "ok"),
+        (ARBITER_STAGE, "news", RELEASE[0], "ok"),
+        (ARBITER_STAGE, "news", RELEASE[1], "ok"),
+        (ARBITER_STAGE, "news", STATEMENT[0], "ok"),
+    ]
+
+
+async def test_a_second_build_writes_the_same_clusters_and_asks_no_model(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    arbiter = Arbiter(SAID)
+    cached = CachedProvider(arbiter, routing=Routing.load(), root=tmp_path)
+    first = await cluster_build(happenings, cached).run()
+    before = await stored_clusters(happenings)
+    first_ids = set((await happenings.execute(select(Cluster.id))).scalars().all())
+
+    second = await cluster_build(happenings, cached).run()
+
+    after = await stored_clusters(happenings)
+    assert arbiter.calls == 4
+    assert (first.calls, first.from_cache) == (4, 0)
+    assert (second.calls, second.from_cache, second.cost_usd) == (0, 4, Decimal(0))
+    assert {key: value["members"] for key, value in after.items()} == {
+        key: value["members"] for key, value in before.items()
+    }
+    assert set(after) == EXPECTED_CLUSTERS
+    # Every build starts from nothing: the rows are new, and so are their numbers.
+    second_ids = set((await happenings.execute(select(Cluster.id))).scalars().all())
+    assert len(second_ids) == 8
+    assert not first_ids & second_ids
+    assert second.ok is True
+
+
+async def test_a_build_changes_no_item(happenings: AsyncSession) -> None:
+    before = await table_counts(happenings)
+
+    await cluster_build(happenings, Arbiter(SAID)).run()
+
+    after = await table_counts(happenings)
+    changed = {name for name in after if after[name] != before[name]}
+    assert changed == {"clusters", "cluster_news", "llm_calls"}
+    assert (after["clusters"], after["cluster_news"], after["llm_calls"]) == (8, 13, 4)
+
+
+async def test_a_no_of_the_arbiter_keeps_two_items_apart(happenings: AsyncSession) -> None:
+    said = {DATES: False, (RELEASE[0], RELEASE[2]): False}
+
+    report = await cluster_build(happenings, Arbiter(said)).run()
+
+    clusters = await stored_clusters(happenings)
+    # The "yes" for the two later reports would join the third item to a cluster that
+    # holds the first, and the arbiter said "no" for those two.
+    assert frozenset(RELEASE[:2]) in clusters
+    assert frozenset({RELEASE[2]}) in clusters
+    assert report.stopped == {STOP_ONE_POST: 1, STOP_NO: 1}
+    assert (report.arbiter_yes, report.arbiter_sent) == (1, 3)
+    assert report.clusters == 9
+
+
+async def test_the_build_keeps_what_it_decided_for_the_owners_file(
+    happenings: AsyncSession,
+) -> None:
+    build = cluster_build(happenings, Arbiter(SAID))
+    assert build.outcome is None
+
+    report = await build.run()
+
+    outcome = build.outcome
+    assert outcome is not None
+    assert len(outcome.rows) == report.clusters == len(outcome.joined.clusters)
+    assert [stop.reason for stop in outcome.joined.stopped] == [STOP_ONE_POST]
+    assert sorted(outcome.answers.values()) == [False, True, True, True]
+    assert len(outcome.plan.to_arbiter) == 4
+
+
+# ------------------------------------------------------------------------------ answers
+
+
+async def many_pairs(session: AsyncSession, count: int) -> list[tuple[str, str]]:
+    """``count`` pairs of two channels at 0.70, each on axes of its own."""
+    alpha = await add_channel(session, "alpha")
+    beta = await add_channel(session, "beta")
+    pairs = []
+    for number in range(count):
+        first, second = f"Событие {number} началось.", f"Началось событие {number}."
+        left, right = twins(2 * number, 0.70)
+        await add_post(session, alpha, number + 1, (first, left), hours=number)
+        await add_post(session, beta, number + 1, (second, right), hours=number + 1)
+        pairs.append((first, second))
+    await session.commit()
+    return pairs
+
+
+async def test_a_failed_call_is_counted_and_its_pair_does_not_merge(
+    happenings: AsyncSession,
+) -> None:
+    arbiter = Arbiter({DATES: False, STATEMENT: None})
+
+    report = await cluster_build(happenings, arbiter).run()
+
+    # 1 of 4 pairs has no answer: over the 2% of the settings, so nothing is written.
+    assert (report.failed, report.not_asked, report.sent) == (1, 0, 4)
+    assert report.too_many_unanswered is True
+    assert report.written is False
+    assert report.ok is False
+    assert (report.link_yes, report.link_sent) == (0, 1)
+    assert report.clusters == 9
+    assert await stored_clusters(happenings) == {}
+    failed = (
+        await happenings.execute(
+            select(LLMCall.status, LLMCall.error).where(LLMCall.status != "ok")
+        )
+    ).all()
+    assert [tuple(row) for row in failed] == [("error", "502")]
+
+
+async def test_over_the_share_nothing_is_written_and_the_old_rows_stay(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    await cluster_build(happenings, Arbiter(SAID)).run()
+    before = await stored_clusters(happenings)
+    ids = (await happenings.execute(select(Cluster.id).order_by(Cluster.id))).scalars().all()
+    failing = Arbiter({DATES: False, (RELEASE[1], RELEASE[2]): None})
+    cached = CachedProvider(failing, routing=Routing.load(), root=tmp_path)
+
+    report = await cluster_build(happenings, cached).run()
+
+    assert (report.failed, report.written, report.ok) == (1, False, False)
+    assert await stored_clusters(happenings) == before
+    assert (
+        await happenings.execute(select(Cluster.id).order_by(Cluster.id))
+    ).scalars().all() == ids
+
+    # A failed call is not cached: the next build asks that pair again, and only that one.
+    asked_before = failing.calls
+    again = await cluster_build(happenings, cached).run()
+    assert failing.calls == asked_before + 1
+    assert failing.asked[-1] == frozenset({RELEASE[1], RELEASE[2]})
+    assert (again.from_cache, again.calls, again.failed) == (3, 1, 1)
+
+
+async def test_at_the_share_or_under_it_the_rows_are_written_and_the_build_is_not_ok(
+    committing_session: AsyncSession,
+) -> None:
+    pairs = await many_pairs(committing_session, 50)
+
+    report = await cluster_build(committing_session, Arbiter({pairs[7]: None})).run()
+
+    # 1 of 50 is 2%: not over the limit.
+    assert (report.sent, report.failed) == (50, 1)
+    assert report.too_many_unanswered is False
+    assert report.written is True
+    assert report.ok is False
+    clusters = await stored_clusters(committing_session)
+    assert len(clusters) == 51
+    assert frozenset({pairs[7][0]}) in clusters
+    assert frozenset({pairs[7][1]}) in clusters
+    assert frozenset(pairs[8]) in clusters
+
+
+async def test_two_failed_calls_of_fifty_are_over_the_share(
+    committing_session: AsyncSession,
+) -> None:
+    pairs = await many_pairs(committing_session, 50)
+
+    report = await cluster_build(
+        committing_session, Arbiter({pairs[7]: None, pairs[30]: None})
+    ).run()
+
+    assert (report.sent, report.failed) == (50, 2)
+    assert (report.too_many_unanswered, report.written, report.ok) == (True, False, False)
+    assert await stored_clusters(committing_session) == {}
+
+
+async def test_the_ceiling_leaves_the_same_pairs_unasked_on_two_runs(
+    committing_session: AsyncSession,
+) -> None:
+    await many_pairs(committing_session, 20)
+    # One call costs $0.000266 on the price row of the stage, so the fifth one is over.
+    ceiling = Decimal("0.0012")
+
+    runs = []
+    for _ in range(2):
+        arbiter = Arbiter()
+        build = cluster_build(committing_session, arbiter, max_usd=ceiling, concurrency=4)
+        runs.append((await build.run(), arbiter.asked))
+
+    (first, first_asked), (second, second_asked) = runs
+    # The pairs go in chunks of four. The second chunk passes the ceiling, and no third
+    # chunk starts.
+    assert len(first_asked) == 8
+    assert first_asked == second_asked
+    assert (first.calls, first.not_asked, first.failed) == (8, 12, 0)
+    assert first.budget_exceeded is True
+    assert (first.arbiter_yes, first.arbiter_sent) == (8, 20)
+    assert (second.calls, second.not_asked) == (8, 12)
+    assert first.written is False
+    assert await stored_clusters(committing_session) == {}
+
+
+async def test_at_the_ceiling_a_weakest_pair_is_not_asked_and_the_join_is_stopped(
+    committing_session: AsyncSession,
+) -> None:
+    alpha = await add_channel(committing_session, "alpha")
+    beta = await add_channel(committing_session, "beta")
+    gamma = await add_channel(committing_session, "gamma")
+    vectors = shaped(3, {(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.45})
+    await add_post(committing_session, alpha, 1, ("Первое сообщение.", vectors[0]))
+    await add_post(committing_session, beta, 1, ("Второе сообщение.", vectors[1]), hours=1)
+    await add_post(committing_session, gamma, 1, ("Третье сообщение.", vectors[2]), hours=2)
+    await committing_session.commit()
+    arbiter = Arbiter()
+
+    report = await cluster_build(committing_session, arbiter, max_usd=Decimal("0.0001")).run()
+
+    # The one call of the table spends the ceiling. The weakest pair is then sent to the
+    # arbiter and not asked.
+    assert arbiter.calls == 1
+    assert (report.arbiter_yes, report.arbiter_sent, report.weakest_sent) == (1, 1, 1)
+    assert (report.failed, report.not_asked, report.sent) == (0, 1, 2)
+    assert report.stopped == {STOP_NO_ANSWER: 1}
+    assert report.written is False
+
+
+async def test_the_weakest_pair_is_asked_through_the_provider_and_logged(
+    committing_session: AsyncSession,
+) -> None:
+    alpha = await add_channel(committing_session, "alpha")
+    beta = await add_channel(committing_session, "beta")
+    gamma = await add_channel(committing_session, "gamma")
+    vectors = shaped(3, {(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.45})
+    await add_post(committing_session, alpha, 1, ("Первое сообщение.", vectors[0]))
+    await add_post(committing_session, beta, 1, ("Второе сообщение.", vectors[1]), hours=1)
+    await add_post(committing_session, gamma, 1, ("Третье сообщение.", vectors[2]), hours=2)
+    await committing_session.commit()
+    arbiter = Arbiter({("Первое сообщение.", "Третье сообщение."): False})
+
+    report = await cluster_build(committing_session, arbiter).run()
+
+    assert arbiter.asked == [
+        frozenset({"Второе сообщение.", "Третье сообщение."}),
+        frozenset({"Первое сообщение.", "Третье сообщение."}),
+    ]
+    assert (report.arbiter_yes, report.arbiter_sent, report.weakest_sent) == (1, 1, 1)
+    assert (report.calls, report.sent, report.no_answer) == (2, 2, 0)
+    assert report.stopped == {STOP_WEAKEST: 1}
+    assert (report.written, report.ok) == (True, True)
+    clusters = await stored_clusters(committing_session)
+    assert set(clusters) == {
+        frozenset({"Первое сообщение.", "Второе сообщение."}),
+        frozenset({"Третье сообщение."}),
+    }
+    logged = (
+        await committing_session.execute(select(func.count()).select_from(LLMCall))
+    ).scalar_one()
+    assert logged == 2
+
+
+def test_the_share_of_pairs_with_no_answer_is_counted_over_every_pair_that_was_sent() -> None:
+    def report(**counts: int) -> ClusterReport:
+        return ClusterReport(
+            label=LABEL,
+            stage=ARBITER_STAGE,
+            t_high=T_HIGH,
+            t_low=T_LOW,
+            max_gap_days=10,
+            max_unanswered_share=0.02,
+            **counts,
+        )
+
+    assert report().too_many_unanswered is False
+    assert report(arbiter_sent=100, failed=2).too_many_unanswered is False
+    assert report(arbiter_sent=100, failed=3).too_many_unanswered is True
+    assert report(arbiter_sent=90, link_sent=5, weakest_sent=5, not_asked=2).no_answer == 2
+    assert report(arbiter_sent=90, link_sent=5, weakest_sent=5, not_asked=2).sent == 100
+    assert report(arbiter_sent=90, link_sent=5, weakest_sent=4, failed=1, not_asked=1).sent == 99
+    assert (
+        report(
+            arbiter_sent=90, link_sent=5, weakest_sent=4, failed=1, not_asked=1
+        ).too_many_unanswered
+        is True
+    )
+
+
+# ----------------------------------------------------------------------------- refusals
+
+
+async def test_an_item_with_no_vector_stops_the_build_at_its_start(
+    happenings: AsyncSession,
+) -> None:
+    channel = (
+        await happenings.execute(select(Channel).where(Channel.username == "alpha"))
+    ).scalar_one()
+    await add_post(
+        happenings, channel, 99, ("Вектор другой модели.", point({60: 1.0})), label="old/model@000"
+    )
+    await happenings.commit()
+    arbiter = Arbiter()
+
+    with pytest.raises(BuildRefused) as refused:
+        await cluster_build(happenings, arbiter).run()
+
+    assert str(refused.value) == f"1 item(s) have no vector under {LABEL}: run `embed run` first"
+    assert arbiter.calls == 0
+    assert await stored_clusters(happenings) == {}
+
+
+async def test_the_refusals_come_in_the_order_of_the_design(happenings: AsyncSession) -> None:
+    arbiter = Arbiter()
+
+    async def refusal(**flags: Any) -> str:
+        with pytest.raises(BuildRefused) as refused:
+            await cluster_build(happenings, arbiter, **flags).run()
+        return str(refused.value)
+
+    assert (await refusal(t_high=None, t_low=None, arbiter_stage=None)).startswith(
+        "the thresholds are not set"
+    )
+    assert (await refusal(arbiter_stage=None)).startswith("no arbiter is set")
+    measured = replace(
+        SETTINGS, t_high=0.9, t_low=0.7, measured_on="old/model@000", arbiter_stage=ARBITER_STAGE
+    )
+    assert (await refusal(config=measured, t_high=None, t_low=None)).startswith(
+        "the thresholds of configs/clustering.yaml were measured on old/model@000"
+    )
+    assert await refusal(arbiter_stage="no_such_stage") == (
+        "no stage 'no_such_stage' in configs/models.yaml"
+    )
+    assert arbiter.calls == 0
+    assert await stored_clusters(happenings) == {}
+
+
+@pytest.mark.parametrize("column", ["window_start", "window_end"])
+async def test_a_schema_that_still_has_a_window_column_is_refused(
+    happenings: AsyncSession, column: str
+) -> None:
+    # A scratch schema keeps the shape of the day it was made. The column is added here
+    # inside the transaction of the test, which is rolled back.
+    await happenings.execute(text(f"ALTER TABLE clusters ADD COLUMN {column} timestamptz"))
+    arbiter = Arbiter()
+
+    with pytest.raises(BuildRefused) as refused:
+        await cluster_build(happenings, arbiter).run()
+    with pytest.raises(BuildRefused):
+        await cluster_build(happenings).run(dry_run=True)
+
+    assert str(refused.value) == (
+        f'"public".clusters still has the column {column}: '
+        'see docs/epics/clustering.md, "The two window columns"'
+    )
+    assert arbiter.calls == 0
+
+
+# ------------------------------------------------------------------------------ dry run
+
+
+async def test_a_dry_run_counts_and_prices_the_pairs_and_asks_and_writes_nothing(
+    happenings: AsyncSession,
+) -> None:
+    before = await table_counts(happenings)
+    build = cluster_build(happenings, None)
+
+    report = await build.run(dry_run=True)
+
+    assert report.dry_run is True
+    assert (report.items, report.pairs, report.forward, report.vector) == (13, 7, 1, 3)
+    assert (report.arbiter_sent, report.link_sent) == (3, 1)
+    assert (report.calls, report.written, report.ok) == (0, False, True)
+    # No call of the stage is logged, so the price table gives the estimate: four
+    # prompts by their characters, and ten output tokens each.
+    assert report.measured_calls == 0
+    assert report.thinks is False
+    routing = Routing.load()
+    model = routing.stage(ARBITER_STAGE).model
+    system = arbiter_request(made_pair(0.9), {1: post(1), 2: post(2, BETA)}, ARBITER_STAGE).system
+    assert Decimal("0.00005") < report.estimate_usd < Decimal("0.0005")
+    assert report.estimate_usd > 4 * routing.price(
+        model, LLMUsage(input_tokens=int(len(system) / 2.4), output_tokens=10)
+    )
+    assert report.per_call_usd == report.estimate_usd / 4
+    assert build.outcome is None
+    assert await table_counts(happenings) == before
+
+
+async def test_a_dry_run_takes_the_cost_of_a_call_from_the_logged_calls_of_the_stage(
+    happenings: AsyncSession,
+) -> None:
+    def call(stage: str, cost: str, *, from_cache: bool = False, status: str = "ok") -> LLMCall:
+        return LLMCall(
+            stage=stage,
+            model="some/model",
+            cost_usd=cost,
+            from_cache=from_cache,
+            status=status,
+            created_at=NOW,
+        )
+
+    happenings.add_all(
+        [
+            call(ARBITER_STAGE, "0.0020"),
+            call(ARBITER_STAGE, "0.0030"),
+            # Not counted: a cache hit, a failed call, and a call of another stage.
+            call(ARBITER_STAGE, "0", from_cache=True),
+            call(ARBITER_STAGE, "0.0500", status="error"),
+            call("group_judge", "0.0900"),
+        ]
+    )
+    await happenings.flush()
+
+    report = await cluster_build(happenings, None).run(dry_run=True)
+
+    assert report.measured_calls == 2
+    assert report.per_call_usd == Decimal("0.0025")
+    assert report.estimate_usd == Decimal("0.0100")
+
+
+async def test_a_dry_run_says_when_the_stage_thinks(happenings: AsyncSession) -> None:
+    report = await cluster_build(happenings, None, arbiter_stage="group_judge").run(dry_run=True)
+
+    assert (report.stage, report.thinks, report.measured_calls) == ("group_judge", True, 0)
+
+
+async def test_a_build_that_is_no_dry_run_needs_a_provider(happenings: AsyncSession) -> None:
+    with pytest.raises(RuntimeError, match="needs a provider"):
+        await cluster_build(happenings, None).run()
+
+
+# -------------------------------------------------------------------- the build command
+
+
+class _Transport:
+    async def aclose(self) -> None:
+        return None
+
+
+def run_build_over(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, arbiter: FakeProvider
+) -> None:
+    """Point `cmd_cluster_build` at the test session and at a fake arbiter."""
+
+    @asynccontextmanager
+    async def scope() -> AsyncIterator[AsyncSession]:
+        yield session
+
+    monkeypatch.setattr("meshbowl.cli.session_scope", scope)
+    monkeypatch.setattr(
+        "meshbowl.cli.build_llm_provider", lambda routing, concurrency: (arbiter, _Transport())
+    )
+
+
+async def test_the_build_command_prints_the_report_and_exits_zero(
+    happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_build_over(happenings, monkeypatch, Arbiter(SAID))
+
+    assert await cmd_cluster_build(None, T_HIGH, T_LOW, ARBITER_STAGE, False, None) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    # A join that was stopped goes to the log, with its reason and the two sentences.
+    (logged,) = lines[:-7]
+    assert "cluster_join_stopped" in logged
+    assert "reason='one post'" in logged
+    assert "similarity=0.88" in logged
+    assert lines[-7:] == [
+        "items: 13 with a vector; pairs within 10 days: 7 at 0.60 or more",
+        "merges: 1 forward, 3 vector, 2 of 3 by the arbiter, 1 of 1 by a link",
+        "no answer: 0 failed, 0 not asked",
+        'joins stopped: 1 for one post, 0 for a "no", 0 for the weakest pair, 0 for no answer',
+        "clusters: 8, 4 with 2 or more items, largest 3, 3 with 2 or more channels",
+        "model calls: 4 for $0.0011, 0 from the cache",
+        # The bill equals the table cost, so no pair is named (ADR-146).
+        "billed $0.0011",
+    ]
+    assert len(await stored_clusters(happenings)) == 8
+
+
+async def test_the_build_command_says_when_nothing_was_written_and_exits_one(
+    happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_build_over(happenings, monkeypatch, Arbiter({DATES: False, STATEMENT: None}))
+
+    assert await cmd_cluster_build(None, T_HIGH, T_LOW, ARBITER_STAGE, False, None) == 1
+
+    # The log lines of the failed call and of the stopped join come first.
+    report = [line for line in capsys.readouterr().out.splitlines() if "cluster_" not in line]
+    lines = report[-8:]
+    assert lines[1] == "merges: 1 forward, 3 vector, 2 of 3 by the arbiter, 0 of 1 by a link"
+    assert lines[2] == "no answer: 1 failed, 0 not asked"
+    assert lines[-1] == (
+        "nothing was written: 1 of 4 pairs have no answer (25.0%), and the limit is 2%"
+    )
+    assert await stored_clusters(happenings) == {}
+
+
+async def test_the_build_command_with_no_values_is_refused_with_one_line(
+    happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arbiter = Arbiter()
+    run_build_over(happenings, monkeypatch, arbiter)
+
+    # The committed settings hold no threshold yet.
+    assert await cmd_cluster_build(None, None, None, None, False, None) == 1
+
+    assert capsys.readouterr().out.splitlines() == [
+        "the thresholds are not set: put t_high and t_low into configs/clustering.yaml, "
+        "or pass --t-high and --t-low"
+    ]
+    assert arbiter.calls == 0
+
+
+async def test_the_dry_run_command_builds_no_provider_and_prints_the_estimate(
+    happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_build_over(happenings, monkeypatch, Arbiter())
+
+    def no_provider(routing: Routing, concurrency: int) -> None:
+        raise AssertionError("a dry run must not build a provider")
+
+    monkeypatch.setattr("meshbowl.cli.build_llm_provider", no_provider)
+
+    assert await cmd_cluster_build(None, T_HIGH, T_LOW, "group_judge", True, None) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:3] == [
+        "items: 13 with a vector; pairs within 10 days: 7 at 0.60 or more",
+        "merges: 1 forward, 3 vector",
+        "to the arbiter: 4 pairs, 3 by similarity and 1 by a link",
+    ]
+    assert lines[3].startswith("estimated cost: $0.0")
+    assert lines[3].endswith(", from the price table: no paid call of group_judge is in llm_calls")
+    assert lines[4:] == [
+        "group_judge thinks, and its thinking tokens are not in this estimate",
+        "the calls of the weakest-pair check come on top",
+    ]
+    assert await stored_clusters(happenings) == {}
+
+
+def test_the_report_lines_of_a_build_read_as_the_design_shows_them(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    report = ClusterReport(
+        label=LABEL,
+        stage=ARBITER_STAGE,
+        t_high=0.85,
+        t_low=0.5,
+        max_gap_days=10,
+        max_unanswered_share=0.02,
+        items=1566,
+        pairs=3120,
+        forward=20,
+        vector=338,
+        arbiter_sent=770,
+        arbiter_yes=212,
+        link_sent=98,
+        link_yes=31,
+        weakest_sent=12,
+        failed=31,
+        stopped={STOP_ONE_POST: 3, STOP_NO: 5, STOP_WEAKEST: 4},
+        clusters=1104,
+        clusters_of_many=231,
+        largest=9,
+        clusters_of_many_channels=180,
+        calls=880,
+        cost_usd=Decimal("0.0421"),
+    )
+
+    _print_cluster_build(report)
+
+    assert capsys.readouterr().out.splitlines() == [
+        "items: 1566 with a vector; pairs within 10 days: 3120 at 0.50 or more",
+        "merges: 20 forward, 338 vector, 212 of 770 by the arbiter, 31 of 98 by a link",
+        "no answer: 31 failed, 0 not asked",
+        'joins stopped: 3 for one post, 5 for a "no", 4 for the weakest pair, 0 for no answer',
+        "clusters: 1104, 231 with 2 or more items, largest 9, 180 with 2 or more channels",
+        "model calls: 880 for $0.0421, 0 from the cache",
+        "billed $0.0000",
+        "nothing was written: 31 of 880 pairs have no answer (3.5%), and the limit is 2%",
+    ]
+
+
+def test_a_dry_run_with_measured_calls_prints_the_mean_it_used(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    report = ClusterReport(
+        label=LABEL,
+        stage="arbiter_probe_gemini38",
+        t_high=0.85,
+        t_low=0.7,
+        max_gap_days=10,
+        max_unanswered_share=0.02,
+        dry_run=True,
+        items=1566,
+        pairs=1100,
+        forward=9,
+        vector=338,
+        arbiter_sent=770,
+        link_sent=98,
+        estimate_usd=Decimal("2.2568"),
+        per_call_usd=Decimal("0.0026"),
+        measured_calls=219,
+        thinks=True,
+    )
+
+    _print_cluster_build(report)
+
+    assert capsys.readouterr().out.splitlines() == [
+        "items: 1566 with a vector; pairs within 10 days: 1100 at 0.70 or more",
+        "merges: 9 forward, 338 vector",
+        "to the arbiter: 868 pairs, 770 by similarity and 98 by a link",
+        "estimated cost: $2.2568, at $0.002600 a call: "
+        "the mean of 219 paid calls of arbiter_probe_gemini38 in llm_calls",
+        "the calls of the weakest-pair check come on top",
+    ]
+
+
+def test_the_parser_takes_the_options_of_cluster_build() -> None:
+    parser = build_parser()
+
+    bare = parser.parse_args(["cluster", "build"])
+    assert (bare.schema, bare.t_high, bare.t_low, bare.arbiter_stage) == (None, None, None, None)
+    assert (bare.dry_run, bare.max_usd) == (False, None)
+    full = parser.parse_args(
+        [
+            "cluster",
+            "build",
+            "--schema",
+            "canon_v6",
+            "--t-high",
+            "0.9",
+            "--t-low",
+            "0.65",
+            "--arbiter-stage",
+            "dedup_arbiter",
+            "--dry-run",
+            "--max-usd",
+            "3.5",
+        ]
+    )
+    assert (full.cluster_command, full.schema) == ("build", "canon_v6")
+    assert (full.t_high, full.t_low, full.arbiter_stage) == (0.9, 0.65, "dedup_arbiter")
+    assert (full.dry_run, full.max_usd) == (True, Decimal("3.5"))

@@ -562,13 +562,17 @@ class KeywordGroupMember(Base):
 
 
 class Cluster(Base):
-    """One real-world event, covered by one or more channels."""
+    """One happening, reported by one or more channels (ADR-164).
+
+    Computed by ``cluster build``, never by hand. Every build replaces every row, so an
+    id is new at every build, and the three score columns are empty after it: the ranker
+    writes them. A build makes the clusters of the whole schema, so a row has no window
+    (ADR-174).
+    """
 
     __tablename__ = "clusters"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     first_published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     size: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

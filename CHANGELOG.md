@@ -1,5 +1,68 @@
 # Changelog
 
+## 2026-10-11 — `cluster build`, and the two window columns leave `clusters`
+
+ADR-167 to ADR-170, ADR-173 and ADR-174. Design in `docs/epics/clustering.md`, "Step 2 — the
+build". No model was called. The build was not run on `canon_v6`, and no statement was run
+in a scratch schema. `configs/models.yaml` is unchanged, and `dedup_arbiter` keeps its
+placeholder.
+
+- `cluster build` takes `--schema`, `--t-high`, `--t-low`, `--arbiter-stage`, `--dry-run`
+  and `--max-usd`. The three value flags replace the values of `configs/clustering.yaml`
+  for one run.
+- **The refusals.** The five lines of the design, in their order, each with exit code 1 and
+  before any call or write. Two more lines stop a build that cannot make sense: a stage
+  that `configs/models.yaml` does not have, and a `t_low` above `t_high`. The line about
+  the window column names `window_end` when only that one is left.
+- **The table.** `fate` gives the first line of "What happens to a pair" that fits. A
+  forward merges. A close pair at `t_high` or more merges. A link sends the pair to the
+  arbiter, also under `t_low`. A far pair and a pair of one channel go to the arbiter.
+- **The arbiter.** The instruction is the text of the design, and a test holds the two
+  together. Item 1 is the item of the earlier post. A quote is put on one line. Each call
+  has an `llm_calls` row with `ref_table='news'` and the id of item 1.
+- **Asking.** The pairs of the table are asked first, in the fixed order, in chunks of 8.
+  At the dollar ceiling no further chunk starts, so two runs leave the same pairs unasked.
+  The calls of the weakest-pair check come during the joining, one at a time.
+- **Joining.** Forward pairs, then vector pairs, then the pairs with a "yes"; inside each
+  by similarity, highest first, then by the two hashes. The three checks run in their
+  order, and checks 2 and 3 only for a pair the arbiter decided.
+- **A pair is asked once in a build.** A weakest pair that was asked before and has no
+  answer stops the join without a second call. The design does not name this case.
+- **The rows.** One transaction replaces `clusters` and `cluster_news`. With more than 2%
+  of the sent pairs without an answer nothing is written and the old rows stay. The exit
+  code is 1 when a pair has no answer, also when the rows were written.
+- **The report** has the six lines of the design, then the billed sum (ADR-146). "With 2 or
+  more channels" counts clusters whose `independent_channels` is 2 or more. Each stopped
+  join goes to the log as `cluster_join_stopped`, with its reason and the two sentences.
+- **The dry run** asks nothing, writes nothing and builds no provider. It prints the pairs
+  of the table by line and an estimated cost. The cost of one call is the mean table cost
+  of the paid calls of that stage in `llm_calls`, when there are any. So a stage that
+  thinks is priced with its thinking tokens once the study has asked it. With no such call
+  the price table gives the estimate, at 10 output tokens a call, and one more line says
+  so for a stage that thinks. The design says "an estimated cost" and no more.
+- `ClusterBuild.outcome` keeps the plan, the answers, the clusters, the stopped joins and
+  the rows of the last build, for the script that writes the owner's file.
+- Migration `0013` drops `window_start` and `window_end`. Its upgrade first counts the rows
+  of `clusters` and raises a `CommandError` when the count is above 0. Its downgrade adds
+  both back, nullable. `Cluster` in `db/models.py` has no such fields any more.
+- `public` is at `0013`, by `alembic upgrade head`. Before, its `clusters` had 0 rows.
+  `alembic check` exits 0. The 16 other schemas keep the two columns, `canon_v6` among
+  them.
+
+Read on `canon_v6`, with no call and no write:
+
+- `cluster build --schema canon_v6 --t-high 0.85 --t-low 0.70 --arbiter-stage dedup_arbiter
+  --dry-run` printed `"canon_v6".clusters still has the column window_start: ...` and
+  exited with 1. With no flag the line is `the thresholds are not set: ...`.
+- The table at trial values, counted by a script that is not committed. At 0.85 and 0.70:
+  1,118 pairs at 0.70 or more, 9 forward, 334 vector, 118 by a link and 695 by similarity
+  to the arbiter, so 813 calls before the weakest-pair check. At 0.85 and 0.55 the arbiter
+  gets 2,712 pairs by similarity. These values are examples, not a proposal.
+- 1,562 of the 1,566 items have a quote, and 1,544 have a name.
+
+1,087 tests pass, 84 more than before, and 2 are deselected. `test_migrations_match_models`
+ran live.
+
 ## 2026-10-11 — Signals, the sample of round 1 and `cluster label`
 
 ADR-164 to ADR-167. Design in `docs/epics/clustering.md`, "Signals" and "Step 1 — labels".

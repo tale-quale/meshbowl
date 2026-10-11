@@ -39,7 +39,14 @@ from meshbowl.pipeline.canon import (
     write_export,
 )
 from meshbowl.pipeline.clusterer import (
+    STOP_NO,
+    STOP_NO_ANSWER,
+    STOP_ONE_POST,
+    STOP_WEAKEST,
+    BuildRefused,
+    ClusterBuild,
     ClusteringConfig,
+    ClusterReport,
     GoldFileInvalid,
     SampleExists,
     SampleReport,
@@ -895,6 +902,117 @@ def cmd_cluster_label() -> int:
     return 0
 
 
+async def cmd_cluster_build(
+    schema: str | None,
+    t_high: float | None,
+    t_low: float | None,
+    arbiter_stage: str | None,
+    dry_run: bool,
+    max_usd: Decimal | None,
+) -> int:
+    """Make the clusters of one schema from nothing (ADR-167 to ADR-170, ADR-173).
+
+    A build changes no item. The three flags replace the values of
+    ``configs/clustering.yaml`` for one run. With ``--dry-run`` nothing is written and no
+    model is asked, so no provider is built at all.
+    """
+    config = ClusteringConfig.load()
+    label = EmbedderConfig.load().label
+    routing = Routing.load()
+    provider, transport = (
+        (None, None) if dry_run else build_llm_provider(routing, DEFAULT_CONCURRENCY)
+    )
+    try:
+        async with session_scope() as session:
+            if schema:
+                await prepare_schema(session, schema)
+            report = await ClusterBuild(
+                session,
+                provider,
+                config,
+                label,
+                routing=routing,
+                t_high=t_high,
+                t_low=t_low,
+                arbiter_stage=arbiter_stage,
+                max_usd=max_usd,
+            ).run(dry_run=dry_run)
+    except BuildRefused as exc:
+        # An expected answer, not a fault: one line, no traceback. Nothing was asked and
+        # nothing was written.
+        print(exc)
+        return 1
+    finally:
+        if transport is not None:
+            await transport.aclose()
+    _print_cluster_build(report)
+    return 0 if report.ok else 1
+
+
+def _print_cluster_build(report: ClusterReport) -> None:
+    print(
+        f"items: {report.items} with a vector; pairs within {report.max_gap_days} days: "
+        f"{report.pairs} at {report.t_low:.2f} or more"
+    )
+    if report.dry_run:
+        _print_cluster_dry_run(report)
+        return
+    print(
+        f"merges: {report.forward} forward, {report.vector} vector, "
+        f"{report.arbiter_yes} of {report.arbiter_sent} by the arbiter, "
+        f"{report.link_yes} of {report.link_sent} by a link"
+    )
+    print(f"no answer: {report.failed} failed, {report.not_asked} not asked")
+    stopped = report.stopped
+    print(
+        f"joins stopped: {stopped.get(STOP_ONE_POST, 0)} for one post, "
+        f'{stopped.get(STOP_NO, 0)} for a "no", '
+        f"{stopped.get(STOP_WEAKEST, 0)} for the weakest pair, "
+        f"{stopped.get(STOP_NO_ANSWER, 0)} for no answer"
+    )
+    print(
+        f"clusters: {report.clusters}, {report.clusters_of_many} with 2 or more items, "
+        f"largest {report.largest}, {report.clusters_of_many_channels} with 2 or more channels"
+    )
+    # The calls of the weakest-pair check are in this line only.
+    print(
+        f"model calls: {report.calls} for ${report.cost_usd:.4f}, "
+        f"{report.from_cache} from the cache"
+    )
+    _print_billed(report.billed)
+    if report.budget_exceeded:
+        print("stopped asking: the dollar ceiling for this run is spent — raise --max-usd")
+    if not report.written:
+        # The clusters of the build before stay, and the answers are in the cache.
+        print(
+            f"nothing was written: {report.no_answer} of {report.sent} pairs have no answer "
+            f"({report.no_answer / report.sent:.1%}), "
+            f"and the limit is {report.max_unanswered_share:.0%}"
+        )
+
+
+def _print_cluster_dry_run(report: ClusterReport) -> None:
+    to_arbiter = report.arbiter_sent + report.link_sent
+    print(f"merges: {report.forward} forward, {report.vector} vector")
+    print(
+        f"to the arbiter: {to_arbiter} pairs, "
+        f"{report.arbiter_sent} by similarity and {report.link_sent} by a link"
+    )
+    if report.measured_calls:
+        print(
+            f"estimated cost: ${report.estimate_usd:.4f}, at ${report.per_call_usd:.6f} a call: "
+            f"the mean of {report.measured_calls} paid calls of {report.stage} in llm_calls"
+        )
+    else:
+        print(
+            f"estimated cost: ${report.estimate_usd:.4f}, from the price table: "
+            f"no paid call of {report.stage} is in llm_calls"
+        )
+        if report.thinks:
+            print(f"{report.stage} thinks, and its thinking tokens are not in this estimate")
+    print("the calls of the weakest-pair check come on top")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshbowl")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1110,6 +1228,42 @@ def build_parser() -> argparse.ArgumentParser:
     cluster_commands.add_parser(
         "label", help="answer the pairs that have no label yet; reads no database"
     )
+    cluster_build = cluster_commands.add_parser(
+        "build", help="make the clusters of one schema from nothing; changes no item"
+    )
+    cluster_build.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="run against this scratch schema instead of the configured database (ADR-039)",
+    )
+    cluster_build.add_argument(
+        "--t-high",
+        type=float,
+        metavar="X",
+        help="the similarity from which a close pair merges with no check (default: the file)",
+    )
+    cluster_build.add_argument(
+        "--t-low",
+        type=float,
+        metavar="X",
+        help="the similarity under which a pair is not looked at (default: the file)",
+    )
+    cluster_build.add_argument(
+        "--arbiter-stage",
+        metavar="NAME",
+        help="the stage of configs/models.yaml that answers a pair (default: the file)",
+    )
+    cluster_build.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="count the pairs the arbiter would get and price them; asks and writes nothing",
+    )
+    cluster_build.add_argument(
+        "--max-usd",
+        type=Decimal,
+        metavar="X",
+        help="start no model call once this much is spent (default: budget.max_usd_per_run)",
+    )
     return parser
 
 
@@ -1150,6 +1304,15 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "cluster":
                 if args.cluster_command == "sample":
                     return await cmd_cluster_sample(args.schema, args.round_number)
+                if args.cluster_command == "build":
+                    return await cmd_cluster_build(
+                        args.schema,
+                        args.t_high,
+                        args.t_low,
+                        args.arbiter_stage,
+                        args.dry_run,
+                        args.max_usd,
+                    )
                 return cmd_cluster_label()
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:
