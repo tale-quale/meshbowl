@@ -94,10 +94,10 @@ for all pairs. Live: `kod_ru`, 123 posts over 8 days, 164 items, all with a vect
 
 ## Phase 5 — Clustering and ranking · next
 
-- Hard signals: forward origin, shared links, arxiv, github, domain+slug
-- Vector clustering over a 7–10 day window in pgvector
-- Threshold study: kNN candidate pairs, stratified sampling, ~120 hand labels
-- Two thresholds plus the LLM arbiter in the band between
+- Clusters of one happening, built from nothing by `cluster build`: `docs/epics/clustering.md` (ADR-164 to ADR-175)
+- Signals: a forward merges; a shared link, arxiv or github only sends the pair to the arbiter
+- Threshold study: about 220 hand labels in two rounds; the owner then sets `t_high`, `t_low` and the arbiter
+- Vectors up to 10 days apart; the LLM arbiter takes the band, far pairs and pairs of one channel
 - Ranker with config-driven weights, replayable without re-crawling; a missing sample: ADR-160; baseline: ADR-162
 
 **Done when:** re-ranking a past week from stored data changes no input, only order.
@@ -144,6 +144,6 @@ personalization, Telethon, Go.
   signal near 40 (ADR-013).
 - Monthly digests are deferred until a month of corpus exists (ADR-027).
 - Batch endpoints are skipped in v1 but the interface stays batch-capable (ADR-034).
-- Phase 5 still decides whether clustering leaves out items with no group (ADR-125).
+- Cluster numbers change at every build, and a build deletes the ranker's scores (ADR-168).
 - Group and parent numbers change at every build, so a phase 6 topic is tied to keywords
   (ADR-129). Phase 6 builds the filters (ADR-137); phase 9 schedules the paid judge (ADR-135).

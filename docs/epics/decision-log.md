@@ -72,7 +72,7 @@ Status values: **accepted** (decided, may not be built yet), **superseded**.
 
 ### ADR-015 — Two-stage dedup with hard signals first · accepted
 
-**Short:** Two-stage dedup: hard signals first (forward origin, shared links, arxiv IDs, repos, entities), then embeddings in pgvector over 7–10 days; `join_reason` records the signal.
+**Short:** Two-stage dedup: hard signals first (forward origin, shared links, arxiv IDs, repos, entities), then embeddings in pgvector over 7–10 days; `join_reason` records the signal. Narrowed by ADR-167: a forward merges, a shared link only sends the pair to the arbiter, and names are no signal.
 
 ### ADR-016 — Embed the canonical sentence, never the raw post · accepted
 
@@ -80,7 +80,133 @@ Status values: **accepted** (decided, may not be built yet), **superseded**.
 
 ### ADR-017 — Two clustering thresholds, chosen by asymmetric cost · accepted
 
-**Short:** Two clustering thresholds: `t_high` auto-merges at ~0.95 precision, `t_low` auto-rejects, an LLM arbiter takes the band between. Rejected: max-F1 (a false merge costs more than a false split); random pair sampling for labels.
+**Short:** Two clustering thresholds: `t_high` auto-merges at ~0.95 precision, `t_low` auto-rejects, an LLM arbiter takes the band between. Rejected: max-F1 (a false merge costs more than a false split); random pair sampling for labels. Refined by ADR-165: about 220 labels in two rounds, and a report gives a range, not a proof of 0.95. Refined by ADR-169: only a close pair merges at `t_high` with no check.
+
+### ADR-164 — A cluster is one happening, and the steps of a story stay apart · accepted
+
+**Short:** A cluster holds the items that report one happening, one thing that happened once; different details of it and a late report of it belong to it; an earlier or a later step of the story, a correction and a reaction are other clusters; joining the steps of a story into one digest entry is left to the phase 6 editor; the owner's choice, 2026-10-10; design in `docs/epics/clustering.md`. Rejected: a cluster as a whole story (nobody can say where a story ends, clusters grow into chains, the first post of a story is often a rumour and would get the credit, and a long story would collect channels and rank higher for that reason alone).
+
+From the phase 5 clustering session of 2026-10-10, with ADR-165 to ADR-175.
+
+**Understanding.**
+
+- What: a command that puts every news item of a schema into a cluster.
+- Why: the ranker counts the channels of a cluster (ADR-012, ADR-013), and the digest shows
+  one entry per cluster. `clusters` is empty in all 17 schemas.
+- For whom: the phase 5 ranker and the phase 6 editor read the clusters. The owner labels
+  the pairs and accepts the result.
+- Constraints: a wrong merge costs more than a wrong split (ADR-017); the thresholds rest
+  on the owner's labels; every model call pays with the project key (ADR-138).
+- Success: the owner sets `t_high`, `t_low` and the arbiter from a study of about 220
+  labels, reads the clusters of `canon_v6`, and says yes.
+- Not in scope: the ranker and its scores, joining the steps of a story, a schedule, a
+  build per window, held-out labels.
+
+**Assumptions the owner confirmed with the design.**
+
+- Pairs are compared up to 10 days apart (ADR-015), by an exact join and not by an index.
+- Every build replaces all clusters. Cluster numbers change, and a stored digest loses its
+  link to a cluster.
+- The arbiter reads both sentences, both quotes, the dates and the names, and answers yes
+  or no. Its prompt is written once and is not fitted to the labels.
+- A cluster stores its first post time, its size, its channels (forwards left out, one per
+  owner group) and its first-published post (ADR-011). Role weights stay with the ranker.
+- The settings hold the embedder label of the study, and a build refuses other vectors.
+- arXiv and GitHub links are cleaned and treated like other links. Names are no signal.
+- Each command has a dollar ceiling.
+
+Measured on `canon_v6`, 2026-10-10: 345 pairs of two channels at 0.85 or more, 343 of them
+within 72 hours; a changed date in one channel at 0.94; two different events that share a
+link at 0.44. The tables are in the epic.
+
+### ADR-165 — The thresholds rest on about 220 hand labels in two rounds, and a report gives a range · accepted
+
+**Short:** The owner labels 120 pairs in round 1: 100 over the nine bands from 0.55 to 1.00, with more at the top, 10 linked pairs under 0.70 and 10 pairs of one channel; and 100 pairs in round 2: 60 close pairs in the 0.10 above the rough `c_high` and 20 in each of the two bands under the rough `c_low`; `c_high` and `c_low` come from the band strata of round 1 and allow one error per band, and `c_high` is never above 0.90; the proposal for `t_high` is computed on the 60 fresh labels only, at a same rate of 0.95 or more, and moves up by 0.05 once before a stop rule fires; every rate is printed with its number of labels and its 95% interval, and no report says "confirmed": 60 labels with 3 errors mean a true rate of about 0.86 to 0.98; the proposal for `t_low` is the edge under which the labelled bands have a same rate of 0.10 or less, and the study names no share of lost pairs; refines ADR-017 and replaces the "~120 hand labels" of `PLAN.md`; the owner's choice. Rejected: 120 labels in one round (about 12 per band); 120 labels and a model for 500 more (the thresholds would rest on a model that is likely the arbiter too); a rule that loses at most 5% of the real pairs (one label of the lowest band stands for about 250 pairs; review objection 1); a held-out set (it needs more of the owner's time).
+
+### ADR-166 — Labels are made with `cluster label`, have four values, and live in `eval/gold/pairs.jsonl` · accepted
+
+**Short:** `cluster sample` writes one committed sample file per round, the same for the same schema, and never overwrites one; `cluster label` shows one pair at a time with channel, time, link and sentence, never the similarity or the stratum, takes `y`, `s`, `n`, `u`, `b` or `q`, reads no database, and appends each answer at once to `eval/gold/pairs.jsonl`, where the last line of a pair wins; the key is the pair of content hashes (ADR-038), and the study computes the similarity of a labelled pair again from the schema; the labels are `same`, `story`, `different` and `unsure`; `story` and `different` both count as not the same and are kept apart so that the study shows a model's wrong merges by label. Rejected: a file the owner fills in by hand (a second format to parse, and mistakes in it); two labels only (a step of the story is the case ADR-164 turns on, and the owner needs a place for it).
+
+### ADR-167 — A forward merges, and a shared link only sends the pair to the arbiter · accepted
+
+**Short:** Two posts with one item each merge when one is the stored origin of the other's forward, or when both forward the same message; a shared link, as `arxiv`, `github` or a cleaned `exact_link`, never merges alone: it sends the pair to the arbiter at any similarity, also under `t_low`; a link does not count for a post when it points to Telegram, when it is the channel's own promotion (ADR-078), or when it sits on more than 2 posts of that channel within `max_gap_days` of the post; a post with several items carries no signal, which is 57 posts with 201 items on `canon_v6`; narrows ADR-015: a link is a reason to look, a forward is a reason to merge. Rejected: a link that merges alone (two Cloud.ru posts share a link at 0.44 and are a new service and a conference; 36 of the 182 linked pairs are under 0.70); a signal for a post with several items (a link belongs to the post, and nothing says which item it is about); names as a signal (they are not resolved).
+
+### ADR-168 — `cluster build` makes all clusters from nothing, and every item is clustered · accepted
+
+**Short:** `cluster build` replaces every row of `clusters` and `cluster_news` of one schema in one transaction, from nothing, like `keywords build`; every item is clustered, ads and the 8 items with no keyword group too, which closes the point ADR-125 left open; pairs are two items of two posts at most `max_gap_days`, 10, apart, compared by an exact join with `<=>`; cluster numbers are new at every build, a stored digest loses its link to a cluster, and a build deletes the scores the ranker wrote, so the ranker scores again after a build; the arbiter answers are cached, so a second build pays for nothing; the design is looked at again when a database holds ten times the corpus. Rejected: an incremental build (its result depends on the order of arrival, and no schedule exists before phase 9); a build per window (a cluster can cross the edge of a window); leaving out the items with no group (8 items of 1,566); the HNSW index now (the exact join of the corpus takes about a second).
+
+### ADR-169 — Only a close pair merges by similarity alone · accepted
+
+**Short:** A pair at `t_high` or more merges with no check only when its posts are of two channels and at most `auto_gap_hours` apart; a far pair, and a pair of two posts of one channel, go to the arbiter at any similarity from `t_low` up; `auto_gap_hours` is 72 and is fixed, not a value the owner sets after the study; measured on `canon_v6`: 343 of the 345 pairs of two channels at 0.85 or more are within 72 hours, 82 pairs of one channel are at 0.70 or more, and "Resident Evil comes out on 3 October" and "…on 26 September" of one channel score 0.94; two posts of one channel count as one channel for the ranker, so a missed merge there costs little. Rejected: every pair at `t_high` merges (a channel that writes again usually has a new step; review objection 11); `auto_gap_hours` set from the labels (almost no labelled pair at a high similarity is further apart).
+
+### ADR-170 — Joining: strong joins first, and an arbiter answer can stop only a join the arbiter made · accepted
+
+**Short:** Every item starts as its own cluster; the pairs that merge are taken as `forward` pairs, then `vector` pairs, then pairs with an arbiter "yes", each by similarity and then by content hash; a join is stopped when the joined cluster would hold two items of one post; a join the arbiter made is also stopped when some pair across the two clusters has a "no", or when the weakest pair across them is under `t_low` and the arbiter, asked now, says "no" or gives no answer; a `forward` or a `vector` join is stopped by the one-post check only, so a cluster can hold a pair with a "no", and the owner's file lists each such cluster; every stopped join is counted and logged; an item stores the reason of its merged pair of the strongest kind, in the order `forward`, `arxiv`, `github`, `exact_link`, `vector`, `arbiter`. Rejected: no check on a join (one wrong "yes" ties two clusters for good; plain linking at 0.80 gave 11 clusters of 183 with a pair under 0.70); a "no" that stops every join (one answer on two far details would split a large event, which the ranker needs most; review objection 5); two items of one post in one cluster (the design trusts the split of the canonicalizer; 3 such pairs are at 0.70 or more and none at 0.80; review objection 8).
+
+### ADR-171 — The arbiter has one prompt, and four candidates are compared on the labels with no fixed bar · accepted
+
+**Short:** The arbiter reads two items, each with sentence, quote, names and post time, the earlier post first, and answers `{"same": true|false}`; its English instruction is written once and is not fitted to the labels; `cluster study --arbiters` asks four stages, `arbiter_probe_qwen37`, `arbiter_probe_deepseek41`, `arbiter_probe_gemini38` and `arbiter_probe_jev`, each once per labelled pair in the order the build uses; the report shows per candidate its "yes" answers, its wrong merges by label, the `same` pairs it found, its failed calls and the billed cost of a call; the proposal is the candidate with the fewest wrong merges among those that found at least half of the `same` pairs under the proposed `t_high`; a candidate with over 10% failed calls, or cut by the ceiling, is not measured; Jev, `typesafe/jev-router`, is a router with no endpoint to pin and no price to read: it is asked last, is never the proposal, stops nothing, and has the dearest price row as a ceiling; whether a router may be the arbiter is the owner's decision and would change ADR-033; carries out ADR-113 and ADR-122. Rejected: a bar of 95% correct merges (about 35 "yes" answers cannot prove it, and a stop would fire by chance; review objection 3); a proposal by wrong merges alone (a model that always answers "no" would win); asking each pair in both orders (the build sends one order); a prompt tuned on the labels (220 labels are few).
+
+### ADR-172 — The owner sets the thresholds and the arbiter after the study, with the clusters of `canon_v6` to read · accepted
+
+**Short:** After round 2, `/goal` runs the study, a dry run and a trial build of `canon_v6` with the proposed `t_high`, `t_low` and candidate as flags, and writes `eval/clusters/canon_v6_<date>.md`: the values with their labels and intervals, the 20 largest clusters, every cluster that holds a pair under `t_low` or a pair with a "no", samples of the joins, the refused pairs, every stopped join and the labelled pairs the build got wrong; then the owner decides `t_high`, `t_low`, the model of `dedup_arbiter` and yes or no; the values, the embedder label and `arbiter_stage` then go into `configs/clustering.yaml` and the build runs once more; a dry run that estimates over $6 is reported and not run; the proposals are computed by fixed rules and decide nothing. Rejected: values set by the rules with no owner step (a measurement gives options, not the decision); a decision on the report alone, before any cluster exists (the joining rules are judged on clusters, and a rebuild with other values is cheap).
+
+### ADR-173 — A pair with no answer does not merge and stops no join, and a build with too many of them writes nothing · accepted
+
+**Short:** A pair the arbiter was to decide has "yes", "no" or no answer; it has none when its call failed or when the dollar ceiling was reached before it was asked; such a pair does not merge and stops no join, except that a weakest-pair check with no answer stops its join; the pairs are asked in a fixed order, so the same pairs go unasked under a ceiling; when more than `max_unanswered_share`, 2%, of the pairs sent to the arbiter have no answer, the build writes no row and the clusters of the build before stay; a failed call is not cached. Rejected: a failed call as a "no" (an outage would turn into hundreds of refusals and give fewer merges than no arbiter at all; review objection 4); writing in every case (a degraded build would replace a good one).
+
+### ADR-174 — `window_start` and `window_end` leave `clusters` · accepted
+
+**Short:** Migration `0013` drops the two required columns of `clusters`, which no build can fill because a build has no window; the upgrade first counts the rows of `clusters` and raises without dropping anything when the count is above 0, and the downgrade adds both back, nullable; read on 2026-10-10, the table has 0 rows in all 17 schemas; alembic migrates `public` only, and the check of ADR-148 lets a column the code does not know pass, so `cluster build` itself refuses a schema whose `clusters` still has `window_start`; in `canon_v6` the two columns are dropped by hand once, before the trial build. Rejected: filling them with the first and the last post time (`first_published_at` holds the first, and nothing reads the last); the statement run in all 16 scratch schemas (only `canon_v6` gets a build).
+
+### ADR-175 — The design review of 2026-10-10 changed the rules that turn labels into values · accepted
+
+**Short:** The clustering design was reviewed before it was confirmed, verdict REVISE, and the owner accepted every proposed outcome; the changes are in `docs/epics/clustering.md` and in ADR-165, ADR-167 and ADR-169 to ADR-174. Rejected: objection 8, that two items of one post may join (3 such pairs at 0.70 or more, none at 0.80).
+
+The objections of the Skeptic, and their outcome:
+
+1. The rule "lose at most 5% of the real pairs" for `t_low` cannot be computed, low bands
+   are sampled without their linked pairs, and the call count was wrong. **Accepted.** The
+   rule is gone; the report shows each band with its labels and its rate; a band under
+   0.70 is defined as pairs with no link signal; the call count is that of a dry run.
+2. `c_high` rested on bands of 4 and 8 labels, its fallback led to a stop, and
+   "confirmed" overstated 60 labels. **Accepted.** More labels at the top, one error per
+   band allowed, `c_high` at most 0.90, the search goes upward, and a rate is printed with
+   its interval.
+3. A model that always answers "no" passed the arbiter bar. **Accepted.** A candidate must
+   find half of the `same` pairs; the fixed bar of 95% is gone; the second order of a pair
+   is not asked.
+4. A failed call acted as a refusal, and a degraded build replaced a good one.
+   **Accepted.** ADR-173.
+5. One "no" could split a large event for good, on pairs where the arbiter is hardly
+   measured. **Accepted in part.** An arbiter answer stops only a join the arbiter made
+   (ADR-170). The checks stay for those joins.
+6. Jev breaks three rules, and one failing candidate could stop the study. **Accepted.**
+   Asked last, never proposed, stops nothing (ADR-171).
+7. "The 0.10 above `t_high` is the weakest part" was an assumption, and `t_high` was
+   measured on pairs that do not merge alone. **Accepted.** The claim is gone, and the
+   stratum `high` holds close pairs only.
+8. "Two items of one post never join" contradicts ADR-164. **Rejected.** The rule stays,
+   and the owner's file lists every join it stopped.
+9. The label screen showed a channel and a time that a sample line did not hold.
+   **Accepted.** The fields are in the line.
+10. A new canon run makes the labels unusable, and `measured_on` holds the embedder only.
+    **Accepted in part.** A named risk; the build cannot check it.
+11. Twenty labels fed no rule, and `auto_gap_hours` had no evidence. **Accepted in
+    part.** Pairs of one channel go to the arbiter (ADR-169), `auto_gap_hours` is fixed,
+    the `link` labels feed the arbiter table, and `s` stays.
+12. The first sample needs the link signal, which was planned later; the footer rule was
+    not defined for a sample. **Accepted.** The signals are built first, and the footer
+    rule counts posts within `max_gap_days` of the post.
+13. Nothing is held out. **Accepted in part.** `t_high` is computed on the labels of
+    round 2 only. A held-out set stays a named risk.
+14. About ten places where a builder would guess: band edges, a band of `unsure` only, the
+    reason of an item, a forward over `max_gap_days`, a GitHub link with no repository.
+    **Accepted, all.**
+
+From the two roles played by the designer: a build deletes the scores of the ranker
+(**accepted**, a line for the ranker design); the owner's file was long (**accepted**, 20
+largest clusters, 20 arbiter joins, 10 vector joins, 20 refused pairs).
 
 ## Classification
 
@@ -535,7 +661,7 @@ a pause, is covered by ADR-106.
 
 ### ADR-125 — Subjects are free keywords written by the main model, with computed groups above them · accepted
 
-**Short:** An item's subjects are free Russian keywords that the main model writes in the canonicalizer call, and groups computed from those keywords by a local command; nobody keeps a subject vocabulary by hand, and an item's groups are read by a join, so old items follow every change of the groups with no paid call; the owner's choice, 2026-10-06. Supersedes for subjects: the `domain` and `industry` axes of ADR-018, the per-value confidence of ADR-019, the admin decision of ADR-020, the promotion check and backfill of ADR-021, and the `domain` fallback of ADR-064; `event_type` and `geo` stay fixed lists under those decisions. Rejected: a wide fixed list of about 25 values kept by hand, and one merged subject axis (the owner rejected hand work on the vocabulary); groups set once by the owner with keywords attached to them (still a list kept by hand); names as the keywords (Apple sits on 45 items of `canon_v5` under six `domain` values); keywords written by the embedding model (its best "keywords" were pieces of the sentence); groups for an item from its sentence vector (48.5% agreement with the main model on 1,183 items); a model run over old posts when the groups change (about $0.10 per 1,000 posts).
+**Short:** An item's subjects are free Russian keywords that the main model writes in the canonicalizer call, and groups computed from those keywords by a local command; nobody keeps a subject vocabulary by hand, and an item's groups are read by a join, so old items follow every change of the groups with no paid call; the owner's choice, 2026-10-06. Supersedes for subjects: the `domain` and `industry` axes of ADR-018, the per-value confidence of ADR-019, the admin decision of ADR-020, the promotion check and backfill of ADR-021, and the `domain` fallback of ADR-064; `event_type` and `geo` stay fixed lists under those decisions. Rejected: a wide fixed list of about 25 values kept by hand, and one merged subject axis (the owner rejected hand work on the vocabulary); groups set once by the owner with keywords attached to them (still a list kept by hand); names as the keywords (Apple sits on 45 items of `canon_v5` under six `domain` values); keywords written by the embedding model (its best "keywords" were pieces of the sentence); groups for an item from its sentence vector (48.5% agreement with the main model on 1,183 items); a model run over old posts when the groups change (about $0.10 per 1,000 posts). Its open point for phase 5 is closed by ADR-168: clustering takes every item, also the items with no group.
 
 ### ADR-126 — Rule 10 asks for keywords: the wide area first, "usually five or more", no name and no event · accepted
 
