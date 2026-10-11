@@ -1,5 +1,57 @@
 # Changelog
 
+## 2026-10-11 — The band table of round 1, and the sample of round 2
+
+ADR-165 and ADR-171. The owner labelled the 120 pairs of round 1 (commit `4d2508d`): 82
+`same`, 26 `story`, 12 `different` and no `unsure`. No code changed, no model was called
+and no table was written.
+
+`uv run python -m meshbowl.cli cluster study --schema canon_v6`, exit code 0. Pairs of two
+channels; a band under 0.70 counts pairs with no link signal only:
+
+| Band | Pairs that exist | Labelled | same | story | different | Same rate, with its 95% interval |
+|---|---|---|---|---|---|---|
+| `band_0.45` | 5,174 | 0 | | | | no label |
+| `band_0.50` | 2,055 | 0 | | | | no label |
+| `band_0.55` | 936 | 4 | 0 | 2 | 2 | 0 of 4, 0.00 (0.00 to 0.49) |
+| `band_0.60` | 435 | 6 | 0 | 3 | 3 | 0 of 6, 0.00 (0.00 to 0.39) |
+| `band_0.65` | 304 | 10 | 4 | 3 | 3 | 4 of 10, 0.40 (0.17 to 0.69) |
+| `band_0.70` | 263 | 12 | 6 | 4 | 2 | 6 of 12, 0.50 (0.25 to 0.75) |
+| `band_0.75` | 236 | 14 | 9 | 4 | 1 | 9 of 14, 0.64 (0.39 to 0.84) |
+| `band_0.80` | 194 | 16 | 14 | 2 | 0 | 14 of 16, 0.88 (0.64 to 0.97) |
+| `band_0.85` | 169 | 16 | 15 | 1 | 0 | 15 of 16, 0.94 (0.72 to 0.99) |
+| `band_0.90` | 115 | 12 | 11 | 1 | 0 | 11 of 12, 0.92 (0.65 to 0.99) |
+| `band_0.95` | 61 | 10 | 10 | 0 | 0 | 10 of 10, 1.00 (0.72 to 1.00) |
+
+| Gap, and the two other strata | Pairs that exist | Labelled | same | story | different | Same rate |
+|---|---|---|---|---|---|---|
+| up to 24 hours | 2,535 | 73 | 61 | 7 | 5 | 61 of 73, 0.84 (0.73 to 0.90) |
+| 24 to 72 hours | 2,514 | 16 | 6 | 7 | 3 | 6 of 16, 0.38 (0.18 to 0.61) |
+| over 72 hours | 4,893 | 11 | 2 | 6 | 3 | 2 of 11, 0.18 (0.05 to 0.48) |
+| `link` | 36 | 10 | 9 | 0 | 1 | 9 of 10, 0.90 (0.60 to 0.98) |
+| `same_channel` | 80 | 10 | 4 | 6 | 0 | 4 of 10, 0.40 (0.17 to 0.69) |
+
+**`c_high` is 0.85 and `c_low` is 0.65.** `band_0.80` has two labels that are not `same`,
+and each band from 0.85 up has at most one. `band_0.65` has four `same`, and the two bands
+under it have none. `c_high` is not at its limit. The one stop rule that applies after
+round 1, at most 20% `unsure`, is `ok`. These two values are rough: they say where round 2
+is drawn, and they are no thresholds.
+
+`uv run python -m meshbowl.cli cluster sample --schema canon_v6 --round 2`, exit code 0,
+wrote `eval/gold/pairs_round2.sample.jsonl` with 100 lines. No stratum was short:
+
+| Stratum | What is in it | Pairs that exist with no label | Taken |
+|---|---|---|---|
+| `high` | close pairs, 0.85 to 0.95 | 255 | 60 |
+| `low_upper` | two channels, no link, 0.60 to 0.65 | 429 | 20 |
+| `low_lower` | two channels, no link, 0.55 to 0.60 | 932 | 20 |
+
+No pair of the file carries a label, and no pair is of one channel. A second run printed
+`... exists, and a sample file is never overwritten` and exited with 1. `cluster label`
+now counts 220 pairs, and 100 of them have no label.
+
+1,167 tests pass, as before, and 2 are deselected.
+
 ## 2026-10-11 — A result keeps the model that answered, and the study names it for Jev
 
 ADR-177, the owner's choice of 2026-10-11. Design in `docs/epics/llm-layer.md`, "The

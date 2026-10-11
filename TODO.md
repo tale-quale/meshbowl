@@ -5,38 +5,6 @@
 Design for the seven clustering items: `docs/epics/clustering.md`. Before any command that calls a
 model, the key check of `CLAUDE.md` must print `8c8`.
 
-- [ ] **[phase 5]** The owner labels round 1 (ADR-165, ADR-166). **Waits for the owner.**
-  - the owner runs `uv run python -m meshbowl.cli cluster label` and answers the 120 pairs
-  - `/goal` does not label a pair and writes no line of `eval/gold/pairs.jsonl`
-  **Done when:** `eval/gold/pairs.jsonl` holds a label for every pair of
-  `pairs_round1.sample.jsonl`, and the file is committed.
-
-- [ ] **[phase 5]** `cluster study`, the four candidate stages, and the sample of round 2
-  (ADR-165, ADR-171). Sections "Round 2: 100 pairs" and "Step 3 — the study".
-  - `clusterer.py`: `c_high` and `c_low`; the strata of round 2 and its two refusals; the
-    band table; the proposal for `t_high`; the table for `t_low`; the comparison of the
-    candidates, "not measured", the proposal among them; the four stop rules. Rates are
-    printed with their labels and their Wilson interval
-  - `cli.py`: `cluster sample --round 2`, and `cluster study` with `--schema`,
-    `--arbiters` and `--max-usd`
-  - `configs/models.yaml`: the stages `arbiter_probe_qwen37`, `arbiter_probe_deepseek41`,
-    `arbiter_probe_gemini38` and `arbiter_probe_jev`, with the settings the epic names, and
-    the price row `typesafe/jev-router: {in: 2.0, out: 10.0}` with a comment that it is a
-    ceiling and not a price. The comment that names Jev above `dedup_arbiter` stays
-  - tests: the round 2 part of "sampling", and the bullets "`c_high` and `c_low`" and "the
-    study" of "Testing"
-  - then, once the item "The owner labels round 1" is done:
-    `uv run python -m meshbowl.cli cluster study --schema canon_v6`, then
-    `uv run python -m meshbowl.cli cluster sample --schema canon_v6 --round 2`, and commit
-    `eval/gold/pairs_round2.sample.jsonl`. If the sample is refused for too many `unsure`,
-    stop and report
-  - no model is called in this item
-  - **status, 2026-10-11:** the code, the four stages, the price row and the tests are
-    built. The two runs wait for the labels of round 1: **waits for the owner**.
-  **Done when:** the four checks of `CLAUDE.md` pass; the sample file of round 2 exists
-  with 100 lines, or the printed counts say which stratum was short; and `CHANGELOG.md`
-  has the band table of round 1 with `c_high` and `c_low`.
-
 - [ ] **[phase 5]** The owner labels round 2 (ADR-165, ADR-166). **Waits for the owner.**
   - the owner runs `uv run python -m meshbowl.cli cluster label` and answers the pairs of
     round 2

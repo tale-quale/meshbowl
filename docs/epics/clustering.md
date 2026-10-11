@@ -10,8 +10,10 @@ holds the objections of the review and their outcome.
 `cluster sample --round 1` and `cluster label`; the sample of round 1 is in
 `eval/gold/pairs_round1.sample.jsonl`. Step 2: `cluster build` and migration `0013`; the
 build was not run on the corpus. Step 3: `cluster study`, `cluster sample --round 2` and
-the four candidate stages; neither was run on the corpus, as round 1 has no label yet.
-The line that names the models that answered for Jev is built too (ADR-177).
+the four candidate stages, with the line that names the models that answered for Jev
+(ADR-177). The owner labelled round 1 on the same day: `c_high` is 0.85 and `c_low` is
+0.65, and the sample of round 2 is in `eval/gold/pairs_round2.sample.jsonl`. No candidate
+was asked yet, and round 2 has no label yet.
 `CHANGELOG.md` says what the code does where this file names no rule.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
