@@ -1,5 +1,64 @@
 # Changelog
 
+## 2026-10-11 — Signals, the sample of round 1 and `cluster label`
+
+ADR-164 to ADR-167. Design in `docs/epics/clustering.md`, "Signals" and "Step 1 — labels".
+No model was called and no table was written. Round 2, the study, the build and migration
+`0013` are not built.
+
+- `src/meshbowl/pipeline/clusterer.py` is new. Its functions take rows and return rows:
+  the cleaning of a link and its kind, the links that count for a post, the signals of a
+  pair of posts, the pairs of a schema, the strata of round 1 and the order inside a
+  stratum, the lines of a sample file, the gold file, and the label session. The database
+  is read in `read_corpus` only.
+- **Signals.** `forward` and the three link kinds, as the design says. A signal holds only
+  when both posts have exactly one item and are at most 10 days apart. A footer is counted
+  over every post of the channel, the post itself among them, also a post with no item.
+- **A relative link counts as a link to Telegram.** The parser stores a hashtag as
+  `?q=%23tag`: 54 of the 2,785 links of `canon_v6`, 28 different ones. Such a link is
+  relative to the page `t.me/s/<channel>`, so it does not count. The design does not name
+  this case. On `canon_v6` it changes 4 pairs of posts, all inside one channel, and no
+  pair of two channels: no hashtag is on two channels.
+- `configs/clustering.yaml` is new, with every key of "Settings". `t_high`, `t_low`,
+  `measured_on` and `arbiter_stage` are empty.
+- `cluster sample --schema NAME --round 1` writes `eval/gold/pairs_round1.sample.jsonl`
+  and prints, per stratum, the pairs taken and the pairs that exist. It refuses with one
+  line when the file exists. A schema with no pair writes no file. `--round 2` is refused
+  with one line.
+- `cluster label` shows each pair with no label in the order of the sha256 of its two
+  hashes, and writes each answer to `eval/gold/pairs.jsonl` at once. It reads no database.
+  `b` goes one pair back in that order, also to a pair of an earlier start.
+- Read on `canon_v6` before the sample: 185 pairs of posts carry a signal. 176 have a link
+  only: 167 an exact link and 9 a GitHub repository. 9 are forwards, and each of them
+  shares a link too. No pair shares an arXiv paper. Of the 54 forwards with an origin id,
+  27 have no item and 4 have two, so they carry no signal.
+
+The sample, from `uv run python -m meshbowl.cli cluster sample --schema canon_v6 --round 1`.
+1,566 items have a vector, 0 have none. The file has 120 lines and no stratum was short:
+
+| Stratum | Pairs that exist | Taken |
+|---|---|---|
+| `link` | 36 | 10 |
+| `same_channel` | 80 | 10 |
+| `band_0.55` | 936 | 4 |
+| `band_0.60` | 435 | 6 |
+| `band_0.65` | 304 | 10 |
+| `band_0.70` | 263 | 12 |
+| `band_0.75` | 236 | 14 |
+| `band_0.80` | 194 | 16 |
+| `band_0.85` | 169 | 16 |
+| `band_0.90` | 115 | 12 |
+| `band_0.95` | 61 | 10 |
+
+- The pairs that exist are pairs within 10 days. The bands under 0.70 hold no linked pair.
+  The 10 pairs of `link` are between 0.44 and 0.70.
+- A second run printed `... exists, and a sample file is never overwritten`, exit code 1,
+  and the file kept its bytes. A second draw into another directory gave the same bytes.
+- `cluster label` was started once with a closed input: it showed pair 1 of 120 and wrote
+  no line. `eval/gold/pairs.jsonl` does not exist yet: the owner writes it.
+
+1,003 tests pass, 148 more than before, and 2 are deselected.
+
 ## 2026-10-09 — `er_median_30d` and `er_mad_30d` leave `channel_stats`
 
 ADR-162 and ADR-163. Design in `docs/epics/er-baseline.md`, part 2. No request was made and

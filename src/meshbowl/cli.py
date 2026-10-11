@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import logging
 import re
 import sys
@@ -36,6 +37,16 @@ from meshbowl.pipeline.canon import (
     export_news,
     schema_totals,
     write_export,
+)
+from meshbowl.pipeline.clusterer import (
+    ClusteringConfig,
+    GoldFileInvalid,
+    SampleExists,
+    SampleReport,
+    gold_path,
+    label_pairs,
+    read_samples,
+    sample_round1,
 )
 from meshbowl.pipeline.collector import (
     AliasClash,
@@ -812,6 +823,78 @@ def _print_sweep_cuts(report: CutSweepReport) -> None:
         )
 
 
+# ----------------------------------------------------------------------------- cluster
+
+
+async def cmd_cluster_sample(schema: str | None, round_number: int) -> int:
+    """Draw the pairs the owner labels, and write the sample file (ADR-165).
+
+    It reads the schema and writes one file. No model is called and no table is written.
+    A sample file that exists is never overwritten.
+    """
+    if round_number != 1:
+        print(
+            "round 2 is not built yet: it needs the labels of round 1 "
+            '(docs/epics/clustering.md, "Round 2: 100 pairs")'
+        )
+        return 1
+    config = ClusteringConfig.load()
+    label = EmbedderConfig.load().label
+    try:
+        async with session_scope() as session:
+            if schema:
+                await prepare_schema(session, schema)
+            report = await sample_round1(session, config, label)
+    except SampleExists as exc:
+        # An expected answer, not a fault: one line, no traceback.
+        print(exc)
+        return 1
+    _print_sample(report)
+    return 0 if report.written else 1
+
+
+def _print_sample(report: SampleReport) -> None:
+    print(
+        f"{report.items} item(s) with a vector under {report.label}, "
+        f"{report.without_vector} without"
+    )
+    # Per stratum: the pairs that were taken, of the pairs that exist.
+    for stratum in report.drawn:
+        line = f"{stratum.stratum}: {len(stratum.taken)} of {stratum.exist}"
+        if len(stratum.taken) < stratum.quota:
+            line += f", short of {stratum.quota}"
+        print(line)
+    if report.written:
+        print(f"\n{report.pairs} pair(s) -> {report.path}")
+    else:
+        print("\nno pair was found, and no file was written")
+
+
+def cmd_cluster_label() -> int:
+    """Ask the owner about each pair that has no label yet (ADR-166).
+
+    It reads the sample files and the gold file, and no database. Each answer is written
+    to the gold file at once.
+    """
+    stdout = sys.stdout
+    if isinstance(stdout, io.TextIOWrapper):
+        # A sentence can hold a character the console cannot show. It must not end the
+        # session.
+        stdout.reconfigure(errors="replace")
+    try:
+        samples = read_samples()
+        if not samples:
+            print("no sample file holds a pair: run `cluster sample --round 1` first")
+            return 1
+        report = label_pairs(samples, gold_path(), ask=input, show=print)
+    except GoldFileInvalid as exc:
+        print(exc)
+        return 1
+    left = report.total - report.labelled
+    print(f"\n{report.labelled} of {report.total} pairs have a label, {left} left")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshbowl")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1005,6 +1088,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print what each cut from 0.50 to 0.95 would give; writes nothing, asks nothing",
     )
+
+    cluster = commands.add_parser("cluster", help="clusters of one happening (phase 5)")
+    cluster_commands = cluster.add_subparsers(dest="cluster_command", required=True)
+    cluster_sample = cluster_commands.add_parser(
+        "sample", help="draw the pairs to label into eval/gold/; calls no model, writes no table"
+    )
+    cluster_sample.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="read this scratch schema instead of the configured database (ADR-039)",
+    )
+    cluster_sample.add_argument(
+        "--round",
+        dest="round_number",
+        type=int,
+        choices=(1, 2),
+        required=True,
+        help="the round of labels the sample is for",
+    )
+    cluster_commands.add_parser(
+        "label", help="answer the pairs that have no label yet; reads no database"
+    )
     return parser
 
 
@@ -1042,6 +1147,10 @@ def main(argv: list[str] | None = None) -> int:
                 return await cmd_embed_run(args.schema, args.channels, args.limit, args.refresh)
             if args.command == "keywords":
                 return await cmd_keywords_build(args.schema, args.max_usd, args.sweep)
+            if args.command == "cluster":
+                if args.cluster_command == "sample":
+                    return await cmd_cluster_sample(args.schema, args.round_number)
+                return cmd_cluster_label()
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:
             await dispose_engine()

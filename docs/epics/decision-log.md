@@ -86,39 +86,6 @@ Status values: **accepted** (decided, may not be built yet), **superseded**.
 
 **Short:** A cluster holds the items that report one happening, one thing that happened once; different details of it and a late report of it belong to it; an earlier or a later step of the story, a correction and a reaction are other clusters; joining the steps of a story into one digest entry is left to the phase 6 editor; the owner's choice, 2026-10-10; design in `docs/epics/clustering.md`. Rejected: a cluster as a whole story (nobody can say where a story ends, clusters grow into chains, the first post of a story is often a rumour and would get the credit, and a long story would collect channels and rank higher for that reason alone).
 
-From the phase 5 clustering session of 2026-10-10, with ADR-165 to ADR-175.
-
-**Understanding.**
-
-- What: a command that puts every news item of a schema into a cluster.
-- Why: the ranker counts the channels of a cluster (ADR-012, ADR-013), and the digest shows
-  one entry per cluster. `clusters` is empty in all 17 schemas.
-- For whom: the phase 5 ranker and the phase 6 editor read the clusters. The owner labels
-  the pairs and accepts the result.
-- Constraints: a wrong merge costs more than a wrong split (ADR-017); the thresholds rest
-  on the owner's labels; every model call pays with the project key (ADR-138).
-- Success: the owner sets `t_high`, `t_low` and the arbiter from a study of about 220
-  labels, reads the clusters of `canon_v6`, and says yes.
-- Not in scope: the ranker and its scores, joining the steps of a story, a schedule, a
-  build per window, held-out labels.
-
-**Assumptions the owner confirmed with the design.**
-
-- Pairs are compared up to 10 days apart (ADR-015), by an exact join and not by an index.
-- Every build replaces all clusters. Cluster numbers change, and a stored digest loses its
-  link to a cluster.
-- The arbiter reads both sentences, both quotes, the dates and the names, and answers yes
-  or no. Its prompt is written once and is not fitted to the labels.
-- A cluster stores its first post time, its size, its channels (forwards left out, one per
-  owner group) and its first-published post (ADR-011). Role weights stay with the ranker.
-- The settings hold the embedder label of the study, and a build refuses other vectors.
-- arXiv and GitHub links are cleaned and treated like other links. Names are no signal.
-- Each command has a dollar ceiling.
-
-Measured on `canon_v6`, 2026-10-10: 345 pairs of two channels at 0.85 or more, 343 of them
-within 72 hours; a changed date in one channel at 0.94; two different events that share a
-link at 0.44. The tables are in the epic.
-
 ### ADR-165 — The thresholds rest on about 220 hand labels in two rounds, and a report gives a range · accepted
 
 **Short:** The owner labels 120 pairs in round 1: 100 over the nine bands from 0.55 to 1.00, with more at the top, 10 linked pairs under 0.70 and 10 pairs of one channel; and 100 pairs in round 2: 60 close pairs in the 0.10 above the rough `c_high` and 20 in each of the two bands under the rough `c_low`; `c_high` and `c_low` come from the band strata of round 1 and allow one error per band, and `c_high` is never above 0.90; the proposal for `t_high` is computed on the 60 fresh labels only, at a same rate of 0.95 or more, and moves up by 0.05 once before a stop rule fires; every rate is printed with its number of labels and its 95% interval, and no report says "confirmed": 60 labels with 3 errors mean a true rate of about 0.86 to 0.98; the proposal for `t_low` is the edge under which the labelled bands have a same rate of 0.10 or less, and the study names no share of lost pairs; refines ADR-017 and replaces the "~120 hand labels" of `PLAN.md`; the owner's choice. Rejected: 120 labels in one round (about 12 per band); 120 labels and a model for 500 more (the thresholds would rest on a model that is likely the arbiter too); a rule that loses at most 5% of the real pairs (one label of the lowest band stands for about 250 pairs; review objection 1); a held-out set (it needs more of the owner's time).

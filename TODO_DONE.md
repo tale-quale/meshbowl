@@ -1808,3 +1808,23 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** both folders are in `.claude/skills/` with their `SKILL.md` and are
   committed; a new session in the project then lists them.
 
+- [x] **[phase 5]** Signals, the sample of round 1 and `cluster label` (ADR-164, ADR-165,
+  ADR-166, ADR-167). Sections "Signals" and "Step 1 — labels", without round 2.
+  - `src/meshbowl/pipeline/clusterer.py`: pairs as "Words used here" defines them; the
+    `forward` signal and the three link signals, with the three cases where a link does not
+    count; the strata of round 1 and the order inside a stratum; reading and appending the
+    gold file. Pure functions; the database stays at the edge
+  - `configs/clustering.yaml` with every key of "Settings". `t_high`, `t_low`,
+    `measured_on` and `arbiter_stage` are empty
+  - `cli.py`: `cluster sample --schema NAME --round 1` and `cluster label`, wired like
+    `keywords build`. `--round 2` is refused with one line until its item is built
+  - tests: the bullets "signals", "sampling" without its round 2 part, "the label command"
+    and "the gold file" of "Testing"
+  - then, once: `uv run python -m meshbowl.cli cluster sample --schema canon_v6 --round 1`,
+    and commit `eval/gold/pairs_round1.sample.jsonl`
+  - no model is called and no table is written
+  - not built here: round 2, the study, the build, the migration
+  **Done when:** the four checks of `CLAUDE.md` pass; the sample file has 120 lines, or the
+  printed counts per stratum say which stratum was short; a second run refuses to overwrite
+  it; and `CHANGELOG.md` has the entry with the pairs that exist and were taken per stratum.
+

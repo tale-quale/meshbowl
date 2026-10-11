@@ -3,8 +3,12 @@
 Phase 5. Where news items that report one happening become one cluster.
 
 **Status, 2026-10-10:** designed with the owner, reviewed, and confirmed by the owner
-after the review. Nothing is built. The decisions are ADR-164 to ADR-175 in
-`decision-log.md`; ADR-175 holds the objections of the review and their outcome.
+after the review. The decisions are ADR-164 to ADR-175 in `decision-log.md`; ADR-175
+holds the objections of the review and their outcome.
+
+**Built, 2026-10-11:** step 1 of the work: the signals, the settings file,
+`cluster sample --round 1` and `cluster label`. The sample of round 1 is in
+`eval/gold/pairs_round1.sample.jsonl`. Nothing else is built.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
 vectors come from the local embedding model (`embedder.md`). The ranker of phase 5 is not
@@ -224,7 +228,9 @@ functions.
     as `https`, a leading `www.` dropped, the fragment dropped, query parameters that
     start with `utm_` dropped, a slash at the end dropped.
 - **A link does not count for a post** when one of these holds:
-  - it points to `t.me` or `telegram.me`;
+  - it points to `t.me` or `telegram.me`. A link with no scheme and no host is such a
+    link: the parser stores a hashtag as `?q=%23tag`, relative to the page of the channel
+    (found while building, 2026-10-11; `CHANGELOG.md` has the counts);
   - `is_promotion_link` marks it as the channel's own (ADR-078);
   - it sits on more than `link_max_posts_per_channel` posts of the same channel that were
     published at most `max_gap_days` before or after this post. This removes footers. The
