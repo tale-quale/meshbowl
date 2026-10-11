@@ -31,6 +31,11 @@ model, the key check of `CLAUDE.md` must print `8c8`.
     `eval/gold/pairs_round2.sample.jsonl`. If the sample is refused for too many `unsure`,
     stop and report
   - no model is called in this item
+  - **status, 2026-10-11:** the code, the four stages, the price row and the tests are
+    built. Two things keep the item open. The two runs wait for the labels of round 1.
+    And the report does not name the models that answered for Jev: `LLMResult.model`
+    holds the model of the stage, not the `model` field of the answer, so this needs a
+    change of the LLM layer. **Waits for the owner** on both.
   **Done when:** the four checks of `CLAUDE.md` pass; the sample file of round 2 exists
   with 100 lines, or the printed counts say which stratum was short; and `CHANGELOG.md`
   has the band table of round 1 with `c_high` and `c_low`.
@@ -98,6 +103,12 @@ model, the key check of `CLAUDE.md` must print `8c8`.
   volume of the frozen snapshot: 483,479 of 712,784 reactions. 116 emoji keys are not in
   the table and weigh 0. The largest are 🗿 with 3.8%, 😭 with 3.6%, three custom emoji
   with 3.0%, 2.3% and 2.0%, and 👀 with 2.1%. Measured 2026-10-07 on `posts.jsonl`.
+
+- [phase 5] The arbiter reads a pair in one order only: item 1 is the item of the earlier
+  post — `clusterer.py`, `arbiter_items`. The study and the build ask each pair once.
+  Nothing measures whether a candidate gives another answer with the two items in the
+  other order. The skill `advanced-evaluation` (ADR-176) names position bias as a known
+  fault of a model that reads two texts. Read 2026-10-11 while building `cluster study`.
 
 
 - [phase 9] [owner] `llm_calls` has no run identifier, so "what did this run cost" can only be

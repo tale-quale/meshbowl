@@ -43,17 +43,24 @@ from meshbowl.pipeline.clusterer import (
     STOP_NO_ANSWER,
     STOP_ONE_POST,
     STOP_WEAKEST,
+    T_HIGH_RATE,
     BuildRefused,
     ClusterBuild,
     ClusteringConfig,
     ClusterReport,
     GoldFileInvalid,
+    RoughValues,
     SampleExists,
+    SampleRefused,
     SampleReport,
+    Study,
+    StudyLine,
+    StudyReport,
     gold_path,
     label_pairs,
     read_samples,
     sample_round1,
+    sample_round2,
 )
 from meshbowl.pipeline.collector import (
     AliasClash,
@@ -839,21 +846,17 @@ async def cmd_cluster_sample(schema: str | None, round_number: int) -> int:
     It reads the schema and writes one file. No model is called and no table is written.
     A sample file that exists is never overwritten.
     """
-    if round_number != 1:
-        print(
-            "round 2 is not built yet: it needs the labels of round 1 "
-            '(docs/epics/clustering.md, "Round 2: 100 pairs")'
-        )
-        return 1
     config = ClusteringConfig.load()
     label = EmbedderConfig.load().label
+    draw = sample_round1 if round_number == 1 else sample_round2
     try:
         async with session_scope() as session:
             if schema:
                 await prepare_schema(session, schema)
-            report = await sample_round1(session, config, label)
-    except SampleExists as exc:
-        # An expected answer, not a fault: one line, no traceback.
+            report = await draw(session, config, label)
+    except (SampleExists, SampleRefused) as exc:
+        # An expected answer, not a fault: one line, no traceback. Round 2 is refused
+        # while a pair of round 1 has no label, and with too many `unsure`.
         print(exc)
         return 1
     _print_sample(report)
@@ -865,6 +868,11 @@ def _print_sample(report: SampleReport) -> None:
         f"{report.items} item(s) with a vector under {report.label}, "
         f"{report.without_vector} without"
     )
+    if report.rough is not None:
+        # Round 2: the two rough values of round 1 say where its pairs are drawn.
+        _print_rough(report.rough)
+        if report.gone:
+            print(f"{report.gone} label(s) left out: their item is not in the schema")
     # Per stratum: the pairs that were taken, of the pairs that exist.
     for stratum in report.drawn:
         line = f"{stratum.stratum}: {len(stratum.taken)} of {stratum.exist}"
@@ -875,6 +883,161 @@ def _print_sample(report: SampleReport) -> None:
         print(f"\n{report.pairs} pair(s) -> {report.path}")
     else:
         print("\nno pair was found, and no file was written")
+
+
+def _print_rough(rough: RoughValues) -> None:
+    print(f"c_high {rough.c_high:.2f}, c_low {rough.c_low:.2f}")
+    if rough.high_at_limit:
+        print(
+            "c_high is at its limit of 0.90: band_0.90 or band_0.95 has more than one label "
+            "that is not same, or no label"
+        )
+
+
+async def cmd_cluster_study(schema: str | None, arbiters: bool, max_usd: Decimal | None) -> int:
+    """Print what the labels say about the thresholds and the arbiter (ADR-171).
+
+    It reads the gold file and the schema. Without ``--arbiters`` no model is asked and no
+    provider is built. With it each candidate answers every labelled pair once, and each
+    call has its ``llm_calls`` row. No cluster is written and no setting is changed.
+    """
+    config = ClusteringConfig.load()
+    label = EmbedderConfig.load().label
+    routing = Routing.load()
+    provider, transport = (
+        build_llm_provider(routing, DEFAULT_CONCURRENCY) if arbiters else (None, None)
+    )
+    try:
+        async with session_scope() as session:
+            if schema:
+                await prepare_schema(session, schema)
+            report = await Study(
+                session,
+                provider,
+                config,
+                label,
+                routing=routing,
+                arbiters=arbiters,
+                max_usd=max_usd,
+            ).run()
+    except GoldFileInvalid as exc:
+        print(exc)
+        return 1
+    finally:
+        if transport is not None:
+            await transport.aclose()
+    _print_study(report)
+    return 0 if report.ok else 1
+
+
+def _study_row(line: StudyLine) -> str:
+    labels = line.labels
+    return (
+        f"{line.name:<15}{line.exist:>6}{labels.labelled:>9}{labels.same:>6}{labels.story:>7}"
+        f"{labels.different:>11}{labels.unsure:>8}  {labels.shown()}"
+    )
+
+
+def _print_study(report: StudyReport) -> None:
+    rounds = ", ".join(
+        f"round {number}: {found.labelled} with {found.unsure} unsure"
+        for number, found in sorted(report.rounds.items())
+    )
+    print(
+        f"labels: {report.labels} pair(s) under {report.label}" + (f"; {rounds}" if rounds else "")
+    )
+    if report.gone:
+        print(f"{report.gone} label(s) left out: their item is not in the schema")
+    # Every rate is printed with its labels and its 95% interval (the Wilson interval).
+    print(
+        f"\n{'two channels':<15}{'exist':>6}{'labelled':>9}{'same':>6}{'story':>7}"
+        f"{'different':>11}{'unsure':>8}  same rate"
+    )
+    for line in (*report.bands, *report.gaps):
+        print(_study_row(line))
+    print("a band under 0.70 counts pairs with no link signal only")
+    for line in report.strata:
+        print(_study_row(line))
+    if report.rough is not None:
+        print()
+        _print_rough(report.rough)
+    if report.high is not None:
+        _print_proposals(report)
+    if report.candidates:
+        _print_candidates(report)
+    print("\nstop rules:")
+    for rule, fired in report.rules:
+        print(f"  {'FAILED' if fired else 'ok':<7}{rule}")
+    if not report.ok:
+        print("a stop rule fired: stop and report, do not tune")
+
+
+def _print_proposals(report: StudyReport) -> None:
+    high = report.high
+    assert high is not None
+    errors = high.behind.judged - high.behind.same
+    if high.value is None:
+        print(
+            f"\nt_high: no proposal. All high labels: {high.every.shown()}; "
+            f"those 0.05 higher: {high.upper.shown()}; the rate asked for is {T_HIGH_RATE:.2f}"
+        )
+        return
+    print(
+        f"\nt_high: the proposal is {high.value:.2f}. High labels behind it: "
+        f"{high.behind.shown()}, {errors} not same"
+    )
+    print(
+        "for information, close pairs of both rounds in the same range: "
+        f"{report.high_both_rounds.shown()}"
+    )
+    for line in report.high_bands:
+        print(f"  {line.name}, close pairs of both rounds: {line.labels.shown()}")
+    print("no band above the proposal is shown to be cleaner than a band under it")
+
+    print(f"\n{'t_low':<7}{'to the arbiter':>15}  the band just under it")
+    for low in report.low:
+        band = "no band" if low.band is None else f"{low.band.name}: {low.band.labels.shown()}"
+        print(f"{low.value:<7.2f}{low.to_arbiter:>15}  {band}")
+        for candidate in report.candidates:
+            per_call = candidate.billed_per_call
+            if per_call is not None:
+                print(f"{'':<24}{candidate.stage}: ${per_call * low.to_arbiter:.4f}")
+    print("the calls of the weakest-pair check are not in these numbers")
+    if report.t_low is None:
+        print("t_low: no proposal, as no band has a label")
+    elif report.t_low_is_fallback:
+        print(
+            f"t_low: the proposal is {report.t_low:.2f}, the lower edge of the lowest labelled "
+            "band: real pairs exist at the bottom of what was labelled"
+        )
+    else:
+        print(f"t_low: the proposal is {report.t_low:.2f}")
+
+
+def _print_candidates(report: StudyReport) -> None:
+    print("\nthe candidates, on the same labelled pairs; counts, not the precision of a build")
+    for candidate in report.candidates:
+        per_call = candidate.billed_per_call
+        billed = "every answer from the cache" if per_call is None else f"${per_call:.6f} a call"
+        state = "" if candidate.measured else "  NOT MEASURED"
+        print(
+            f"{candidate.stage} ({candidate.model}): {candidate.pairs} pair(s), "
+            f"{candidate.failed} failed, {candidate.not_asked} not asked, "
+            f"{billed} as billed{state}"
+        )
+        for name, score in candidate.sets.items():
+            print(
+                f"  {name}: {score.yes} yes, wrong merges {score.wrong_story} story and "
+                f"{score.wrong_different} different; found {score.found} of {score.same} same"
+            )
+    if report.candidate is None:
+        print("proposal among the candidates: none")
+    else:
+        print(f"proposal among the candidates: {report.candidate}")
+    print(f"model calls for ${report.cost_usd:.4f}")
+    _print_billed(report.billed)
+    if report.budget_exceeded:
+        print("stopped asking: the dollar ceiling for this run is spent — raise --max-usd")
 
 
 def cmd_cluster_label() -> int:
@@ -1228,6 +1391,25 @@ def build_parser() -> argparse.ArgumentParser:
     cluster_commands.add_parser(
         "label", help="answer the pairs that have no label yet; reads no database"
     )
+    cluster_study = cluster_commands.add_parser(
+        "study", help="print what the labels say about the thresholds; writes no cluster"
+    )
+    cluster_study.add_argument(
+        "--schema",
+        metavar="NAME",
+        help="read this scratch schema instead of the configured database (ADR-039)",
+    )
+    cluster_study.add_argument(
+        "--arbiters",
+        action="store_true",
+        help="also ask the four candidate models about every labelled pair",
+    )
+    cluster_study.add_argument(
+        "--max-usd",
+        type=Decimal,
+        metavar="X",
+        help="start no model call once this much is spent (default: budget.max_usd_per_run)",
+    )
     cluster_build = cluster_commands.add_parser(
         "build", help="make the clusters of one schema from nothing; changes no item"
     )
@@ -1304,6 +1486,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "cluster":
                 if args.cluster_command == "sample":
                     return await cmd_cluster_sample(args.schema, args.round_number)
+                if args.cluster_command == "study":
+                    return await cmd_cluster_study(args.schema, args.arbiters, args.max_usd)
                 if args.cluster_command == "build":
                     return await cmd_cluster_build(
                         args.schema,

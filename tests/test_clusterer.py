@@ -37,6 +37,7 @@ from meshbowl.cli import (
     cmd_cluster_build,
     cmd_cluster_label,
     cmd_cluster_sample,
+    cmd_cluster_study,
 )
 from meshbowl.config import EMBEDDING_DIM
 from meshbowl.db.base import Base
@@ -48,15 +49,24 @@ from meshbowl.pipeline.canonicalizer import content_sha256
 from meshbowl.pipeline.clusterer import (
     ANSWERS,
     ARBITER_SCHEMA,
+    CANDIDATE_STAGES,
     LABELS,
     REASON_ORDER,
     ROUND1_QUOTAS,
+    RULE_FOUND_HALF,
+    RULE_MEASURED,
+    RULE_T_HIGH,
+    RULE_UNSURE,
+    SET_ALL,
+    SET_LINK,
+    SET_UNDER,
     STOP_NO,
     STOP_NO_ANSWER,
     STOP_ONE_POST,
     STOP_WEAKEST,
     BuildRefused,
     BuildValues,
+    CandidateScore,
     ClusterBuild,
     ClusteringConfig,
     ClusterItem,
@@ -65,14 +75,22 @@ from meshbowl.pipeline.clusterer import (
     ClusterRow,
     GoldFileInvalid,
     Joined,
+    Judged,
     LinkKey,
     Pair,
+    RoughValues,
     SampleExists,
+    SampleRefused,
+    SetScore,
     Signal,
     Space,
+    Study,
+    StudyLine,
+    Tally,
     append_gold,
     arbiter_items,
     arbiter_request,
+    band_lines,
     band_name,
     band_of,
     clean_link,
@@ -81,10 +99,13 @@ from meshbowl.pipeline.clusterer import (
     cosine_matrix,
     counted_links,
     draw_round1,
+    draw_round2,
     fate,
     find_pairs,
     find_signals,
+    gap_lines,
     gold_path,
+    in_band_table,
     join_pairs,
     label_order,
     label_pairs,
@@ -94,18 +115,30 @@ from meshbowl.pipeline.clusterer import (
     merged_pairs,
     plan_pairs,
     points_to_telegram,
+    propose_candidate,
+    propose_t_high,
+    propose_t_low,
     read_arbiter,
     read_corpus,
     read_gold,
     read_samples,
     render_pair,
     resolve_values,
+    rough_values,
+    round1_bands,
+    round1_refusal,
     round1_stratum,
+    round2_stratum,
     sample_line,
     sample_order,
     sample_path,
     sample_round1,
+    sample_round2,
+    score_answers,
+    stratum_lines,
     strongest_first,
+    tally,
+    wilson,
     write_sample,
 )
 from meshbowl.pipeline.embedder import EmbedderConfig
@@ -995,13 +1028,13 @@ def test_the_pairs_of_every_sample_file_are_read(tmp_path: Path) -> None:
 
 
 def answer(line: Mapping[str, Any], label: str, at: str = "2026-10-11T09:14:02Z") -> dict[str, Any]:
-    return {
-        "a": line["a"],
-        "b": line["b"],
-        "label": label,
-        **{name: value for name, value in line.items() if name not in ("a", "b")},
-        "labelled_at": at,
+    """A line of the gold file for a sample line, or a new answer for a line of the gold file."""
+    kept = {
+        name: value
+        for name, value in line.items()
+        if name not in ("a", "b", "label", "labelled_at")
     }
+    return {"a": line["a"], "b": line["b"], "label": label, **kept, "labelled_at": at}
 
 
 def test_the_gold_file_is_read_in_the_order_it_was_written(tmp_path: Path) -> None:
@@ -1630,21 +1663,22 @@ async def test_a_second_sample_command_refuses_with_one_line_and_keeps_the_file(
     assert path.read_bytes() == before
 
 
-async def test_round_2_is_refused_with_one_line_and_reads_nothing(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+async def test_round_2_with_no_sample_of_round_1_is_refused_with_one_line(
+    stored: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
-    def no_session() -> None:
-        raise AssertionError("round 2 must not open a session")
+    run_commands_over(stored, monkeypatch, tmp_path)
+    before = await table_counts(stored)
 
-    monkeypatch.setattr("meshbowl.cli.session_scope", no_session)
-    monkeypatch.setattr(clusterer_module, "GOLD_ROOT", tmp_path)
+    assert await cmd_cluster_sample(None, 2) == 1
 
-    assert await cmd_cluster_sample("canon_v6", 2) == 1
-
-    lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 1
-    assert lines[0].startswith("round 2 is not built yet")
+    assert capsys.readouterr().out.splitlines() == [
+        "round 1 has no sample yet: run `cluster sample --round 1` first"
+    ]
     assert list(tmp_path.iterdir()) == []
+    assert await table_counts(stored) == before
 
 
 async def test_a_sample_command_over_no_pair_exits_one_and_writes_no_file(
@@ -3380,3 +3414,1167 @@ def test_the_parser_takes_the_options_of_cluster_build() -> None:
     assert (full.cluster_command, full.schema) == ("build", "canon_v6")
     assert (full.t_high, full.t_low, full.arbiter_stage) == (0.9, 0.65, "dedup_arbiter")
     assert (full.dry_run, full.max_usd) == (True, Decimal("3.5"))
+
+
+# =========================================================== round 2 and `cluster study`
+#
+# From here on: the interval of a rate, the two rough values of round 1, the sample of
+# round 2, the proposals of the study, the comparison of the candidates and the command.
+# The labels are made by hand, and the candidates are a fake that knows the labels.
+
+
+def judged(
+    similarity: float,
+    label: str,
+    stratum: str = "high",
+    round_number: int = 2,
+    *,
+    name: str | None = None,
+    **facts: Any,
+) -> Judged:
+    """One label on a hand-made pair."""
+    pair = made_pair(similarity, name=name or f"{stratum}-{similarity}-{label}", **facts)
+    return Judged(pair=pair, label=label, round=round_number, stratum=stratum)
+
+
+def labels_at(similarity: float, counts: Mapping[str, int], **facts: Any) -> list[Judged]:
+    """Some labels at one similarity: ``{"same": 19, "story": 1}``."""
+    return [
+        judged(similarity, label, name=f"{similarity}-{label}-{number}", **facts)
+        for label, count in counts.items()
+        for number in range(count)
+    ]
+
+
+# ------------------------------------------------------------------------------- rates
+
+
+def test_the_interval_of_a_rate_is_the_wilson_interval() -> None:
+    low, high = wilson(57, 60)
+
+    # The example of the design: 60 labels and 3 errors.
+    assert (round(low, 2), round(high, 2)) == (0.86, 0.98)
+    assert wilson(0, 0) == (0.0, 1.0)
+    assert wilson(0, 10)[0] == 0.0
+    assert wilson(10, 10)[1] == pytest.approx(1.0)
+    assert 0.0 < wilson(10, 10)[0] < 0.75
+    # Fewer labels give a wider interval for the same rate.
+    narrow, wide = wilson(190, 200), wilson(19, 20)
+    assert wide[0] < narrow[0] < narrow[1] < wide[1]
+
+
+def test_a_rate_is_printed_with_its_labels_and_its_interval() -> None:
+    assert tally(["same"] * 57 + ["story"] * 2 + ["different"]).shown() == (
+        "57 of 60, 0.95 (0.86 to 0.98)"
+    )
+    assert Tally().shown() == "no label"
+
+
+def test_unsure_is_left_out_of_a_same_rate() -> None:
+    counted = tally(["same", "same", "story", "unsure", "unsure", "different"])
+
+    assert (counted.labelled, counted.judged, counted.unsure) == (6, 4, 2)
+    assert counted.rate == 0.5
+    assert counted.shown().startswith("2 of 4, 0.50")
+    assert tally(["unsure"]).rate is None
+    assert tally(["unsure"]).shown() == "no label"
+
+
+# ---------------------------------------------------------------- c_high and c_low
+
+
+def bands(spec: Mapping[float, tuple[int, int, int]]) -> dict[float, Tally]:
+    """Bands by their lower edge: the ``same``, the other and the ``unsure`` labels."""
+    return {
+        edge: Tally(same=same, different=other, unsure=unsure)
+        for edge, (same, other, unsure) in spec.items()
+    }
+
+
+#: Nine bands that give 0.85 and 0.65: clean from 0.85 up, and no pair up to 0.65.
+PLAIN = {
+    0.55: (0, 4, 0),
+    0.60: (1, 5, 0),
+    0.65: (4, 6, 0),
+    0.70: (6, 6, 0),
+    0.75: (9, 5, 0),
+    0.80: (12, 4, 0),
+    0.85: (15, 1, 0),
+    0.90: (12, 0, 0),
+    0.95: (10, 0, 0),
+}
+
+
+def test_the_two_rough_values_come_from_the_bands_of_round_1() -> None:
+    rough = rough_values(bands(PLAIN), 0.55)
+
+    assert (rough.c_high, rough.c_low, rough.high_at_limit) == (0.85, 0.65, False)
+
+
+def test_one_label_that_is_not_same_is_allowed_above_c_high_and_two_are_not() -> None:
+    one = rough_values(bands(PLAIN | {0.80: (15, 1, 0)}), 0.55)
+    two = rough_values(bands(PLAIN | {0.85: (14, 2, 0)}), 0.55)
+
+    assert one.c_high == 0.80
+    assert (two.c_high, two.high_at_limit) == (0.90, False)
+
+
+def test_one_label_same_is_allowed_under_c_low_and_two_are_not() -> None:
+    one = rough_values(bands(PLAIN | {0.65: (1, 9, 0)}), 0.55)
+    two = rough_values(bands(PLAIN | {0.60: (2, 4, 0)}), 0.55)
+
+    assert one.c_low == 0.70
+    assert two.c_low == 0.60
+
+
+def test_a_band_with_unsure_only_fails_both_rules() -> None:
+    high = rough_values(bands(PLAIN | {0.85: (0, 0, 16)}), 0.55)
+    low = rough_values(bands(PLAIN | {0.60: (0, 0, 6)}), 0.55)
+    missing = rough_values(bands({edge: PLAIN[edge] for edge in PLAIN if edge != 0.60}), 0.55)
+
+    assert high.c_high == 0.90
+    assert low.c_low == 0.60
+    assert missing.c_low == 0.60
+    # An unsure label beside others is only left out.
+    assert rough_values(bands(PLAIN | {0.85: (15, 1, 9)}), 0.55).c_high == 0.85
+
+
+def test_c_high_is_never_above_090_and_the_values_say_when_that_is_the_limit() -> None:
+    top_fails = rough_values(bands(PLAIN | {0.95: (8, 2, 0)}), 0.55)
+    next_fails = rough_values(bands(PLAIN | {0.90: (10, 2, 0)}), 0.55)
+
+    assert (top_fails.c_high, top_fails.high_at_limit) == (0.90, True)
+    assert (next_fails.c_high, next_fails.high_at_limit) == (0.90, True)
+
+
+def test_with_no_band_under_it_c_low_is_the_floor() -> None:
+    rough = rough_values(bands(PLAIN | {0.55: (2, 2, 0)}), 0.55)
+
+    assert rough.c_low == 0.55
+
+
+def test_c_low_is_never_above_c_high_less_010() -> None:
+    clean = {edge: (0, 6, 0) for edge in (0.55, 0.60, 0.65, 0.70, 0.75, 0.80)}
+    rough = rough_values(bands(PLAIN | clean), 0.55)
+
+    # Every band under 0.85 passes the rule of c_low, which would give 0.85.
+    assert (rough.c_high, rough.c_low) == (0.85, 0.75)
+
+
+def test_the_bands_of_round_1_are_read_from_the_stratum_of_each_label() -> None:
+    entries = [
+        judged(0.86, "same", "band_0.85", 1),
+        judged(0.87, "story", "band_0.85", 1),
+        judged(0.62, "different", "band_0.60", 1),
+        # Not a band of round 1: the two other strata, and round 2.
+        judged(0.62, "same", "link", 1),
+        judged(0.91, "same", "same_channel", 1),
+        judged(0.88, "different", "high", 2),
+    ]
+
+    found = round1_bands(entries)
+
+    assert set(found) == {0.85, 0.60}
+    assert (found[0.85].same, found[0.85].story, found[0.60].different) == (1, 1, 1)
+
+
+# --------------------------------------------------------------------------- round 2
+
+ROUGH = RoughValues(c_high=0.85, c_low=0.65, high_at_limit=False)
+
+
+@pytest.mark.parametrize(
+    ("pair", "stratum"),
+    [
+        (made_pair(0.85), "high"),
+        (made_pair(0.9499), "high"),
+        (made_pair(0.90, link="exact_link"), "high"),
+        # From c_high + 0.10 on, and under c_high, a close pair is not in `high`.
+        (made_pair(0.95), None),
+        (made_pair(0.8499), None),
+        # `high` holds close pairs only.
+        (made_pair(0.90, gap=timedelta(hours=73)), None),
+        (made_pair(0.90, one_channel=True), None),
+        (made_pair(0.6499), "low_upper"),
+        (made_pair(0.60), "low_upper"),
+        (made_pair(0.5999), "low_lower"),
+        (made_pair(0.55), "low_lower"),
+        (made_pair(0.5499), None),
+        (made_pair(0.65), None),
+        # The two low strata: two channels and no link signal, at any gap.
+        (made_pair(0.62, link="github"), None),
+        (made_pair(0.62, one_channel=True), None),
+        (made_pair(0.62, gap=timedelta(days=9)), "low_upper"),
+    ],
+)
+def test_a_pair_of_round_2_is_in_the_stratum_that_fits(pair: Pair, stratum: str | None) -> None:
+    assert round2_stratum(pair, ROUGH, SETTINGS) == stratum
+
+
+def test_with_c_high_at_090_the_stratum_high_ends_at_one() -> None:
+    rough = RoughValues(c_high=0.90, c_low=0.60, high_at_limit=True)
+
+    assert round2_stratum(made_pair(1.0), rough, SETTINGS) == "high"
+    assert round2_stratum(made_pair(0.97), rough, SETTINGS) == "high"
+    # The low strata may reach under the floor of round 1.
+    assert round2_stratum(made_pair(0.52), rough, SETTINGS) == "low_lower"
+
+
+def test_round_2_asks_for_100_pairs_and_takes_them_by_its_own_sha256() -> None:
+    pairs = crowd(6000, seed=9)
+
+    drawn = {stratum.stratum: stratum for stratum in draw_round2(pairs, ROUGH, SETTINGS)}
+
+    assert [(name, len(found.taken)) for name, found in drawn.items()] == [
+        ("high", 60),
+        ("low_upper", 20),
+        ("low_lower", 20),
+    ]
+    high = [pair for pair in pairs if round2_stratum(pair, ROUGH, SETTINGS) == "high"]
+    assert (
+        list(drawn["high"].taken)
+        == sorted(high, key=lambda pair: sample_order("round2", pair.key))[:60]
+    )
+    assert drawn["high"].exist == len(high)
+    shuffled = pairs[:]
+    random.Random(2).shuffle(shuffled)
+    assert draw_round2(shuffled, ROUGH, SETTINGS) == draw_round2(pairs, ROUGH, SETTINGS)
+
+
+def test_a_labelled_pair_is_not_drawn_again() -> None:
+    pairs = crowd(6000, seed=9)
+    first = draw_round2(pairs, ROUGH, SETTINGS)
+    labelled = {pair.key for stratum in first for pair in stratum.taken}
+
+    second = draw_round2(pairs, ROUGH, SETTINGS, labelled)
+
+    again = {pair.key for stratum in second for pair in stratum.taken}
+    assert len(labelled) == 100
+    assert not labelled & again
+    assert [stratum.exist for stratum in second] == [
+        stratum.exist - len(stratum.taken) for stratum in first
+    ]
+
+
+def test_a_short_stratum_of_round_2_gives_all_it_has() -> None:
+    pairs = [made_pair(0.88, name=f"h{number}") for number in range(7)]
+
+    drawn = {stratum.stratum: stratum for stratum in draw_round2(pairs, ROUGH, SETTINGS)}
+
+    assert (drawn["high"].exist, len(drawn["high"].taken), drawn["high"].quota) == (7, 7, 60)
+    assert drawn["low_upper"].taken == ()
+
+
+def test_round_2_waits_for_every_label_of_round_1() -> None:
+    lines = [sample(number) for number in range(10)]
+    gold = [answer(line, "same") for line in lines[:7]]
+
+    assert round1_refusal([], gold) == (
+        "round 1 has no sample yet: run `cluster sample --round 1` first"
+    )
+    assert round1_refusal(lines, gold) == (
+        "3 pair(s) of round 1 have no label yet: run `cluster label` first"
+    )
+    assert round1_refusal(lines, [answer(line, "different") for line in lines]) is None
+    # A label of a pair that is in no sample of round 1 opens nothing and closes nothing.
+    assert round1_refusal(lines[:7], [*gold, answer(sample(99), "unsure")]) is None
+
+
+def test_round_2_stops_when_over_a_fifth_of_the_labels_of_round_1_are_unsure() -> None:
+    lines = [sample(number) for number in range(10)]
+
+    def labelled(unsure: int) -> list[dict[str, Any]]:
+        return [
+            answer(line, "unsure" if number < unsure else "same")
+            for number, line in enumerate(lines)
+        ]
+
+    assert round1_refusal(lines, labelled(2)) is None
+    assert round1_refusal(lines, labelled(3)) == (
+        "3 of the 10 labels of round 1 are unsure (30.0%), and the limit is 20%"
+    )
+    # The last line of a pair wins here too.
+    assert round1_refusal(lines, [*labelled(3), answer(lines[0], "same")]) is None
+
+
+# ------------------------------------------------------------------------ the proposals
+
+
+def test_the_proposal_for_t_high_is_c_high_when_all_high_labels_reach_the_rate() -> None:
+    high = [*labels_at(0.87, {"same": 30}), *labels_at(0.92, {"same": 27, "story": 3})]
+
+    proposal = propose_t_high(high, 0.85)
+
+    # 57 of 60 is 0.95.
+    assert proposal.value == 0.85
+    assert (proposal.behind.same, proposal.behind.judged) == (57, 60)
+    assert proposal.behind == proposal.every
+
+
+def test_the_proposal_is_005_higher_when_only_the_upper_half_reaches_the_rate() -> None:
+    high = [
+        *labels_at(0.87, {"same": 22, "different": 8}),
+        *labels_at(0.90, {"same": 10}),
+        *labels_at(0.93, {"same": 19, "story": 1}),
+    ]
+
+    proposal = propose_t_high(high, 0.85)
+
+    assert proposal.value == 0.90
+    assert (proposal.behind.same, proposal.behind.judged) == (29, 30)
+    assert (proposal.every.same, proposal.every.judged) == (51, 60)
+
+
+def test_there_is_no_proposal_when_neither_set_reaches_the_rate() -> None:
+    high = [*labels_at(0.87, {"same": 25, "story": 5}), *labels_at(0.92, {"same": 27, "story": 3})]
+
+    proposal = propose_t_high(high, 0.85)
+
+    assert proposal.value is None
+    assert (proposal.every.judged, proposal.upper.judged) == (60, 30)
+    assert propose_t_high([], 0.85).value is None
+
+
+def test_only_the_labels_of_the_stratum_high_count_for_t_high() -> None:
+    high = labels_at(0.88, {"same": 20})
+    round1 = [
+        judged(0.88, "different", "band_0.85", 1, name=f"old-{number}") for number in range(12)
+    ]
+    low = [judged(0.62, "different", "low_upper", 2, name=f"low-{number}") for number in range(9)]
+
+    proposal = propose_t_high([*round1, *high, *low], 0.85)
+
+    assert proposal.value == 0.85
+    assert (proposal.every.same, proposal.every.judged) == (20, 20)
+    # An unsure label is left out of the rate.
+    with_unsure = propose_t_high([*high, *labels_at(0.9, {"unsure": 6})], 0.85)
+    assert (with_unsure.value, with_unsure.every.unsure) == (0.85, 6)
+
+
+def band_line(edge: float, same: int, other: int) -> StudyLine:
+    return StudyLine(band_name(edge), 100, Tally(same=same, different=other), edge)
+
+
+def test_the_proposal_for_t_low_is_the_upper_edge_of_the_highest_clean_band() -> None:
+    lines = [
+        band_line(0.45, 0, 3),
+        band_line(0.50, 0, 4),
+        # No label: passed over.
+        band_line(0.55, 0, 0),
+        band_line(0.60, 1, 9),
+        band_line(0.65, 3, 7),
+        band_line(0.70, 0, 12),
+    ]
+
+    # 1 of 10 is 0.10, which passes. 3 of 10 does not, and the clean band above it does
+    # not count: every labelled band under the edge has to pass.
+    assert propose_t_low(lines) == (0.65, False)
+    assert propose_t_low(lines[:2]) == (0.55, False)
+
+
+def test_with_a_same_label_at_the_bottom_the_proposal_is_the_fallback() -> None:
+    lines = [band_line(0.45, 0, 0), band_line(0.50, 2, 2), band_line(0.55, 0, 6)]
+
+    assert propose_t_low(lines) == (0.50, True)
+    assert propose_t_low([band_line(0.45, 0, 0)]) == (None, False)
+    assert propose_t_low([]) == (None, False)
+
+
+# ------------------------------------------------------------------------- the tables
+
+
+def test_a_band_under_070_of_the_study_counts_pairs_with_no_link_only() -> None:
+    assert in_band_table(made_pair(0.62)) is True
+    assert in_band_table(made_pair(0.62, link="exact_link")) is False
+    assert in_band_table(made_pair(0.72, link="exact_link")) is True
+    assert in_band_table(made_pair(0.92, one_channel=True)) is False
+
+
+def test_the_band_table_counts_the_pairs_that_exist_and_their_labels() -> None:
+    pairs = [
+        *(made_pair(0.47, name=f"a{number}") for number in range(5)),
+        *(made_pair(0.62, name=f"b{number}") for number in range(4)),
+        made_pair(0.62, link="github", name="linked"),
+        made_pair(0.97, one_channel=True, name="one"),
+        made_pair(1.0, name="top"),
+        made_pair(0.44, name="under"),
+    ]
+    entries = [
+        judged(0.62, "same", "band_0.60", 1),
+        judged(0.62, "unsure", "band_0.60", 1),
+        judged(0.62, "different", "link", 1, link="github"),
+        judged(1.0, "story", "band_0.95", 1),
+    ]
+
+    lines = {line.name: line for line in band_lines(pairs, entries)}
+
+    assert list(lines) == [band_name(0.45 + 0.05 * step) for step in range(11)]
+    assert (lines["band_0.45"].exist, lines["band_0.45"].labels.labelled) == (5, 0)
+    assert (lines["band_0.60"].exist, lines["band_0.60"].edge) == (4, 0.60)
+    assert (lines["band_0.60"].labels.same, lines["band_0.60"].labels.unsure) == (1, 1)
+    assert (lines["band_0.95"].exist, lines["band_0.95"].labels.story) == (1, 1)
+    assert sum(line.exist for line in lines.values()) == 10
+
+
+def test_the_gap_lines_and_the_two_strata_have_lines_of_their_own() -> None:
+    pairs = [
+        made_pair(0.80, name="g1", gap=timedelta(hours=24)),
+        made_pair(0.80, name="g2", gap=timedelta(hours=25)),
+        made_pair(0.80, name="g3", gap=timedelta(hours=72)),
+        made_pair(0.80, name="g4", gap=timedelta(hours=73)),
+        made_pair(0.40, name="l1", link="exact_link"),
+        made_pair(0.69, name="l2", link="github"),
+        made_pair(0.80, name="s1", one_channel=True),
+        made_pair(0.69, name="s2", one_channel=True),
+    ]
+    entries = [
+        judged(0.80, "same", "band_0.80", 1, gap=timedelta(hours=80)),
+        judged(0.40, "story", "link", 1, link="exact_link"),
+        judged(0.91, "different", "same_channel", 1, one_channel=True),
+    ]
+
+    gaps = {line.name: line for line in gap_lines(pairs, entries)}
+    strata = {line.name: line for line in stratum_lines(pairs, entries)}
+
+    assert [(name, line.exist) for name, line in gaps.items()] == [
+        ("up to 24 hours", 1),
+        ("24 to 72 hours", 2),
+        ("over 72 hours", 1),
+    ]
+    assert gaps["over 72 hours"].labels.same == 1
+    assert [(name, line.exist) for name, line in strata.items()] == [
+        ("link", 2),
+        ("same_channel", 1),
+    ]
+    assert (strata["link"].labels.story, strata["same_channel"].labels.different) == (1, 1)
+
+
+# ---------------------------------------------------------------------- the candidates
+
+
+def scored(
+    stage: str,
+    *,
+    wrong: int = 0,
+    found: int = 8,
+    same: int = 10,
+    billed: str = "0.001",
+    failed: int = 0,
+    not_asked: int = 0,
+) -> CandidateScore:
+    """A candidate with the numbers of the set under the proposed `t_high` given by hand."""
+    return CandidateScore(
+        stage=stage,
+        model="some/model",
+        pairs=100,
+        failed=failed,
+        not_asked=not_asked,
+        calls=100,
+        billed_usd=Decimal(billed) * 100,
+        sets={
+            SET_ALL: SetScore(),
+            SET_UNDER: SetScore(yes=found + wrong, wrong_story=wrong, same=same, found=found),
+            SET_LINK: SetScore(),
+        },
+    )
+
+
+QWEN, DEEPSEEK, GEMINI, JEV = CANDIDATE_STAGES
+
+
+def test_the_candidates_are_asked_in_the_order_of_the_design_and_jev_is_last() -> None:
+    assert CANDIDATE_STAGES == (
+        "arbiter_probe_qwen37",
+        "arbiter_probe_deepseek41",
+        "arbiter_probe_gemini38",
+        "arbiter_probe_jev",
+    )
+    assert JEV == clusterer_module.JEV_STAGE
+
+
+def test_a_candidate_is_scored_by_counts_on_the_three_sets() -> None:
+    entries = [
+        judged(0.92, "same", "high", 2, name="p1"),
+        judged(0.80, "same", "band_0.80", 1, name="p2"),
+        judged(0.78, "story", "band_0.75", 1, name="p3"),
+        judged(0.72, "different", "band_0.70", 1, name="p4"),
+        judged(0.60, "same", "link", 1, name="p5", link="exact_link"),
+        judged(0.58, "different", "link", 1, name="p6", link="exact_link"),
+        judged(0.81, "unsure", "band_0.80", 1, name="p7"),
+        judged(0.77, "same", "band_0.75", 1, name="p8"),
+    ]
+    said = [True, True, True, False, False, True, True, None]
+    answers = {entry.pair.key: reply for entry, reply in zip(entries, said, strict=True)}
+
+    scores = score_answers(entries, answers, 0.85)
+
+    # The unsure pair and the pair with no answer are left out of every count.
+    everything = scores[SET_ALL]
+    assert (everything.yes, everything.wrong_story, everything.wrong_different) == (4, 1, 1)
+    assert (everything.same, everything.found, everything.wrong) == (3, 2, 2)
+    under = scores[SET_UNDER]
+    assert (under.yes, under.wrong_story, under.wrong_different) == (3, 1, 1)
+    assert (under.same, under.found) == (2, 1)
+    link = scores[SET_LINK]
+    assert (link.yes, link.wrong_different, link.same, link.found) == (1, 1, 1, 0)
+
+
+def test_the_proposal_is_the_candidate_with_the_fewest_wrong_merges() -> None:
+    candidates = [scored(QWEN, wrong=3, found=10), scored(DEEPSEEK, wrong=1, found=6)]
+
+    assert propose_candidate(candidates) == DEEPSEEK
+
+
+def test_on_a_tie_the_candidate_that_found_more_wins_and_then_the_cheaper_one() -> None:
+    more = [scored(QWEN, wrong=2, found=7), scored(DEEPSEEK, wrong=2, found=9)]
+    cheaper = [
+        scored(QWEN, wrong=2, found=9, billed="0.003"),
+        scored(GEMINI, wrong=2, found=9, billed="0.001"),
+        scored(DEEPSEEK, wrong=2, found=9, billed="0.002"),
+    ]
+
+    assert propose_candidate(more) == DEEPSEEK
+    assert propose_candidate(cheaper) == GEMINI
+
+
+def test_a_candidate_that_found_less_than_half_is_not_proposed() -> None:
+    candidates = [scored(QWEN, wrong=0, found=4, same=10), scored(DEEPSEEK, wrong=5, found=5)]
+
+    assert candidates[0].found_half is False
+    assert candidates[1].found_half is True
+    assert propose_candidate(candidates) == DEEPSEEK
+    assert propose_candidate(candidates[:1]) is None
+
+
+def test_a_candidate_that_is_not_measured_is_not_proposed() -> None:
+    failing = scored(QWEN, wrong=0, failed=11)
+    stopped = scored(GEMINI, wrong=0, not_asked=1)
+    fine = scored(DEEPSEEK, wrong=4, failed=10)
+
+    # Over 10% of the calls failed, or the ceiling stopped it before its last pair.
+    assert (failing.measured, stopped.measured, fine.measured) == (False, False, True)
+    assert propose_candidate([failing, stopped, fine]) == DEEPSEEK
+    assert propose_candidate([failing, stopped]) is None
+
+
+def test_jev_is_never_the_proposal() -> None:
+    candidates = [scored(QWEN, wrong=6, found=5), scored(JEV, wrong=0, found=10)]
+
+    assert propose_candidate(candidates) == QWEN
+    assert propose_candidate(candidates[1:]) is None
+
+
+def test_the_cost_of_a_call_is_the_billed_one_and_unknown_from_the_cache() -> None:
+    assert scored(QWEN, billed="0.0026").billed_per_call == Decimal("0.0026")
+    assert CandidateScore(stage=QWEN, model="m", pairs=10, from_cache=10).billed_per_call is None
+
+
+def test_the_four_candidate_stages_have_the_settings_of_the_design() -> None:
+    routing = Routing.load()
+    namer, judge = routing.stage("group_namer"), routing.stage("group_judge")
+
+    qwen, deepseek = routing.stage(QWEN), routing.stage(DEEPSEEK)
+    gemini, jev = routing.stage(GEMINI), routing.stage(JEV)
+
+    assert (qwen.model, qwen.provider_order) == ("qwen/qwen3.7-flash", ("Alibaba",))
+    assert replace(qwen, stage="group_namer") == namer
+    assert (deepseek.model, deepseek.provider_order) == (
+        "deepseek/deepseek-v4.1-flash",
+        ("DeepInfra",),
+    )
+    assert (
+        replace(deepseek, stage="group_namer", model=namer.model, provider_order=("Alibaba",))
+        == namer
+    )
+    assert replace(gemini, stage="group_judge") == judge
+    # Jev: the settings of the two Flash stages, with no provider and no reasoning key.
+    assert (jev.model, jev.provider_order, jev.reasoning) == ("typesafe/jev-router", (), None)
+    assert replace(jev, provider_order=("Alibaba",), reasoning=False) == replace(
+        qwen, stage=JEV, model="typesafe/jev-router"
+    )
+    # Its price row is the dearest of the table: a ceiling, and the file says so.
+    price = routing.prices["typesafe/jev-router"]
+    assert (price.input_per_mtok, price.output_per_mtok) == (Decimal("2.0"), Decimal("10.0"))
+    assert all(
+        row.input_per_mtok <= price.input_per_mtok and row.output_per_mtok <= price.output_per_mtok
+        for row in routing.prices.values()
+    )
+    written = clusterer_module.CLUSTERING_CONFIG.with_name("models.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert "A ceiling and not a price." in written
+    assert "Jev is a candidate to measure for `dedup_arbiter`" in written
+    # `dedup_arbiter` keeps its placeholder until the owner decides.
+    assert routing.stage("dedup_arbiter").model == "deepseek/deepseek-v4-flash-0731"
+
+
+# -------------------------------------------------------------------- the study, stored
+
+#: Round 1: three pairs in each band, one hundredth above its lower edge.
+ROUND1_SIMS = tuple(round(0.56 + 0.05 * step, 2) for step in range(9))
+#: Round 2: five pairs at each of the two `high` values, two at each of the two low ones.
+ROUND2_SIMS = {0.88: ("high", 5), 0.93: ("high", 5), 0.73: ("low_upper", 2), 0.68: ("low_lower", 2)}
+
+
+def labels_of_round1(similarity: float) -> tuple[str, str, str]:
+    """The three labels of one band: clean from 0.85, mixed under it, no pair under 0.75."""
+    if similarity >= 0.85:
+        return ("same", "same", "same")
+    if similarity >= 0.80:
+        return ("same", "story", "story")
+    if similarity >= 0.75:
+        return ("same", "different", "different")
+    return ("different", "different", "different")
+
+
+async def labelled_corpus(
+    session: AsyncSession, root: Path, *, rounds: Sequence[int] = (1, 2), unsure: int = 0
+) -> dict[str, str]:
+    """41 pairs of two channels with their sample files and their labels.
+
+    Returns the label of each pair by its two sentences joined with ``|``. The first
+    ``unsure`` pairs of round 1 get the label ``unsure`` instead of their own.
+    """
+    alpha = await add_channel(session, "alpha")
+    beta = await add_channel(session, "beta")
+    plan: list[tuple[float, int, str, str]] = []
+    for similarity in ROUND1_SIMS:
+        stratum = band_name(band_of(similarity))
+        plan.extend((similarity, 1, stratum, label) for label in labels_of_round1(similarity))
+    for similarity, (stratum, count) in ROUND2_SIMS.items():
+        label = "same" if stratum == "high" else "different"
+        plan.extend((similarity, 2, stratum, label) for _ in range(count))
+
+    truth: dict[str, str] = {}
+    facts: dict[str, tuple[int, str, str]] = {}
+    for number, (similarity, round_number, stratum, label) in enumerate(plan):
+        first, second = f"Сообщение {number} вышло.", f"Вышло сообщение {number}."
+        left, right = twins(2 * number, similarity)
+        await add_post(session, alpha, number + 1, (first, left), hours=number)
+        await add_post(session, beta, number + 1, (second, right), hours=number + 1)
+        if round_number == 1 and number < unsure:
+            label = "unsure"
+        truth[f"{first}|{second}"] = truth[f"{second}|{first}"] = label
+        facts[first] = facts[second] = (round_number, stratum, label)
+    await session.commit()
+
+    corpus = await read_corpus(session, LABEL)
+    by_round: dict[int, list[dict[str, Any]]] = {1: [], 2: []}
+    for pair in corpus_pairs(corpus, SETTINGS, floor=0.5):
+        round_number, stratum, label = facts[pair.a.sentence]
+        line = sample_line(
+            pair, corpus.posts, round_number=round_number, stratum=stratum, embedding_model=LABEL
+        )
+        by_round[round_number].append(line | {"label": label})
+    for round_number in rounds:
+        lines = by_round[round_number]
+        write_sample(
+            sample_path(round_number, root),
+            [{name: value for name, value in line.items() if name != "label"} for line in lines],
+        )
+        for line in lines:
+            append_gold(gold_path(root), answer(line, line["label"]))
+    return truth
+
+
+def study(
+    session: AsyncSession,
+    root: Path,
+    provider: FakeProvider | CachedProvider | None = None,
+    *,
+    max_usd: Decimal | None = None,
+) -> Study:
+    return Study(
+        session,
+        provider,
+        SETTINGS,
+        LABEL,
+        routing=Routing.load(),
+        arbiters=provider is not None,
+        max_usd=max_usd,
+        gold_file=gold_path(root),
+    )
+
+
+async def test_after_round_1_alone_the_study_ends_with_the_two_rough_values(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path, rounds=(1,))
+    before = await table_counts(committing_session)
+
+    report = await study(committing_session, tmp_path).run()
+
+    assert (report.labels, report.gone) == (27, 0)
+    assert report.rounds[1].labelled == 27
+    # Clean from 0.85 up. Under it no band has two `same`, so c_low meets its limit.
+    assert report.rough == RoughValues(c_high=0.85, c_low=0.75, high_at_limit=False)
+    assert report.high is None
+    assert (report.low, report.candidates) == ([], [])
+    assert report.rules == [(RULE_UNSURE, False)]
+    assert report.ok is True
+    lines = {line.name: line for line in report.bands}
+    assert (lines["band_0.80"].exist, lines["band_0.80"].labels.same) == (3, 1)
+    assert lines["band_0.80"].labels.story == 2
+    # The fourteen pairs of round 2 exist in the schema and carry no label yet.
+    assert (lines["band_0.85"].exist, lines["band_0.85"].labels.labelled) == (8, 3)
+    assert lines["band_0.45"].exist == 0
+    assert sum(line.exist for line in report.gaps) == 41
+    assert await table_counts(committing_session) == before
+
+
+async def test_a_label_whose_item_is_gone_is_counted_and_left_out_of_the_study(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path, rounds=(1,))
+    append_gold(gold_path(tmp_path), answer(sample(99, stratum="band_0.95"), "different"))
+    # The similarity of a line is not trusted: this one says 0.11 for a pair at 0.96.
+    top = max(read_gold(gold_path(tmp_path))[:27], key=lambda line: line["similarity"])
+    append_gold(gold_path(tmp_path), answer(top | {"similarity": 0.11}, "same"))
+
+    report = await study(committing_session, tmp_path).run()
+
+    assert (report.labels, report.gone) == (27, 1)
+    lines = {line.name: line for line in report.bands}
+    assert lines["band_0.95"].labels.same == 3
+    assert report.rough is not None
+    assert report.rough.c_high == 0.85
+
+
+async def test_the_study_proposes_the_two_thresholds_after_round_2(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path)
+
+    report = await study(committing_session, tmp_path).run()
+
+    assert (report.labels, report.rounds[1].labelled, report.rounds[2].labelled) == (41, 27, 14)
+    assert report.high is not None
+    assert report.high.value == 0.85
+    assert (report.high.behind.same, report.high.behind.judged) == (10, 10)
+    # Both rounds, close pairs from 0.85 to 0.95: three and three of round 1, ten of round 2.
+    assert (report.high_both_rounds.same, report.high_both_rounds.judged) == (16, 16)
+    assert [line.name for line in report.high_bands] == ["band_0.85", "band_0.90", "band_0.95"]
+    assert [line.labels.judged for line in report.high_bands] == [8, 8, 3]
+    # The bands up to 0.75 hold no `same`, and the band of 0.75 holds 1 of 3.
+    assert (report.t_low, report.t_low_is_fallback) == (0.75, False)
+    assert [low.value for low in report.low] == [0.50, 0.55, 0.60, 0.65, 0.70, 0.75]
+    assert [low.band.name for low in report.low if low.band] == [
+        "band_0.45",
+        "band_0.50",
+        "band_0.55",
+        "band_0.60",
+        "band_0.65",
+        "band_0.70",
+    ]
+    # Under 0.85: three pairs in each of six bands, and the four low pairs of round 2.
+    assert [low.to_arbiter for low in report.low] == [22, 22, 19, 16, 11, 6]
+    assert report.rules == [(RULE_UNSURE, False), (RULE_T_HIGH, False)]
+    assert report.candidates == []
+    assert report.ok is True
+
+
+async def test_the_arbiter_count_of_a_t_low_line_is_that_of_a_dry_run(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path)
+    report = await study(committing_session, tmp_path).run()
+    assert report.high is not None and report.high.value is not None
+
+    for low in report.low:
+        dry = await cluster_build(
+            committing_session, None, t_high=report.high.value, t_low=low.value
+        ).run(dry_run=True)
+        assert low.to_arbiter == dry.arbiter_sent + dry.link_sent
+
+
+async def test_too_many_unsure_labels_fire_a_stop_rule(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path, unsure=6)
+
+    report = await study(committing_session, tmp_path, Judges()).run()
+
+    # 6 of the 27 labels of round 1 are unsure: over a fifth.
+    assert report.rounds[1].unsure == 6
+    assert (RULE_UNSURE, True) in report.rules
+    assert report.ok is False
+    # No candidate is asked once a rule has fired.
+    assert report.candidates == []
+
+
+async def test_no_proposal_for_t_high_fires_a_stop_rule_and_asks_no_candidate(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path)
+    for line in read_gold(gold_path(tmp_path)):
+        if line["stratum"] == "high" and line["similarity"] > 0.9:
+            append_gold(gold_path(tmp_path), answer(line, "story"))
+    judges = Judges()
+
+    report = await study(committing_session, tmp_path, judges).run()
+
+    # All ten: 5 of 10. The upper five: 0 of 5.
+    assert report.high is not None
+    assert report.high.value is None
+    assert (report.high.every.same, report.high.upper.same) == (5, 0)
+    assert report.rules == [(RULE_UNSURE, False), (RULE_T_HIGH, True)]
+    assert (report.ok, report.low, report.candidates) == (False, [], [])
+    assert judges.calls == 0
+
+
+class Judges(FakeProvider):
+    """The four candidates. Each one answers a pair by its true label, in its own way.
+
+    ``ways`` gives a stage its way: ``right`` says "yes" to `same` only, ``eager`` also to
+    `story`, ``never`` says "no" to all, and ``broken`` fails every call.
+    """
+
+    def __init__(
+        self, truth: Mapping[str, str] | None = None, ways: Mapping[str, str] | None = None
+    ) -> None:
+        super().__init__()
+        self._truth = dict(truth or {})
+        self._ways = {QWEN: "eager", DEEPSEEK: "right", GEMINI: "never", JEV: "right"} | dict(
+            ways or {}
+        )
+
+    def asked_of(self, stage: str) -> int:
+        return sum(request.stage == stage for request in self.requests)
+
+    async def complete(self, request: LLMRequest) -> LLMResult:
+        self.requests.append(request)
+        way = self._ways[request.stage]
+        if way == "broken":
+            return self.result_for(request, FakeAnswer(content="", status="error", error="502"))
+        first, second = (block.splitlines()[1] for block in request.user.split("\n\n"))
+        label = self._truth[f"{first}|{second}"]
+        said = {"right": label == "same", "eager": label in ("same", "story"), "never": False}[way]
+        return self.result_for(request, FakeAnswer(content=json.dumps({"same": said})))
+
+
+async def test_each_candidate_answers_every_labelled_pair_and_one_is_proposed(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth)
+
+    report = await study(committing_session, tmp_path, judges).run()
+
+    assert [candidate.stage for candidate in report.candidates] == list(CANDIDATE_STAGES)
+    assert [judges.asked_of(stage) for stage in CANDIDATE_STAGES] == [41, 41, 41, 41]
+    by_stage = {candidate.stage: candidate for candidate in report.candidates}
+    assert all(candidate.measured for candidate in report.candidates)
+    # Under 0.85 the labels hold 2 `same`, 2 `story` and 18 `different`.
+    eager, right, never = (by_stage[stage].sets[SET_UNDER] for stage in (QWEN, DEEPSEEK, GEMINI))
+    assert (eager.yes, eager.wrong_story, eager.wrong_different, eager.found, eager.same) == (
+        4,
+        2,
+        0,
+        2,
+        2,
+    )
+    assert (right.yes, right.wrong, right.found, right.same) == (2, 0, 2, 2)
+    assert (never.yes, never.found, never.same) == (0, 0, 2)
+    everything = by_stage[DEEPSEEK].sets[SET_ALL]
+    assert (everything.yes, everything.found, everything.same, everything.wrong) == (21, 21, 21, 0)
+    # The candidate with the fewest wrong merges among those that found half.
+    assert by_stage[GEMINI].found_half is False
+    assert report.candidate == DEEPSEEK
+    assert report.rules == [
+        (RULE_UNSURE, False),
+        (RULE_T_HIGH, False),
+        (RULE_MEASURED, False),
+        (RULE_FOUND_HALF, False),
+    ]
+    assert report.ok is True
+    # Every call has its row, against item 1 of its pair.
+    logged = (
+        await committing_session.execute(
+            select(LLMCall.stage, func.count())
+            .where(LLMCall.ref_table == "news")
+            .group_by(LLMCall.stage)
+        )
+    ).all()
+    assert dict(tuple(row) for row in logged) == dict.fromkeys(CANDIDATE_STAGES, 41)
+    assert by_stage[QWEN].billed_per_call is not None
+    assert (
+        await committing_session.execute(select(func.count()).select_from(Cluster))
+    ).scalar_one() == 0
+
+
+async def test_the_candidates_get_the_prompt_of_the_build_in_the_order_of_the_build(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth)
+
+    await study(committing_session, tmp_path, judges).run()
+
+    first = [request for request in judges.requests if request.stage == QWEN]
+    last = [request for request in judges.requests if request.stage == JEV]
+    assert [request.user for request in first] == [request.user for request in last]
+    assert first[0].system == last[0].system
+    assert first[0].schema == ARBITER_SCHEMA
+    # Item 1 is the item of the earlier post: the post of alpha in every pair here.
+    assert all(request.user.splitlines()[1].startswith("Сообщение") for request in first)
+    # Jev is asked last.
+    assert [request.stage for request in judges.requests[-41:]] == [JEV] * 41
+
+
+async def test_a_pair_labelled_unsure_is_not_put_to_a_candidate(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path, unsure=3)
+    judges = Judges(truth)
+
+    report = await study(committing_session, tmp_path, judges).run()
+
+    # 3 of the 27 labels of round 1 are unsure: under a fifth, so the study goes on.
+    assert report.rounds[1].unsure == 3
+    assert [judges.asked_of(stage) for stage in CANDIDATE_STAGES] == [38, 38, 38, 38]
+    assert all(candidate.pairs == 38 for candidate in report.candidates)
+    assert report.ok is True
+
+
+async def test_a_second_study_asks_no_model(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth)
+    cached = CachedProvider(judges, routing=Routing.load(), root=tmp_path / "cache")
+    first = await study(committing_session, tmp_path, cached).run()
+
+    second = await study(committing_session, tmp_path, cached).run()
+
+    assert judges.calls == 4 * 41
+    assert second.candidate == first.candidate == DEEPSEEK
+    assert second.cost_usd == Decimal(0)
+    assert all(candidate.from_cache == 41 for candidate in second.candidates)
+    assert all(candidate.billed_per_call is None for candidate in second.candidates)
+
+
+async def test_no_candidate_but_jev_measured_fires_two_stop_rules(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth, {QWEN: "broken", DEEPSEEK: "broken", GEMINI: "broken"})
+
+    report = await study(committing_session, tmp_path, judges).run()
+
+    by_stage = {candidate.stage: candidate for candidate in report.candidates}
+    assert [by_stage[stage].measured for stage in CANDIDATE_STAGES] == [False, False, False, True]
+    assert by_stage[QWEN].failed == 41
+    # Jev answered every pair rightly, and it is never the proposal.
+    assert by_stage[JEV].sets[SET_UNDER].found == 2
+    assert report.candidate is None
+    assert (RULE_MEASURED, True) in report.rules
+    assert (RULE_FOUND_HALF, True) in report.rules
+    assert report.ok is False
+
+
+async def test_no_candidate_that_found_half_fires_a_stop_rule(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth, {QWEN: "never", DEEPSEEK: "never"})
+
+    report = await study(committing_session, tmp_path, judges).run()
+
+    assert report.candidate is None
+    assert (RULE_MEASURED, False) in report.rules
+    assert (RULE_FOUND_HALF, True) in report.rules
+    assert report.ok is False
+
+
+async def test_a_jev_the_ceiling_stops_is_not_measured_and_stops_nothing(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth)
+    # A call of Qwen costs $0.000056, of DeepSeek $0.000224 and of Gemini $0.0015 here.
+    # The three ask 123 pairs for $0.073, and the first chunk of Jev passes the ceiling.
+    ceiling = Decimal("0.074")
+
+    report = await study(committing_session, tmp_path, judges, max_usd=ceiling).run()
+
+    by_stage = {candidate.stage: candidate for candidate in report.candidates}
+    assert [judges.asked_of(stage) for stage in CANDIDATE_STAGES] == [41, 41, 41, 8]
+    assert (by_stage[JEV].not_asked, by_stage[JEV].measured) == (33, False)
+    assert report.budget_exceeded is True
+    assert report.candidate == DEEPSEEK
+    assert report.ok is True
+
+
+async def test_a_study_with_arbiters_needs_a_provider(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path)
+    build = Study(
+        committing_session, None, SETTINGS, LABEL, arbiters=True, gold_file=gold_path(tmp_path)
+    )
+
+    with pytest.raises(RuntimeError, match="needs a provider"):
+        await build.run()
+
+
+# ------------------------------------------------------------------- round 2, stored
+
+
+async def test_the_sample_of_round_2_is_drawn_where_round_1_points(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path, rounds=(1,))
+    before = await table_counts(committing_session)
+
+    report = await sample_round2(committing_session, SETTINGS, LABEL, root=tmp_path)
+
+    assert report.rough == RoughValues(c_high=0.85, c_low=0.75, high_at_limit=False)
+    taken = {stratum.stratum: (len(stratum.taken), stratum.exist) for stratum in report.drawn}
+    # `high`, 0.85 to 0.95: the ten pairs of round 2. The six of round 1 carry a label.
+    # The low strata: 0.70 to 0.75 and 0.65 to 0.70, two fresh pairs each.
+    assert taken == {"high": (10, 10), "low_upper": (2, 2), "low_lower": (2, 2)}
+    lines = _read_sample(sample_path(2, tmp_path))
+    assert len(lines) == 14
+    assert {line["round"] for line in lines} == {2}
+    assert sorted({line["similarity"] for line in lines}) == [0.68, 0.73, 0.88, 0.93]
+    labelled = {(line["a"], line["b"]) for line in read_gold(gold_path(tmp_path))}
+    assert not labelled & {(line["a"], line["b"]) for line in lines}
+    assert await table_counts(committing_session) == before
+
+    with pytest.raises(SampleExists):
+        await sample_round2(committing_session, SETTINGS, LABEL, root=tmp_path)
+
+
+def _read_sample(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+async def test_round_2_is_refused_with_an_open_pair_of_round_1_and_writes_nothing(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path, rounds=(1,))
+    kept = gold_path(tmp_path).read_text(encoding="utf-8").splitlines(keepends=True)
+    gold_path(tmp_path).write_text("".join(kept[:-2]), encoding="utf-8")
+
+    with pytest.raises(SampleRefused) as refused:
+        await sample_round2(committing_session, SETTINGS, LABEL, root=tmp_path)
+
+    assert str(refused.value) == "2 pair(s) of round 1 have no label yet: run `cluster label` first"
+    assert not sample_path(2, tmp_path).exists()
+
+
+async def test_round_2_is_refused_with_too_many_unsure_and_writes_nothing(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await labelled_corpus(committing_session, tmp_path, rounds=(1,), unsure=6)
+
+    with pytest.raises(SampleRefused) as refused:
+        await sample_round2(committing_session, SETTINGS, LABEL, root=tmp_path)
+
+    assert str(refused.value) == (
+        "6 of the 27 labels of round 1 are unsure (22.2%), and the limit is 20%"
+    )
+    assert not sample_path(2, tmp_path).exists()
+
+
+# ------------------------------------------------------------------ the two commands
+
+
+async def test_the_sample_command_of_round_2_prints_the_rough_values_and_the_strata(
+    committing_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    await labelled_corpus(committing_session, tmp_path, rounds=(1,))
+    run_commands_over(committing_session, monkeypatch, tmp_path)
+
+    assert await cmd_cluster_sample(None, 2) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        f"82 item(s) with a vector under {LABEL}, 0 without",
+        "c_high 0.85, c_low 0.75",
+        "high: 10 of 10, short of 60",
+        "low_upper: 2 of 2, short of 20",
+        "low_lower: 2 of 2, short of 20",
+        "",
+        f"14 pair(s) -> {tmp_path / 'pairs_round2.sample.jsonl'}",
+    ]
+
+
+async def test_the_study_command_prints_the_tables_and_exits_zero(
+    committing_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    run_commands_over(committing_session, monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "meshbowl.cli.build_llm_provider",
+        lambda routing, concurrency: (Judges(truth), _Transport()),
+    )
+
+    assert await cmd_cluster_study(None, True, None) == 0
+
+    output = capsys.readouterr().out
+    lines = output.splitlines()
+    assert lines[0] == (
+        f"labels: 41 pair(s) under {LABEL}; round 1: 27 with 0 unsure, round 2: 14 with 0 unsure"
+    )
+    counts = "band_0.80           3        3     1      2          0       0  "
+    assert f"{counts}1 of 3, 0.33 (0.06 to 0.79)" in lines
+    assert "band_0.45           0        0     0      0          0       0  no label" in lines
+    assert "a band under 0.70 counts pairs with no link signal only" in lines
+    assert "c_high 0.85, c_low 0.75" in lines
+    assert (
+        "t_high: the proposal is 0.85. High labels behind it: 10 of 10, 1.00 (0.72 to 1.00), "
+        "0 not same"
+    ) in lines
+    assert "t_low: the proposal is 0.75" in lines
+    assert "the calls of the weakest-pair check are not in these numbers" in lines
+    assert (
+        "  under the proposed t_high: 4 yes, wrong merges 2 story and 0 different; "
+        "found 2 of 2 same"
+    ) in lines
+    assert f"proposal among the candidates: {DEEPSEEK}" in lines
+    assert "  ok     at most 20% of the labels of a round are unsure" in lines
+    assert "FAILED" not in output
+    assert "confirmed" not in output
+
+
+async def test_the_study_command_exits_one_when_a_stop_rule_fires_and_builds_no_provider(
+    committing_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    await labelled_corpus(committing_session, tmp_path, rounds=(1,), unsure=6)
+    run_commands_over(committing_session, monkeypatch, tmp_path)
+
+    def no_provider(routing: Routing, concurrency: int) -> None:
+        raise AssertionError("a study without --arbiters must not build a provider")
+
+    monkeypatch.setattr("meshbowl.cli.build_llm_provider", no_provider)
+
+    assert await cmd_cluster_study(None, False, None) == 1
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "  FAILED at most 20% of the labels of a round are unsure" in lines
+    assert lines[-1] == "a stop rule fired: stop and report, do not tune"
+
+
+def test_the_parser_takes_the_options_of_cluster_study() -> None:
+    parser = build_parser()
+
+    bare = parser.parse_args(["cluster", "study"])
+    assert (bare.cluster_command, bare.schema, bare.arbiters, bare.max_usd) == (
+        "study",
+        None,
+        False,
+        None,
+    )
+    full = parser.parse_args(
+        ["cluster", "study", "--schema", "canon_v6", "--arbiters", "--max-usd", "1.5"]
+    )
+    assert (full.schema, full.arbiters, full.max_usd) == ("canon_v6", True, Decimal("1.5"))

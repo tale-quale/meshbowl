@@ -1,5 +1,70 @@
 # Changelog
 
+## 2026-10-11 — `cluster study`, the four candidate stages and round 2 of `cluster sample`
+
+ADR-165 and ADR-171. Design in `docs/epics/clustering.md`, "Round 2: 100 pairs" and "Step 3 —
+the study". No model was called. **The item stays open:** its two runs on `canon_v6` wait
+for the owner's labels of round 1, and one part of the report is not built (last point).
+
+- The skills `llm-evaluation` and `advanced-evaluation` were run before the work (ADR-176).
+  They changed nothing in the design. What they ask for is in it already: counts on the
+  same pairs for every candidate, wrong answers split by label, and every rate with its
+  labels and its interval. One fact went to `## Discovered`: a pair is read in one order
+  only.
+- **A rate** is printed as `57 of 60, 0.95 (0.86 to 0.98)`: the labels, the rate and the
+  95% Wilson interval. `unsure` is left out of a rate. No line says "confirmed".
+- **`c_high` and `c_low`** are computed from the labels of round 1 by the stratum each
+  label was drawn in. One label that is not `same` is allowed above `c_high`, and one
+  `same` under `c_low`. A band with `unsure` only fails both rules. `c_high` is at most
+  0.90, and the command says when that is the limit. `c_low` is at most `c_high` − 0.10.
+- **`cluster sample --round 2`** draws 60 close pairs from `c_high` to `c_high` + 0.10 and
+  two strata of 20 under `c_low`, from pairs with no label. It is refused with one line,
+  and writes nothing, while a pair of round 1 has no label, and when over 20% of the
+  labels of round 1 are `unsure`.
+- **`cluster study`** prints the band table from 0.45, the same counts by gap, the strata
+  `link` and `same_channel`, and the two rough values. After round 1 alone it ends there.
+  With labels of round 2 it adds the proposal for `t_high` from the `high` labels only,
+  the table for `t_low` with the pairs a build would send to the arbiter at each value,
+  and the proposal for `t_low`.
+- **Beside the proposal for `t_high`** the report counts the close pairs of both rounds in
+  the same range. The design says "all labels of both rounds in the same range". Close
+  pairs were taken because they are the pairs that merge with no check.
+- **`--arbiters`** asks the four candidates in the order of the design, Jev last. Each
+  answers every labelled pair that is not `unsure`, once, with the prompt of the build,
+  in chunks of 8. One dollar ceiling covers all four. No candidate is asked when a stop
+  rule has fired before: there is then no `t_high` to compare them under.
+- **Every call of a candidate has its `llm_calls` row**, with `ref_table='news'` and the id
+  of item 1, as every model call has (ADR-065). The design says the study "writes no
+  table". It writes no cluster and changes no setting. The dry run of `cluster build`
+  reads these rows for the cost of one call.
+- **The comparison** is counts on three sets: all labelled pairs, those under the proposed
+  `t_high`, and the stratum `link`. The proposal is the candidate with the fewest wrong
+  merges under `t_high` among those that found half of the `same` pairs there. Ties go to
+  the one that found more, then to the lower billed cost of a call. A candidate with over
+  10% failed calls, or one the ceiling stopped, is "not measured". Jev is never proposed.
+- **The four stop rules** are printed as `ok` or `FAILED`, and the exit code is 1 when one
+  fired.
+- `configs/models.yaml` has the four `arbiter_probe_*` stages and the price row of
+  `typesafe/jev-router`, with its comment: a ceiling and not a price. `dedup_arbiter` keeps
+  its placeholder, and the comment that names Jev above it stays.
+- The test that held "`--round 2` is refused until it is built" was replaced: round 2 is
+  built, and with no sample of round 1 it is refused with another line.
+- **Not built: the models that answered for Jev.** The design takes them from the `model`
+  field of the answers. `LLMResult.model` holds the model of the stage, and the provider
+  does not keep that field of the answer. So this needs a change of the LLM layer, which
+  the item does not list. It waits for the owner.
+
+Run on `canon_v6`, with no model and no write:
+
+- `cluster sample --schema canon_v6 --round 2` printed `120 pair(s) of round 1 have no
+  label yet: run `cluster label` first` and exited with 1.
+- `cluster study --schema canon_v6` ran once with no label, as a check of the command. It
+  printed the pairs that exist per band, the same numbers as the sample of round 1, and
+  5,174 and 2,055 pairs in the two bands under 0.55. With no label `c_high` is 0.90, at its
+  limit, and `c_low` is 0.55. These two values mean nothing before the labels.
+
+1,159 tests pass, 72 more than before, and 2 are deselected.
+
 ## 2026-10-11 — `cluster build`, and the two window columns leave `clusters`
 
 ADR-167 to ADR-170, ADR-173 and ADR-174. Design in `docs/epics/clustering.md`, "Step 2 — the

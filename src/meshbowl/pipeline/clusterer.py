@@ -1038,6 +1038,9 @@ class SampleReport:
     path: Path
     #: False when no pair was found: then no file was written.
     written: bool
+    #: Round 2 only: the two rough values, and the labels whose item is not in the schema.
+    rough: RoughValues | None = None
+    gone: int = 0
 
     @property
     def pairs(self) -> int:
@@ -1903,3 +1906,758 @@ class ClusterBuild:
             ]
         )
         await self._session.commit()
+
+
+# ---------------------------------------------------------------- rates and rough values
+
+#: The z of a 95% interval.
+_Z95 = 1.959963984540054
+
+#: The first band of the band table of the study.
+BAND_TABLE_FROM = 0.45
+#: Over this share of ``unsure`` labels in a round the work stops.
+UNSURE_LIMIT = 0.20
+#: The same rate the labels behind ``t_high`` must reach.
+T_HIGH_RATE = 0.95
+#: The same rate a band may have and still lie under ``t_low``.
+T_LOW_RATE = 0.10
+#: ``c_high`` is never above this.
+C_HIGH_MAX = 0.90
+#: The values the table for ``t_low`` has a line for.
+T_LOW_VALUES = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75)
+
+#: Round 2: each stratum and its number of pairs.
+ROUND2_QUOTAS: tuple[tuple[str, int], ...] = (("high", 60), ("low_upper", 20), ("low_lower", 20))
+
+#: The four candidates, in the order they are asked in. Jev is last.
+CANDIDATE_STAGES = (
+    "arbiter_probe_qwen37",
+    "arbiter_probe_deepseek41",
+    "arbiter_probe_gemini38",
+    "arbiter_probe_jev",
+)
+JEV_STAGE = "arbiter_probe_jev"
+#: A candidate with a larger share of failed calls is not measured.
+NOT_MEASURED_SHARE = 0.10
+
+
+def wilson(successes: int, total: int) -> tuple[float, float]:
+    """The 95% Wilson interval of a rate. With 57 of 60 it is 0.86 to 0.98."""
+    if total <= 0:
+        return (0.0, 1.0)
+    rate = successes / total
+    spread = _Z95 * _Z95 / total
+    centre = (rate + spread / 2) / (1 + spread)
+    half = _Z95 * ((rate * (1 - rate) / total + spread / (4 * total)) ** 0.5) / (1 + spread)
+    return (max(0.0, centre - half), min(1.0, centre + half))
+
+
+@dataclass(slots=True)
+class Tally:
+    """The labels of a set of pairs, by label."""
+
+    same: int = 0
+    story: int = 0
+    different: int = 0
+    unsure: int = 0
+
+    def add(self, label: str) -> None:
+        setattr(self, label, getattr(self, label) + 1)
+
+    @property
+    def labelled(self) -> int:
+        return self.same + self.story + self.different + self.unsure
+
+    @property
+    def judged(self) -> int:
+        """The labels other than ``unsure``: what a same rate is counted over."""
+        return self.same + self.story + self.different
+
+    @property
+    def rate(self) -> float | None:
+        return self.same / self.judged if self.judged else None
+
+    def shown(self) -> str:
+        """A rate is never printed alone: ``57 of 60, 0.95 (0.86 to 0.98)``."""
+        if not self.judged:
+            return "no label"
+        low, high = wilson(self.same, self.judged)
+        rate = self.same / self.judged
+        return f"{self.same} of {self.judged}, {rate:.2f} ({low:.2f} to {high:.2f})"
+
+
+def tally(labels: Iterable[str]) -> Tally:
+    counted = Tally()
+    for label in labels:
+        counted.add(label)
+    return counted
+
+
+@dataclass(frozen=True, slots=True)
+class Judged:
+    """A label of the gold file with the pair the schema has for it now."""
+
+    pair: Pair
+    label: str
+    round: int
+    stratum: str
+
+
+def judged_pairs(gold: Iterable[Mapping[str, Any]], space: Space) -> tuple[list[Judged], int]:
+    """The labels as one schema sees them, and how many were left out.
+
+    A label whose item is not in the schema is counted and left out. The similarity,
+    the gap and the signal of a pair come from the schema, never from the line.
+    """
+    places: dict[str, int] = {}
+    for place, item in enumerate(space.items):
+        places.setdefault(item.content_sha256, place)
+    found: list[Judged] = []
+    gone = 0
+    for key, line in last_answers(gold).items():
+        first, second = places.get(key[0]), places.get(key[1])
+        if first is None or second is None or first == second:
+            gone += 1
+            continue
+        spot = (first, second) if first < second else (second, first)
+        found.append(
+            Judged(
+                pair=space.pair(spot),
+                label=str(line["label"]),
+                round=int(line.get("round", 0)),
+                stratum=str(line.get("stratum", "")),
+            )
+        )
+    return found, gone
+
+
+@dataclass(frozen=True, slots=True)
+class RoughValues:
+    """The two rough values round 1 gives, which say where round 2 is drawn."""
+
+    c_high: float
+    c_low: float
+    #: True when ``band_0.90`` or ``band_0.95`` failed: 0.90 is then the limit, not a finding.
+    high_at_limit: bool
+
+
+def round1_bands(judged: Iterable[Judged]) -> dict[float, Tally]:
+    """The labels of the band strata of round 1, by the lower edge of the stratum."""
+    bands: dict[float, Tally] = {}
+    for entry in judged:
+        if entry.round == 1 and entry.stratum.startswith("band_"):
+            bands.setdefault(float(entry.stratum.removeprefix("band_")), Tally()).add(entry.label)
+    return bands
+
+
+def rough_values(bands: Mapping[float, Tally], floor: float) -> RoughValues:
+    """``c_high`` and ``c_low`` from the band strata of round 1.
+
+    A label ``unsure`` is left out of both, and a band with no other label fails both
+    rules.
+
+    - ``c_high``: the lower edge of the lowest band such that this band and every band
+      above it has at most one label that is not ``same``. Never above 0.90.
+    - ``c_low``: the upper edge of the highest band such that this band and every band
+      under it has at most one label ``same``. With no such band it is ``floor``. Never
+      above ``c_high`` - 0.10.
+    """
+    edges = [round(floor + BAND_WIDTH * step, 2) for step in range(40)]
+    edges = [edge for edge in edges if edge < 1.0]
+
+    def passes(edge: float, *, high: bool) -> bool:
+        band = bands.get(edge)
+        if band is None or not band.judged:
+            return False
+        return (band.judged - band.same if high else band.same) <= 1
+
+    found: float | None = None
+    for edge in reversed(edges):
+        if not passes(edge, high=True):
+            break
+        found = edge
+    at_limit = found is None or found > C_HIGH_MAX
+    c_high = C_HIGH_MAX if found is None or found > C_HIGH_MAX else found
+
+    c_low = floor
+    for edge in edges:
+        if not passes(edge, high=False):
+            break
+        c_low = round(edge + BAND_WIDTH, 2)
+    return RoughValues(
+        c_high=c_high, c_low=min(c_low, round(c_high - 0.10, 2)), high_at_limit=at_limit
+    )
+
+
+def round2_stratum(pair: Pair, rough: RoughValues, settings: ClusteringConfig) -> str | None:
+    """The stratum of round 2 that takes a pair, or none.
+
+    ``high`` holds close pairs only, from ``c_high`` to ``c_high`` + 0.10, and with
+    ``c_high`` at 0.90 it ends at 1.00. The two ``low`` strata hold pairs of two channels
+    with no link signal, and may reach under the floor of round 1.
+    """
+    similarity = pair.similarity
+    top = round(rough.c_high + 0.10, 2)
+    if is_close(pair, settings) and similarity >= rough.c_high and (similarity < top or top >= 1):
+        return "high"
+    if pair.one_channel or pair.signal.link is not None:
+        return None
+    middle, bottom = round(rough.c_low - 0.05, 2), round(rough.c_low - 0.10, 2)
+    if middle <= similarity < rough.c_low:
+        return "low_upper"
+    if bottom <= similarity < middle:
+        return "low_lower"
+    return None
+
+
+def draw_round2(
+    pairs: Iterable[Pair],
+    rough: RoughValues,
+    settings: ClusteringConfig,
+    labelled: Iterable[PairKey] = (),
+) -> list[Drawn]:
+    """The sample of round 2. A pair that carries a label already is left out."""
+    taken_before = set(labelled)
+    strata: dict[str, list[Pair]] = {name: [] for name, _quota in ROUND2_QUOTAS}
+    for pair in pairs:
+        stratum = round2_stratum(pair, rough, settings)
+        if stratum is not None and pair.key not in taken_before:
+            strata[stratum].append(pair)
+    name = round_name(2)
+    return [
+        Drawn(
+            stratum=stratum,
+            quota=quota,
+            exist=len(strata[stratum]),
+            taken=tuple(
+                sorted(strata[stratum], key=lambda pair: sample_order(name, pair.key))[:quota]
+            ),
+        )
+        for stratum, quota in ROUND2_QUOTAS
+    ]
+
+
+class SampleRefused(RuntimeError):
+    """A sample of round 2 that cannot be drawn yet. The message is the line to print."""
+
+
+def round1_refusal(
+    samples: Sequence[Mapping[str, Any]], gold: Iterable[Mapping[str, Any]]
+) -> str | None:
+    """Why round 2 cannot be drawn yet, or nothing.
+
+    ``samples`` are the lines of the sample file of round 1. Round 2 waits for a label on
+    every pair of it, and stops when more than 20% of those labels are ``unsure``.
+    """
+    if not samples:
+        return "round 1 has no sample yet: run `cluster sample --round 1` first"
+    answers = last_answers(gold)
+    labels = [str(answers[key]["label"]) for key in map(pair_key, samples) if key in answers]
+    left = len(samples) - len(labels)
+    if left:
+        return f"{left} pair(s) of round 1 have no label yet: run `cluster label` first"
+    unsure = labels.count("unsure")
+    if unsure > UNSURE_LIMIT * len(labels):
+        return (
+            f"{unsure} of the {len(labels)} labels of round 1 are unsure "
+            f"({unsure / len(labels):.1%}), and the limit is {UNSURE_LIMIT:.0%}"
+        )
+    return None
+
+
+async def sample_round2(
+    session: AsyncSession, settings: ClusteringConfig, label: str, *, root: Path | None = None
+) -> SampleReport:
+    """Draw the sample of round 2 from the schema and the labels of round 1.
+
+    Raises :class:`SampleExists` when the file is there, and :class:`SampleRefused` when
+    round 1 is not labelled yet or has too many ``unsure``. Nothing is written then.
+    """
+    path = sample_path(2, root)
+    if path.exists():
+        raise SampleExists(path)
+    first = sample_path(1, root)
+    samples = _read_lines(first, labelled=False) if first.exists() else []
+    gold = read_gold(gold_path(root))
+    refusal = round1_refusal(samples, gold)
+    if refusal is not None:
+        raise SampleRefused(refusal)
+
+    corpus = await read_corpus(session, label)
+    space = Space.of(corpus, settings)
+    judged, gone = judged_pairs(gold, space)
+    rough = rough_values(round1_bands(judged), settings.sample_floor)
+    drawn = draw_round2(
+        space.pairs(settings, floor=round(rough.c_low - 0.10, 2)),
+        rough,
+        settings,
+        last_answers(gold),
+    )
+    lines = [
+        sample_line(
+            pair, corpus.posts, round_number=2, stratum=stratum.stratum, embedding_model=label
+        )
+        for stratum in drawn
+        for pair in stratum.taken
+    ]
+    if lines:
+        write_sample(path, lines)
+    return SampleReport(
+        label=label,
+        items=len(corpus.items),
+        without_vector=corpus.without_vector,
+        drawn=tuple(drawn),
+        path=path,
+        written=bool(lines),
+        rough=rough,
+        gone=gone,
+    )
+
+
+# --------------------------------------------------------------------------- the study
+
+
+@dataclass(frozen=True, slots=True)
+class StudyLine:
+    """One line of a table of the study: a set of pairs, and the labels in it."""
+
+    name: str
+    #: The pairs of the schema in the set.
+    exist: int
+    labels: Tally
+    #: The lower edge, for a line that is a band.
+    edge: float | None = None
+
+
+def in_band_table(pair: Pair) -> bool:
+    """A pair the band table counts: two channels, and under 0.70 no link signal.
+
+    The same sets as the sample of round 1, so a band says the same thing in both.
+    """
+    return not pair.one_channel and (
+        pair.similarity >= LINK_STRATUM_UNDER or pair.signal.link is None
+    )
+
+
+def _lines(
+    names: Sequence[tuple[str, float | None]],
+    pairs: Iterable[Pair],
+    judged: Iterable[Judged],
+    of: Callable[[Pair], str | None],
+) -> list[StudyLine]:
+    exist = dict.fromkeys((name for name, _edge in names), 0)
+    labels = {name: Tally() for name, _edge in names}
+    for pair in pairs:
+        name = of(pair)
+        if name in exist:
+            exist[name] += 1
+    for entry in judged:
+        name = of(entry.pair)
+        if name in labels:
+            labels[name].add(entry.label)
+    return [StudyLine(name, exist[name], labels[name], edge) for name, edge in names]
+
+
+def band_lines(pairs: Sequence[Pair], judged: Sequence[Judged]) -> list[StudyLine]:
+    """One line per band from 0.45 to 1.00, for pairs of two channels."""
+    edges = [edge for edge in BAND_EDGES if edge >= BAND_TABLE_FROM]
+
+    def of(pair: Pair) -> str | None:
+        if not in_band_table(pair) or pair.similarity < BAND_TABLE_FROM:
+            return None
+        return band_name(band_of(pair.similarity))
+
+    return _lines([(band_name(edge), edge) for edge in edges], pairs, judged, of)
+
+
+GAP_NAMES = ("up to 24 hours", "24 to 72 hours", "over 72 hours")
+
+
+def gap_lines(pairs: Sequence[Pair], judged: Sequence[Judged]) -> list[StudyLine]:
+    """The pairs of the band table once more, by the gap between the two posts."""
+
+    def of(pair: Pair) -> str | None:
+        if not in_band_table(pair) or pair.similarity < BAND_TABLE_FROM:
+            return None
+        if pair.gap <= timedelta(hours=24):
+            return GAP_NAMES[0]
+        return GAP_NAMES[1] if pair.gap <= timedelta(hours=72) else GAP_NAMES[2]
+
+    return _lines([(name, None) for name in GAP_NAMES], pairs, judged, of)
+
+
+def stratum_lines(pairs: Sequence[Pair], judged: Sequence[Judged]) -> list[StudyLine]:
+    """The strata ``link`` and ``same_channel``, as round 1 defines them."""
+
+    def of(pair: Pair) -> str | None:
+        if pair.one_channel:
+            return "same_channel" if pair.similarity >= SAME_CHANNEL_FROM else None
+        linked = pair.signal.link is not None and pair.similarity < LINK_STRATUM_UNDER
+        return "link" if linked else None
+
+    return _lines([("link", None), ("same_channel", None)], pairs, judged, of)
+
+
+@dataclass(frozen=True, slots=True)
+class HighProposal:
+    """The proposal for ``t_high``, with the labels behind it."""
+
+    #: Nothing when no set of ``high`` labels reaches the rate: a stop rule then fires.
+    value: float | None
+    #: The labels the proposal rests on. With no proposal: every ``high`` label.
+    behind: Tally
+    #: Every label of the stratum ``high``, and those at ``c_high`` + 0.05 or more.
+    every: Tally
+    upper: Tally
+
+
+def propose_t_high(judged: Iterable[Judged], c_high: float) -> HighProposal:
+    """The proposal for ``t_high``, from the labels of the stratum ``high`` only.
+
+    They are fresh: round 1 chose where they were drawn, and no label of round 1 is
+    counted in. When the same rate of all of them is 0.95 or more, the proposal is
+    ``c_high``. If not, and the rate of those at ``c_high`` + 0.05 or more is 0.95 or
+    more, it is ``c_high`` + 0.05. If not, there is none.
+    """
+    high = [entry for entry in judged if entry.stratum == "high"]
+    step = round(c_high + 0.05, 2)
+    every = tally(entry.label for entry in high)
+    upper = tally(entry.label for entry in high if entry.pair.similarity >= step)
+    if every.rate is not None and every.rate >= T_HIGH_RATE:
+        return HighProposal(c_high, every, every, upper)
+    if upper.rate is not None and upper.rate >= T_HIGH_RATE:
+        return HighProposal(step, upper, every, upper)
+    return HighProposal(None, every, every, upper)
+
+
+def propose_t_low(bands: Sequence[StudyLine]) -> tuple[float | None, bool]:
+    """The proposal for ``t_low``, and whether it is the fallback.
+
+    The upper edge of the highest band such that this band, and every labelled band
+    under it, has a same rate of 0.10 or less. A band with no label is passed over. With
+    no such band the proposal is the lower edge of the lowest labelled band, and the
+    second value is true: real pairs exist at the bottom of what was labelled. With no
+    labelled band at all there is no proposal.
+    """
+    labelled = [line for line in bands if line.labels.judged and line.edge is not None]
+    if not labelled:
+        return None, False
+    value: float | None = None
+    for line in labelled:
+        rate, edge = line.labels.rate, line.edge
+        if rate is None or edge is None or rate > T_LOW_RATE:
+            break
+        value = round(edge + BAND_WIDTH, 2)
+    if value is None:
+        return labelled[0].edge, True
+    return value, False
+
+
+@dataclass(slots=True)
+class SetScore:
+    """What a candidate did on one set of labelled pairs. Counts, never rates."""
+
+    #: Its "yes" answers, and the wrong merges among them by the label of the pair.
+    yes: int = 0
+    wrong_story: int = 0
+    wrong_different: int = 0
+    #: The pairs labelled ``same`` it answered, and how many of them it said "yes" to.
+    same: int = 0
+    found: int = 0
+
+    @property
+    def wrong(self) -> int:
+        return self.wrong_story + self.wrong_different
+
+
+SET_ALL, SET_UNDER, SET_LINK = "all labelled pairs", "under the proposed t_high", "stratum link"
+
+
+def score_answers(
+    judged: Iterable[Judged], answers: Mapping[PairKey, bool | None], t_high: float
+) -> dict[str, SetScore]:
+    """The counts of one candidate on the three sets of the design.
+
+    A pair with no answer, and a pair labelled ``unsure``, is left out of every count.
+    """
+    scores = {name: SetScore() for name in (SET_ALL, SET_UNDER, SET_LINK)}
+    for entry in judged:
+        answer = answers.get(entry.pair.key)
+        if answer is None or entry.label == "unsure":
+            continue
+        sets = [SET_ALL]
+        if entry.pair.similarity < t_high:
+            sets.append(SET_UNDER)
+        if entry.stratum == "link":
+            sets.append(SET_LINK)
+        for name in sets:
+            score = scores[name]
+            score.yes += answer
+            score.same += entry.label == "same"
+            score.found += answer and entry.label == "same"
+            score.wrong_story += answer and entry.label == "story"
+            score.wrong_different += answer and entry.label == "different"
+    return scores
+
+
+@dataclass(slots=True)
+class CandidateScore:
+    """One candidate of the study."""
+
+    stage: str
+    model: str
+    #: The pairs it was to answer, and those that got no answer.
+    pairs: int = 0
+    failed: int = 0
+    not_asked: int = 0
+    #: Calls that reached the model, and answers that came from the cache.
+    calls: int = 0
+    from_cache: int = 0
+    cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    billed_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    sets: dict[str, SetScore] = field(default_factory=dict)
+
+    @property
+    def measured(self) -> bool:
+        """False when the ceiling stopped it, or when over 10% of its calls failed."""
+        asked = self.pairs - self.not_asked
+        return not self.not_asked and self.failed <= NOT_MEASURED_SHARE * asked
+
+    @property
+    def billed_per_call(self) -> Decimal | None:
+        """The cost of one call as billed. Nothing when every answer came from the cache."""
+        return self.billed_usd / self.calls if self.calls else None
+
+    @property
+    def found_half(self) -> bool:
+        """It found at least half of the pairs labelled ``same`` under the proposed ``t_high``."""
+        under = self.sets[SET_UNDER]
+        return 2 * under.found >= under.same
+
+
+def propose_candidate(candidates: Sequence[CandidateScore]) -> str | None:
+    """The proposal among the candidates, or nothing.
+
+    Among those that are measured, are not Jev, and found at least half of the pairs
+    labelled ``same`` under the proposed ``t_high``: the one with the fewest wrong merges
+    there, as a count. On a tie the one that found more, then the one with the lower
+    billed cost of a call.
+    """
+    able = [
+        candidate
+        for candidate in candidates
+        if candidate.stage != JEV_STAGE and candidate.measured and candidate.found_half
+    ]
+    if not able:
+        return None
+    best = min(
+        able,
+        key=lambda candidate: (
+            candidate.sets[SET_UNDER].wrong,
+            -candidate.sets[SET_UNDER].found,
+            candidate.billed_per_call or Decimal(0),
+        ),
+    )
+    return best.stage
+
+
+@dataclass(frozen=True, slots=True)
+class LowLine:
+    """One line of the table for ``t_low``."""
+
+    value: float
+    #: The band just under the value.
+    band: StudyLine | None
+    #: The pairs the table of the build sends to the arbiter with this value.
+    to_arbiter: int
+
+
+@dataclass(slots=True)
+class StudyReport:
+    """What ``cluster study`` found. It writes no cluster and changes no setting."""
+
+    label: str
+    labels: int = 0
+    gone: int = 0
+    #: The labels of each round.
+    rounds: dict[int, Tally] = field(default_factory=dict)
+    bands: list[StudyLine] = field(default_factory=list)
+    gaps: list[StudyLine] = field(default_factory=list)
+    strata: list[StudyLine] = field(default_factory=list)
+    rough: RoughValues | None = None
+    #: Everything below is empty after round 1 alone: the report ends with the two values.
+    high: HighProposal | None = None
+    #: Close pairs of both rounds in the range the proposal rests on, for information.
+    high_both_rounds: Tally = field(default_factory=Tally)
+    #: The bands from the proposal up, counted on close pairs of both rounds.
+    high_bands: list[StudyLine] = field(default_factory=list)
+    low: list[LowLine] = field(default_factory=list)
+    t_low: float | None = None
+    t_low_is_fallback: bool = False
+    candidates: list[CandidateScore] = field(default_factory=list)
+    candidate: str | None = None
+    #: Each stop rule that was checked, and whether it fired.
+    rules: list[tuple[str, bool]] = field(default_factory=list)
+    cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    billed: BilledCheck = field(default_factory=BilledCheck)
+    budget_exceeded: bool = False
+
+    @property
+    def ok(self) -> bool:
+        """False when a stop rule fired: stop and report, do not tune."""
+        return not any(fired for _rule, fired in self.rules)
+
+
+RULE_UNSURE = "at most 20% of the labels of a round are unsure"
+RULE_T_HIGH = "there is a proposal for t_high"
+RULE_FOUND_HALF = "a candidate other than Jev found half of the pairs labelled same"
+RULE_MEASURED = "a candidate other than Jev is measured"
+
+
+class Study:
+    """Runs one study: read the labels and the schema, compute, and ask when told to.
+
+    With ``arbiters`` each candidate answers every labelled pair that is not ``unsure``,
+    once, with the prompt of the build. The calls go through the provider the command
+    wraps in the cache, get an ``llm_calls`` row each, and count against one dollar
+    ceiling. Jev is asked last, so the ceiling stops it first. No candidate is asked when
+    a stop rule has fired before: there is then no ``t_high`` to compare them under.
+    """
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        provider: LLMProvider | None,
+        config: ClusteringConfig,
+        embedder_label: str,
+        *,
+        routing: Routing | None = None,
+        arbiters: bool = False,
+        max_usd: Decimal | None = None,
+        gold_file: Path | None = None,
+        concurrency: int = DEFAULT_CONCURRENCY,
+    ) -> None:
+        self._session = session
+        self._provider = provider
+        self._config = config
+        self._label = embedder_label
+        self._routing = routing or Routing.load()
+        self._arbiters = arbiters
+        self._budget = CostBudget.from_routing(self._routing, max_usd)
+        self._gold_file = gold_file
+        self._concurrency = max(1, concurrency)
+
+    async def run(self) -> StudyReport:
+        gold = read_gold(self._gold_file or gold_path())
+        corpus = await read_corpus(self._session, self._label)
+        space = Space.of(corpus, self._config)
+        judged, gone = judged_pairs(gold, space)
+        pairs = space.pairs(self._config, floor=BAND_TABLE_FROM)
+
+        report = StudyReport(label=self._label, labels=len(judged), gone=gone)
+        for entry in judged:
+            report.rounds.setdefault(entry.round, Tally()).add(entry.label)
+        report.bands = band_lines(pairs, judged)
+        report.gaps = gap_lines(pairs, judged)
+        report.strata = stratum_lines(pairs, judged)
+        report.rough = rough_values(round1_bands(judged), self._config.sample_floor)
+        too_unsure = any(
+            found.unsure > UNSURE_LIMIT * found.labelled for found in report.rounds.values()
+        )
+        report.rules.append((RULE_UNSURE, too_unsure))
+        if not any(entry.stratum == "high" for entry in judged):
+            # After round 1 alone the report ends here, with the two rough values.
+            return report
+
+        report.high = propose_t_high(judged, report.rough.c_high)
+        report.rules.append((RULE_T_HIGH, report.high.value is None))
+        report.t_low, report.t_low_is_fallback = propose_t_low(report.bands)
+        if report.high.value is None:
+            return report
+        t_high = report.high.value
+        self._beside_the_proposal(report, judged, t_high)
+        for value in T_LOW_VALUES:
+            plan = plan_pairs(space.pairs(self._config, floor=value), t_high, value, self._config)
+            under = round(value - BAND_WIDTH, 2)
+            band = next((line for line in report.bands if line.edge == under), None)
+            report.low.append(LowLine(value, band, len(plan.to_arbiter)))
+
+        if self._arbiters and report.ok:
+            await self._ask_candidates(space, judged, t_high, report)
+        return report
+
+    def _beside_the_proposal(
+        self, report: StudyReport, judged: Sequence[Judged], t_high: float
+    ) -> None:
+        """For information: close pairs of both rounds from the proposal up."""
+        assert report.rough is not None
+        top = round(report.rough.c_high + 0.10, 2)
+        close = [entry for entry in judged if is_close(entry.pair, self._config)]
+        report.high_both_rounds = tally(
+            entry.label
+            for entry in close
+            if entry.pair.similarity >= t_high and (entry.pair.similarity < top or top >= 1)
+        )
+        for edge in (edge for edge in BAND_EDGES if edge >= t_high):
+            found = tally(entry.label for entry in close if band_of(entry.pair.similarity) == edge)
+            report.high_bands.append(StudyLine(band_name(edge), 0, found, edge))
+
+    async def _ask_candidates(
+        self, space: Space, judged: Sequence[Judged], t_high: float, report: StudyReport
+    ) -> None:
+        if self._provider is None:
+            raise RuntimeError("a study with --arbiters needs a provider")
+        asked = sorted(
+            (entry.pair for entry in judged if entry.label != "unsure"), key=strongest_first
+        )
+        for stage_name in CANDIDATE_STAGES:
+            stage = self._routing.stage(stage_name)
+            candidate = CandidateScore(stage=stage.stage, model=stage.model, pairs=len(asked))
+            answers: dict[PairKey, bool | None] = {}
+            for chunk in batched(asked, self._concurrency):
+                if report.budget_exceeded:
+                    candidate.not_asked += len(chunk)
+                    continue
+                results = await self._provider.complete_many(
+                    [arbiter_request(pair, space.posts, stage.stage) for pair in chunk]
+                )
+                for pair, result in zip(chunk, results, strict=True):
+                    answers[pair.key] = await self._account(space, pair, result, candidate, report)
+                await self._session.commit()
+            candidate.sets = score_answers(judged, answers, t_high)
+            report.candidates.append(candidate)
+
+        others = [found for found in report.candidates if found.stage != JEV_STAGE]
+        measured = [found for found in others if found.measured]
+        report.rules.append((RULE_MEASURED, not measured))
+        report.rules.append((RULE_FOUND_HALF, not any(found.found_half for found in measured)))
+        report.candidate = propose_candidate(report.candidates)
+
+    async def _account(
+        self,
+        space: Space,
+        pair: Pair,
+        result: LLMResult,
+        candidate: CandidateScore,
+        report: StudyReport,
+    ) -> bool | None:
+        """Log one call against item 1 of its pair, charge it, and read its answer."""
+        first, _second = arbiter_items(pair, space.posts)
+        await record_calls(self._session, [result], "news", first.id)
+        try:
+            self._budget.charge(result.cost_usd)
+        except BudgetExceeded as exc:
+            report.budget_exceeded = True
+            log.warning("study_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
+        report.cost_usd = self._budget.spent
+        report.billed.add(result)
+        candidate.cost_usd += result.cost_usd
+        if result.from_cache:
+            candidate.from_cache += 1
+        else:
+            candidate.calls += 1
+            candidate.billed_usd += result.billed_usd or Decimal(0)
+        answer = read_arbiter(result.content) if result.ok else None
+        if answer is None:
+            candidate.failed += 1
+        return answer

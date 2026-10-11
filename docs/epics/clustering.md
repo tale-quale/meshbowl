@@ -9,8 +9,10 @@ holds the objections of the review and their outcome.
 **Built, 2026-10-11:** steps 1 and 2 of the work. Step 1: the signals, the settings file,
 `cluster sample --round 1` and `cluster label`; the sample of round 1 is in
 `eval/gold/pairs_round1.sample.jsonl`. Step 2: `cluster build` and migration `0013`; the
-build was not run on the corpus. The study and round 2 are not built. `CHANGELOG.md` says
-what the code does where this file names no rule.
+build was not run on the corpus. Step 3: `cluster study`, `cluster sample --round 2` and
+the four candidate stages; neither was run on the corpus, as round 1 has no label yet.
+One part of step 3 is open: the report does not name the models that answered for Jev.
+`CHANGELOG.md` says what the code does where this file names no rule.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
 vectors come from the local embedding model (`embedder.md`). The ranker of phase 5 is not
