@@ -39,6 +39,7 @@ from meshbowl.pipeline.canon import (
     write_export,
 )
 from meshbowl.pipeline.clusterer import (
+    JEV_STAGE,
     STOP_NO,
     STOP_NO_ANSWER,
     STOP_ONE_POST,
@@ -1030,6 +1031,9 @@ def _print_candidates(report: StudyReport) -> None:
                 f"  {name}: {score.yes} yes, wrong merges {score.wrong_story} story and "
                 f"{score.wrong_different} different; found {score.found} of {score.same} same"
             )
+        if candidate.stage == JEV_STAGE:
+            # A router picks a model for each request, so the report names them (ADR-177).
+            print(f"  models that answered: {candidate.models_shown}")
     if report.candidate is None:
         print("proposal among the candidates: none")
     else:

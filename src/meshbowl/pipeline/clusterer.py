@@ -2416,6 +2416,20 @@ class CandidateScore:
     cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
     billed_usd: Decimal = field(default_factory=lambda: Decimal(0))
     sets: dict[str, SetScore] = field(default_factory=dict)
+    #: The models that answered, each with the number of its answers, and the answers
+    #: that name none (ADR-177). A failed call is in neither.
+    answered: dict[str, int] = field(default_factory=dict)
+    unnamed: int = 0
+
+    @property
+    def models_shown(self) -> str:
+        """``model-a (130), model-b (87); 2 answers name none``: the largest count first."""
+        names = sorted(self.answered.items(), key=lambda found: (-found[1], found[0]))
+        shown = ", ".join(f"{name} ({count})" for name, count in names) or "none named"
+        if self.unnamed:
+            noun = "answer names" if self.unnamed == 1 else "answers name"
+            shown += f"; {self.unnamed} {noun} none"
+        return shown
 
     @property
     def measured(self) -> bool:
@@ -2660,4 +2674,9 @@ class Study:
         answer = read_arbiter(result.content) if result.ok else None
         if answer is None:
             candidate.failed += 1
+        elif result.answered_model:
+            name = result.answered_model
+            candidate.answered[name] = candidate.answered.get(name, 0) + 1
+        else:
+            candidate.unnamed += 1
         return answer

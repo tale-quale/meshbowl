@@ -183,6 +183,9 @@ class FakeAnswer:
 
     ``paid_attempts`` is how many attempts ``usage`` and the bill are summed over. Left
     out, the reply is one answer.
+
+    ``answered_model`` is the ``model`` field of the answer (ADR-177). Left out, the
+    answer names none.
     """
 
     content: str = "{}"
@@ -194,6 +197,7 @@ class FakeAnswer:
     billed_usd: Decimal | None = None
     unbilled: bool = False
     paid_attempts: int = 1
+    answered_model: str | None = None
 
 
 class FakeProvider:
@@ -261,6 +265,7 @@ class FakeProvider:
             error=answer.error,
             billed_usd=None if answer.unbilled else billed,
             paid_attempts=answer.paid_attempts,
+            answered_model=answer.answered_model,
         )
 
     async def complete_many(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:

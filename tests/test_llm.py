@@ -696,6 +696,91 @@ async def test_an_answer_that_names_no_provider_keeps_the_earlier_name(routing: 
     assert result.paid_attempts == 2
 
 
+async def _answered_after(routing: Routing, *envelopes: dict[str, Any]) -> LLMResult:
+    """The result of one call whose attempts got these answers, in this order."""
+    replies = [httpx.Response(200, json=envelope) for envelope in envelopes]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(make_request())
+
+    assert replies == []
+    return result
+
+
+async def test_a_result_keeps_the_model_that_answered_beside_the_model_of_the_stage(
+    routing: Routing,
+) -> None:
+    """A router picks a model for each request, and the answer names it (ADR-177)."""
+    result = await _answered_after(routing, _envelope(ANSWER, model="vendor/picked-model"))
+
+    assert result.answered_model == "vendor/picked-model"
+    # The model of the stage stays the key of the price table and of `llm_calls`.
+    assert result.model == routing.stage(CANONICALIZER).model
+    assert result.cost_usd == routing.price(result.model, result.usage)
+
+
+async def test_an_answer_that_names_no_model_gives_none(routing: Routing) -> None:
+    named_nothing = await _answered_after(routing, _envelope(ANSWER))
+    named_blank = await _answered_after(routing, _envelope(ANSWER, model=""))
+
+    assert named_nothing.answered_model is None
+    assert named_blank.answered_model is None
+    assert named_nothing.status == "ok"
+
+
+async def test_the_model_that_answered_is_kept_across_a_retry(routing: Routing) -> None:
+    """An attempt that names no model does not erase the name an earlier one gave."""
+    kept = await _answered_after(
+        routing, _envelope("not json", model="vendor/first"), _envelope(ANSWER)
+    )
+    replaced = await _answered_after(
+        routing,
+        _envelope("not json", model="vendor/first"),
+        _envelope(ANSWER, model="vendor/second"),
+    )
+
+    assert (kept.answered_model, kept.status, kept.paid_attempts) == ("vendor/first", "ok", 2)
+    assert replaced.answered_model == "vendor/second"
+
+
+async def test_a_hit_gives_the_model_that_answered_back(routing: Routing, cache_root: Path) -> None:
+    inner = FakeProvider(
+        FakeAnswer(content=ANSWER, answered_model="vendor/picked-model"), routing=routing
+    )
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+
+    first = await provider.complete(make_request())
+    hit = await provider.complete(make_request())
+
+    assert first.answered_model == "vendor/picked-model"
+    assert (hit.from_cache, hit.answered_model) == (True, "vendor/picked-model")
+    assert hit.model == first.model
+    assert inner.calls == 1
+
+
+async def test_a_cache_file_from_before_is_still_a_hit_and_names_no_model(
+    routing: Routing, cache_root: Path
+) -> None:
+    """The cache version did not change: an old file is still a right answer (ADR-177)."""
+    inner = FakeProvider(
+        FakeAnswer(content=ANSWER, answered_model="vendor/picked"), routing=routing
+    )
+    provider = CachedProvider(inner, routing=routing, root=cache_root)
+    await provider.complete(make_request())
+    path = provider.path(make_request())
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    del stored["answered_model"]
+    path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    hit = await provider.complete(make_request())
+
+    assert (hit.from_cache, hit.answered_model, hit.content) == (True, None, ANSWER)
+    assert inner.calls == 1
+
+
 async def test_an_answer_with_no_tokens_names_the_call(routing: Routing) -> None:
     """The provider is the one of the content, not the one of the tokens (ADR-154)."""
     unpaid = _envelope(ANSWER)
@@ -944,7 +1029,7 @@ async def test_a_hit_bills_nothing(routing: Routing, cache_root: Path) -> None:
     assert hit.from_cache is True
     assert hit.billed_usd == Decimal(0)
     stored = json.loads(provider.path(make_request()).read_text(encoding="utf-8"))
-    assert set(stored) == {"v", "content", "model", "provider", "usage"}
+    assert set(stored) == {"v", "content", "model", "provider", "answered_model", "usage"}
 
 
 async def test_a_hit_made_no_request(routing: Routing, cache_root: Path) -> None:
@@ -962,7 +1047,7 @@ async def test_a_hit_made_no_request(routing: Routing, cache_root: Path) -> None
     assert hit.usage == summed
     assert provider.cold_cost([hit]) == first.cost_usd
     stored = json.loads(provider.path(make_request()).read_text(encoding="utf-8"))
-    assert set(stored) == {"v", "content", "model", "provider", "usage"}
+    assert set(stored) == {"v", "content", "model", "provider", "answered_model", "usage"}
 
 
 async def test_the_cache_file_is_sharded_by_the_first_two_characters(
@@ -1292,11 +1377,13 @@ def _envelope(
     completion: int = 200,
     cost: float | None = None,
     provider: str | None = "DeepInfra",
+    model: str | None = None,
 ) -> dict[str, Any]:
     """An OpenRouter chat-completions response, trimmed to what we read.
 
     ``cost`` is what OpenRouter billed. Left out, the answer carries no bill. With
-    ``provider=None`` the answer names no provider.
+    ``provider=None`` the answer names no provider. ``model`` is the model that
+    answered; left out, the answer names none.
     """
     usage: dict[str, Any] = {"prompt_tokens": prompt, "completion_tokens": completion}
     if cost is not None:
@@ -1307,6 +1394,8 @@ def _envelope(
     }
     if provider is not None:
         envelope["provider"] = provider
+    if model is not None:
+        envelope["model"] = model
     return envelope
 
 

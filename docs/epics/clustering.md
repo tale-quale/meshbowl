@@ -11,8 +11,7 @@ holds the objections of the review and their outcome.
 `eval/gold/pairs_round1.sample.jsonl`. Step 2: `cluster build` and migration `0013`; the
 build was not run on the corpus. Step 3: `cluster study`, `cluster sample --round 2` and
 the four candidate stages; neither was run on the corpus, as round 1 has no label yet.
-One part of step 3 is designed and not built: the line that names the models that answered
-for Jev (ADR-177).
+The line that names the models that answered for Jev is built too (ADR-177).
 `CHANGELOG.md` says what the code does where this file names no rule.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their

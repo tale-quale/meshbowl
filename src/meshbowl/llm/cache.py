@@ -108,6 +108,7 @@ class CachedProvider:
                 usage=stored.usage,
                 model=stored.model,
                 provider=stored.provider,
+                answered_model=stored.answered_model,
                 # Measured on the file read, not replayed from the original call.
                 latency_ms=int((time.monotonic() - started) * 1000),
                 from_cache=True,
@@ -174,13 +175,21 @@ def cache_path(root: Path, key: str) -> Path:
 class _Stored:
     """One cache file, after it has been read back and found intact."""
 
-    __slots__ = ("content", "model", "provider", "usage")
+    __slots__ = ("answered_model", "content", "model", "provider", "usage")
 
-    def __init__(self, content: str, usage: LLMUsage, model: str, provider: str | None) -> None:
+    def __init__(
+        self,
+        content: str,
+        usage: LLMUsage,
+        model: str,
+        provider: str | None,
+        answered_model: str | None = None,
+    ) -> None:
         self.content = content
         self.usage = usage
         self.model = model
         self.provider = provider
+        self.answered_model = answered_model
 
 
 def _read(path: Path, request: LLMRequest) -> _Stored | None:
@@ -201,6 +210,7 @@ def _read(path: Path, request: LLMRequest) -> _Stored | None:
     try:
         content = raw["content"]
         usage = raw["usage"]
+        answered = raw.get("answered_model")
         stored = _Stored(
             content=str(content),
             usage=LLMUsage(
@@ -210,6 +220,9 @@ def _read(path: Path, request: LLMRequest) -> _Stored | None:
             ),
             model=str(raw["model"]),
             provider=raw["provider"] if raw["provider"] is None else str(raw["provider"]),
+            # A file from before ADR-177 has no such key: it is still a hit, and it
+            # names no model that answered.
+            answered_model=None if answered is None else str(answered),
         )
     except (KeyError, TypeError, ValueError) as exc:
         log.warning("llm_cache_malformed", path=str(path), error=str(exc))
@@ -235,6 +248,7 @@ def _write(path: Path, result: LLMResult) -> None:
         "content": result.content,
         "model": result.model,
         "provider": result.provider,
+        "answered_model": result.answered_model,
         "usage": {
             "input_tokens": result.usage.input_tokens,
             "output_tokens": result.usage.output_tokens,

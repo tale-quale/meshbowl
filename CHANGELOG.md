@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-10-11 — A result keeps the model that answered, and the study names it for Jev
+
+ADR-177, the owner's choice of 2026-10-11. Design in `docs/epics/llm-layer.md`, "The
+shapes", and `docs/epics/clustering.md`, "Jev". No model was called.
+
+- `LLMResult.answered_model` is new and optional: the `model` field of the answer, or
+  nothing. `model` stays the model of the stage, so no price, no cost and no row of
+  `llm_calls` changes. There is no new column and no migration.
+- `OpenRouterProvider` reads the field from each answer, as it reads `provider`. An
+  attempt that names no model does not erase the name an earlier one gave. An empty name
+  counts as none.
+- The cache file stores `answered_model`, and a hit gives it back. A file without the key
+  is still a hit and gives nothing. `CACHE_VERSION` and the cache key did not change. Two
+  tests that hold the keys of a cache file now name the new key.
+- `FakeAnswer.answered_model` in `tests/conftest.py`, so a test can set the name.
+- A candidate of the study counts the models of its answers, and the answers that name
+  none. A failed call is in neither count. Under Jev the report prints one line:
+  `models that answered: x/alpha (21), y/beta (10); 10 answers name none`. The largest
+  count comes first, then the name. No other candidate has such a line.
+- **Not seen yet: a real answer of Jev.** If its `model` field names the router and not the
+  model that answered, the line will say so on the first run with `--arbiters`.
+
+This closes the open part of the study. Its two runs on `canon_v6` still wait for the
+owner's labels of round 1.
+
+1,167 tests pass, 8 more than before, and 2 are deselected.
+
 ## 2026-10-11 — `cluster study`, the four candidate stages and round 2 of `cluster sample`
 
 ADR-165 and ADR-171. Design in `docs/epics/clustering.md`, "Round 2: 100 pairs" and "Step 3 —

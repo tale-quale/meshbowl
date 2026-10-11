@@ -90,6 +90,10 @@ class LLMResult:
     result built without it describes one answer, and a cache hit reports 0: it made
     no request. ``content``, ``provider``, ``status`` and ``error`` are those of the
     last attempt.
+
+    ``model`` is the model of the stage: the key of the price table and the
+    ``llm_calls`` column. ``answered_model`` is the ``model`` field of the answer, or
+    nothing (ADR-177). The two differ for a router, which picks a model for each request.
     """
 
     stage: str
@@ -105,6 +109,7 @@ class LLMResult:
     error: str | None = None
     billed_usd: Decimal | None = None
     paid_attempts: int = 1
+    answered_model: str | None = None
 
     @property
     def ok(self) -> bool:

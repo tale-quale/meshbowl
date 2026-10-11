@@ -75,8 +75,7 @@ every attempt".
 for a router, which picks a model for each request. The provider fills it as it fills
 `provider`: an attempt that names no model does not erase the name an earlier one gave.
 The cache file keeps it, and a file from before it is still a hit and gives nothing. It is
-no column of `llm_calls`: only `cluster study` reads it, for Jev. Designed 2026-10-11, not
-built yet.
+no column of `llm_calls`: only `cluster study` reads it, for Jev. Built 2026-10-11.
 
 `LLMResult` carries every column of `llm_calls` except `ref_table`, `ref_id` and
 `created_at`, which only the caller knows — `stage` included, because the row has that

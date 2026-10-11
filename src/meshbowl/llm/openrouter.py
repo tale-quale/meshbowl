@@ -82,6 +82,8 @@ class _Attempt:
     #: What OpenRouter billed for this round trip: the bill of the tokens above.
     billed_usd: Decimal | None = None
     provider: str | None = None
+    #: The ``model`` field of the answer: the model that answered (ADR-177).
+    answered_model: str | None = None
     error: str | None = None
     retryable: bool = True
 
@@ -140,6 +142,7 @@ class OpenRouterProvider:
         attempts = 0
         counted: list[_Attempt] = []
         provider: str | None = None
+        answered_model: str | None = None
         for number in range(1, MAX_ATTEMPTS + 1):
             attempt = await self._attempt(stage, request, body)
             attempts = number
@@ -149,6 +152,9 @@ class OpenRouterProvider:
                 # An attempt with no answer names none, and must not erase the name an
                 # earlier one gave (ADR-154).
                 provider = attempt.provider
+            if attempt.answered_model:
+                # The same rule for the model that answered (ADR-177).
+                answered_model = attempt.answered_model
             if attempt.ok or not attempt.retryable:
                 break
             if number < MAX_ATTEMPTS:
@@ -192,6 +198,7 @@ class OpenRouterProvider:
             # of a row describe the same answers (ADR-146, ADR-150).
             billed_usd=_summed_bill(counted),
             paid_attempts=len(counted),
+            answered_model=answered_model,
         )
 
     async def complete_many(self, requests: Sequence[LLMRequest]) -> list[LLMResult]:
@@ -234,11 +241,13 @@ class OpenRouterProvider:
         usage = _usage_of(payload)
         billed = _billed_of(payload)
         provider = _text_or_none(payload.get("provider"))
+        answered = _text_or_none(payload.get("model"))
         if content is None:
             return _Attempt(
                 usage=usage,
                 billed_usd=billed,
                 provider=provider,
+                answered_model=answered,
                 error="no message content in response",
             )
 
@@ -250,6 +259,7 @@ class OpenRouterProvider:
                 usage=usage,
                 billed_usd=billed,
                 provider=provider,
+                answered_model=answered,
                 error=f"response hit the {output_cap(stage, request)}-token cap",
                 retryable=False,
             )
@@ -261,9 +271,16 @@ class OpenRouterProvider:
                 usage=usage,
                 billed_usd=billed,
                 provider=provider,
+                answered_model=answered,
                 error=parsed.error,
             )
-        return _Attempt(content=content, usage=usage, billed_usd=billed, provider=provider)
+        return _Attempt(
+            content=content,
+            usage=usage,
+            billed_usd=billed,
+            provider=provider,
+            answered_model=answered,
+        )
 
 
 def make_client(settings: Settings) -> httpx.AsyncClient:

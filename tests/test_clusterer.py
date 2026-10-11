@@ -4227,16 +4227,23 @@ class Judges(FakeProvider):
 
     ``ways`` gives a stage its way: ``right`` says "yes" to `same` only, ``eager`` also to
     `story`, ``never`` says "no" to all, and ``broken`` fails every call.
+
+    ``names`` gives a stage the models that answer for it, taken in turn, one per call.
+    ``None`` in the list is an answer that names no model.
     """
 
     def __init__(
-        self, truth: Mapping[str, str] | None = None, ways: Mapping[str, str] | None = None
+        self,
+        truth: Mapping[str, str] | None = None,
+        ways: Mapping[str, str] | None = None,
+        names: Mapping[str, Sequence[str | None]] | None = None,
     ) -> None:
         super().__init__()
         self._truth = dict(truth or {})
         self._ways = {QWEN: "eager", DEEPSEEK: "right", GEMINI: "never", JEV: "right"} | dict(
             ways or {}
         )
+        self._names = dict(names or {})
 
     def asked_of(self, stage: str) -> int:
         return sum(request.stage == stage for request in self.requests)
@@ -4249,7 +4256,77 @@ class Judges(FakeProvider):
         first, second = (block.splitlines()[1] for block in request.user.split("\n\n"))
         label = self._truth[f"{first}|{second}"]
         said = {"right": label == "same", "eager": label in ("same", "story"), "never": False}[way]
-        return self.result_for(request, FakeAnswer(content=json.dumps({"same": said})))
+        turn = self._names.get(request.stage) or [None]
+        named = turn[(self.asked_of(request.stage) - 1) % len(turn)]
+        return self.result_for(
+            request, FakeAnswer(content=json.dumps({"same": said}), answered_model=named)
+        )
+
+
+def test_the_models_that_answered_are_shown_by_count_and_then_by_name() -> None:
+    def shown(answered: Mapping[str, int], unnamed: int = 0) -> str:
+        return CandidateScore(
+            stage=JEV, model="typesafe/jev-router", answered=dict(answered), unnamed=unnamed
+        ).models_shown
+
+    assert shown({"y/beta": 87, "x/alpha": 130}) == "x/alpha (130), y/beta (87)"
+    assert (
+        shown({"y/beta": 5, "x/alpha": 5, "z/gamma": 9}) == "z/gamma (9), x/alpha (5), y/beta (5)"
+    )
+    assert shown({"x/alpha": 130}, 2) == "x/alpha (130); 2 answers name none"
+    assert shown({"x/alpha": 130}, 1) == "x/alpha (130); 1 answer names none"
+    assert shown({}, 41) == "none named; 41 answers name none"
+
+
+async def test_the_study_names_the_models_that_answered_for_jev(
+    committing_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    names = {
+        JEV: ["x/alpha", "x/alpha", "y/beta", None],
+        QWEN: ["qwen/qwen3.7-flash-dated"],
+        DEEPSEEK: ["broken/never-counted"],
+    }
+    judges = Judges(truth, {DEEPSEEK: "broken", GEMINI: "right"}, names)
+    run_commands_over(committing_session, monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "meshbowl.cli.build_llm_provider", lambda routing, concurrency: (judges, _Transport())
+    )
+
+    assert await cmd_cluster_study(None, True, None) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    # 41 answers of Jev, the four names in turn: 11 and 10 of the first, 10 and 10.
+    assert "  models that answered: x/alpha (21), y/beta (10); 10 answers name none" in lines
+    # One such line, under Jev: the three other stages are pinned to one model.
+    assert sum("models that answered" in line for line in lines) == 1
+    start = next(number for number, line in enumerate(lines) if line.startswith(f"{JEV} ("))
+    assert lines[start + 4].startswith("  models that answered: ")
+    assert lines[start].startswith(f"{JEV} (typesafe/jev-router): 41 pair(s), 0 failed")
+
+
+async def test_a_candidate_counts_the_models_of_its_answers_and_not_of_a_failed_call(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    names = {QWEN: ["qwen/dated"], DEEPSEEK: ["never/counted"], JEV: ["x/alpha", None]}
+    judges = Judges(truth, {DEEPSEEK: "broken", GEMINI: "right"}, names)
+    cached = CachedProvider(judges, routing=Routing.load(), root=tmp_path / "cache")
+
+    first = await study(committing_session, tmp_path, cached).run()
+    second = await study(committing_session, tmp_path, cached).run()
+
+    for report in (first, second):
+        by_stage = {candidate.stage: candidate for candidate in report.candidates}
+        assert (by_stage[QWEN].answered, by_stage[QWEN].unnamed) == ({"qwen/dated": 41}, 0)
+        assert (by_stage[DEEPSEEK].answered, by_stage[DEEPSEEK].unnamed) == ({}, 0)
+        assert (by_stage[GEMINI].answered, by_stage[GEMINI].unnamed) == ({}, 41)
+        # A second study reads the names from the cache.
+        assert (by_stage[JEV].answered, by_stage[JEV].unnamed) == ({"x/alpha": 21}, 20)
+    assert all(candidate.from_cache == 41 for candidate in second.candidates[2:])
 
 
 async def test_each_candidate_answers_every_labelled_pair_and_one_is_proposed(
