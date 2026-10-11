@@ -1800,3 +1800,11 @@ Search it by keyword and read only the matching item. Never read it whole.
   live, `uv run alembic check` exits 0, `public` is at `0012`, the two column names are in
   no file of `src/` but the migrations `0001` and `0012`, and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 5]** Copy two library skills into the project (ADR-176). Copy each folder
+  whole: `~/.claude/skills-archive/advanced-evaluation/` to
+  `.claude/skills/advanced-evaluation/`, and `~/.claude/skills-archive/llm-evaluation/` to
+  `.claude/skills/llm-evaluation/`. The line for `llm-evaluation` is in `CLAUDE.md`
+  already. `agent-evals` is not copied: it waits for phase 7.
+  **Done when:** both folders are in `.claude/skills/` with their `SKILL.md` and are
+  committed; a new session in the project then lists them.
+

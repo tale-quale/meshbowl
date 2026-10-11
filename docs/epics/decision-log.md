@@ -163,51 +163,6 @@ link at 0.44. The tables are in the epic.
 
 **Short:** The clustering design was reviewed before it was confirmed, verdict REVISE, and the owner accepted every proposed outcome; the changes are in `docs/epics/clustering.md` and in ADR-165, ADR-167 and ADR-169 to ADR-174. Rejected: objection 8, that two items of one post may join (3 such pairs at 0.70 or more, none at 0.80).
 
-The objections of the Skeptic, and their outcome:
-
-1. The rule "lose at most 5% of the real pairs" for `t_low` cannot be computed, low bands
-   are sampled without their linked pairs, and the call count was wrong. **Accepted.** The
-   rule is gone; the report shows each band with its labels and its rate; a band under
-   0.70 is defined as pairs with no link signal; the call count is that of a dry run.
-2. `c_high` rested on bands of 4 and 8 labels, its fallback led to a stop, and
-   "confirmed" overstated 60 labels. **Accepted.** More labels at the top, one error per
-   band allowed, `c_high` at most 0.90, the search goes upward, and a rate is printed with
-   its interval.
-3. A model that always answers "no" passed the arbiter bar. **Accepted.** A candidate must
-   find half of the `same` pairs; the fixed bar of 95% is gone; the second order of a pair
-   is not asked.
-4. A failed call acted as a refusal, and a degraded build replaced a good one.
-   **Accepted.** ADR-173.
-5. One "no" could split a large event for good, on pairs where the arbiter is hardly
-   measured. **Accepted in part.** An arbiter answer stops only a join the arbiter made
-   (ADR-170). The checks stay for those joins.
-6. Jev breaks three rules, and one failing candidate could stop the study. **Accepted.**
-   Asked last, never proposed, stops nothing (ADR-171).
-7. "The 0.10 above `t_high` is the weakest part" was an assumption, and `t_high` was
-   measured on pairs that do not merge alone. **Accepted.** The claim is gone, and the
-   stratum `high` holds close pairs only.
-8. "Two items of one post never join" contradicts ADR-164. **Rejected.** The rule stays,
-   and the owner's file lists every join it stopped.
-9. The label screen showed a channel and a time that a sample line did not hold.
-   **Accepted.** The fields are in the line.
-10. A new canon run makes the labels unusable, and `measured_on` holds the embedder only.
-    **Accepted in part.** A named risk; the build cannot check it.
-11. Twenty labels fed no rule, and `auto_gap_hours` had no evidence. **Accepted in
-    part.** Pairs of one channel go to the arbiter (ADR-169), `auto_gap_hours` is fixed,
-    the `link` labels feed the arbiter table, and `s` stays.
-12. The first sample needs the link signal, which was planned later; the footer rule was
-    not defined for a sample. **Accepted.** The signals are built first, and the footer
-    rule counts posts within `max_gap_days` of the post.
-13. Nothing is held out. **Accepted in part.** `t_high` is computed on the labels of
-    round 2 only. A held-out set stays a named risk.
-14. About ten places where a builder would guess: band edges, a band of `unsure` only, the
-    reason of an item, a forward over `max_gap_days`, a GitHub link with no repository.
-    **Accepted, all.**
-
-From the two roles played by the designer: a build deletes the scores of the ranker
-(**accepted**, a line for the ranker design); the owner's file was long (**accepted**, 20
-largest clusters, 20 arbiter joins, 10 vector joins, 20 refused pairs).
-
 ## Classification
 
 ### ADR-018 — Four facet axes · accepted
