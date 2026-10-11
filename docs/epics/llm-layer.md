@@ -63,11 +63,20 @@ class LLMResult:
     error: str | None = None
     billed_usd: Decimal | None = None   # what OpenRouter billed; a check (ADR-146)
     paid_attempts: int = 1              # the attempts in the sums (ADR-150)
+    answered_model: str | None = None   # the `model` field of the answer (ADR-177)
 ```
 
 `usage`, `cost_usd` and `billed_usd` are sums over the attempts of the call whose answer
 reported tokens, and `paid_attempts` is how many those are. See "A retried call counts
 every attempt".
+
+`model` is the model of the stage: the key of the price table and the `llm_calls` column.
+`answered_model` is the `model` field of the answer, or nothing (ADR-177). The two differ
+for a router, which picks a model for each request. The provider fills it as it fills
+`provider`: an attempt that names no model does not erase the name an earlier one gave.
+The cache file keeps it, and a file from before it is still a hit and gives nothing. It is
+no column of `llm_calls`: only `cluster study` reads it, for Jev. Designed 2026-10-11, not
+built yet.
 
 `LLMResult` carries every column of `llm_calls` except `ref_table`, `ref_id` and
 `created_at`, which only the caller knows — `stage` included, because the row has that

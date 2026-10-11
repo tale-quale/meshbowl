@@ -11,7 +11,8 @@ holds the objections of the review and their outcome.
 `eval/gold/pairs_round1.sample.jsonl`. Step 2: `cluster build` and migration `0013`; the
 build was not run on the corpus. Step 3: `cluster study`, `cluster sample --round 2` and
 the four candidate stages; neither was run on the corpus, as round 1 has no label yet.
-One part of step 3 is open: the report does not name the models that answered for Jev.
+One part of step 3 is designed and not built: the line that names the models that answered
+for Jev (ADR-177).
 `CHANGELOG.md` says what the code does where this file names no rule.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
@@ -769,7 +770,9 @@ inside these limits:
   `{in: 2.0, out: 10.0}`, with a comment that it is a ceiling and not a price. The cost
   in the report is the billed one (ADR-146).
 - The report names every model that answered for Jev, from the `model` field of the
-  answers.
+  answers. A result of a call keeps that field as `answered_model` (ADR-177,
+  `llm-layer.md`). Under Jev the report prints one line: each model with the number of its
+  answers, and how many answers name none.
 - Its calls pay with the project key, like every call (ADR-138).
 
 Whether a router may be the arbiter of the build is the owner's decision after the study.

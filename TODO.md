@@ -5,6 +5,32 @@
 Design for the seven clustering items: `docs/epics/clustering.md`. Before any command that calls a
 model, the key check of `CLAUDE.md` must print `8c8`.
 
+- [ ] **[phase 5]** A result of a model call keeps the model that answered, and the study
+  names it for Jev (ADR-177). `docs/epics/llm-layer.md`, "The shapes", and
+  `docs/epics/clustering.md`, "Jev". It does not wait for the labels.
+  - `llm/base.py`: `LLMResult.answered_model: str | None = None`
+  - `llm/openrouter.py`: each attempt reads the `model` field of the answer as it reads
+    `provider`. An attempt that names no model does not erase the name an earlier one gave.
+    The result carries the name
+  - `llm/cache.py`: the file stores `answered_model`, and a hit gives it back. A file
+    without the key is still a hit and gives nothing. `CACHE_VERSION` and the cache key do
+    not change
+  - `tests/conftest.py`: `FakeAnswer.answered_model`, passed into the result
+  - `clusterer.py` and `cli.py`: a candidate counts the answered models of its answers.
+    Under Jev the study prints `models that answered: <name> (<count>), ...`, the largest
+    count first, then by name, and `; <n> answers name none` when n is above 0. No such
+    line for another candidate
+  - no column in `llm_calls`, no migration, and no change to `model`, to a price or to a
+    cost
+  - tests: the provider keeps the name, also across a retry; a cache hit gives it back, and
+    a file from before gives nothing; the line of the study for Jev with two models and
+    with an answer that names none; no line for the other candidates
+  - no model is called
+  **Done when:** the four checks of `CLAUDE.md` pass; `CHANGELOG.md` has the entry;
+  `llm-layer.md` no longer says "not built yet"; and the status note of the item
+  "`cluster study`, the four candidate stages, and the sample of round 2" names the labels
+  only.
+
 - [ ] **[phase 5]** The owner labels round 1 (ADR-165, ADR-166). **Waits for the owner.**
   - the owner runs `uv run python -m meshbowl.cli cluster label` and answers the 120 pairs
   - `/goal` does not label a pair and writes no line of `eval/gold/pairs.jsonl`
@@ -32,10 +58,8 @@ model, the key check of `CLAUDE.md` must print `8c8`.
     stop and report
   - no model is called in this item
   - **status, 2026-10-11:** the code, the four stages, the price row and the tests are
-    built. Two things keep the item open. The two runs wait for the labels of round 1.
-    And the report does not name the models that answered for Jev: `LLMResult.model`
-    holds the model of the stage, not the `model` field of the answer, so this needs a
-    change of the LLM layer. **Waits for the owner** on both.
+    built. The two runs wait for the labels of round 1: **waits for the owner**. The line
+    that names the models that answered for Jev is its own item now (ADR-177).
   **Done when:** the four checks of `CLAUDE.md` pass; the sample file of round 2 exists
   with 100 lines, or the printed counts say which stratum was short; and `CHANGELOG.md`
   has the band table of round 1 with `c_high` and `c_low`.

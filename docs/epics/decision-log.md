@@ -741,6 +741,18 @@ a pause, is covered by ADR-106.
 
 **Short:** `advanced-evaluation` (the comparison of the four arbiter candidates on labelled pairs: LLM-as-judge, pairwise comparison, position bias) and `llm-evaluation` (the two label rounds and the study report: human labels beside computed measures) are copied into `.claude/skills/`; the description of `llm-evaluation` names no trigger, so `CLAUDE.md` gets one line for it; `agent-evals` (golden datasets and regression gates) is not copied now and joins when phase 7 opens, which `PLAN.md` notes; the owner's choice, 2026-10-10. Rejected: `statsmodels` (the study needs one interval formula of about five lines).
 
+### ADR-177 — A result of a model call keeps the model that answered, and the study names it for Jev · accepted
+
+**Short:** `LLMResult` gains the optional field `answered_model`: the `model` field of the answer, or nothing; `OpenRouterProvider` fills it as it fills `provider` (ADR-154); the cache file keeps it, a file without it is still a hit and gives nothing, and `CACHE_VERSION` and the cache key do not change; `model` stays the model of the stage, so the price table, the dollar ceiling and `llm_calls.model` do not change, and there is no new column; `cluster study` prints under Jev one line with each model that answered and its count; the owner's choice, 2026-10-11; it carries out the line of ADR-171 that the code could not. Rejected: naming the providers that answered (a provider is not a model, and the design text would change); dropping the line (nothing would show what a router used, and that matters for the owner's decision on ADR-033).
+
+**Understanding.** The design of the study says that the report names every model that answered for Jev, from the `model` field of the answers. A result kept only the model of the stage, which for Jev is always `typesafe/jev-router`. The provider already keeps the `provider` field of the same answer. The change is one optional field in the LLM layer. It is done when the study prints the models for Jev, also on a second run from the cache. Whether a router may be the arbiter is not decided here.
+
+**Assumptions.** No column in `llm_calls` and no migration: only the study reads the field. Old cache files give nothing and stay valid. The line is printed for Jev only: the other three stages are pinned to one model. An answer with no `model` field is counted as "names none" and is no error. The fake provider of the tests gets the same optional field.
+
+**Risks.** No Jev answer was seen: no model was called. If its answer names the router and not the real model, the line says nothing, and the first run with `--arbiters` shows it. Checked against `llm/openrouter.py`, `llm/cache.py`, `llm/base.py` and `tests/conftest.py`.
+
+**Decision log.** 1. The field is new and `model` is not replaced: `model` is the key of the price table and the `llm_calls` column. 2. The cache keeps the field, so a replay still names the models; the version stays, because an old file is still a right answer. 3. No table column: nothing but the study reads it (YAGNI).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
