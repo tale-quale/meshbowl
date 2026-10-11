@@ -114,7 +114,7 @@ for all pairs. Live: `kod_ru`, 123 posts over 8 days, 164 items, all with a vect
 ## Phase 7 — Eval harness
 
 Runner over the frozen corpus printing the seven metrics with sample sizes, plus a
-text diff between runs. The labeling session (four hours) happens here.
+text diff between runs. The labeling session (four hours) happens here. Skill `agent-evals` joins here (ADR-176).
 
 **Done when:** `eval.run` finishes in under two minutes on a warm cache.
 

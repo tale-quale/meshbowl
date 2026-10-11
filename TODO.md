@@ -2,8 +2,16 @@
 
 ## Now
 
-Design for all seven items: `docs/epics/clustering.md`. Before any command that calls a
+Design for the seven clustering items: `docs/epics/clustering.md`. Before any command that calls a
 model, the key check of `CLAUDE.md` must print `8c8`.
+
+- [ ] **[phase 5]** Copy two library skills into the project (ADR-176). Copy each folder
+  whole: `~/.claude/skills-archive/advanced-evaluation/` to
+  `.claude/skills/advanced-evaluation/`, and `~/.claude/skills-archive/llm-evaluation/` to
+  `.claude/skills/llm-evaluation/`. The line for `llm-evaluation` is in `CLAUDE.md`
+  already. `agent-evals` is not copied: it waits for phase 7.
+  **Done when:** both folders are in `.claude/skills/` with their `SKILL.md` and are
+  committed; a new session in the project then lists them.
 
 - [ ] **[phase 5]** Signals, the sample of round 1 and `cluster label` (ADR-164, ADR-165,
   ADR-166, ADR-167). Sections "Signals" and "Step 1 — labels", without round 2.

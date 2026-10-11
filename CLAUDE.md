@@ -23,6 +23,11 @@ deliberately not repeated here (ADR-059).
 `tests/` is deliberately outside the mypy gate. Never loosen `strict`, and never add a
 per-module exemption to make a file pass — annotate the code instead (ADR-045).
 
+## Skills
+
+Run `llm-evaluation` before building or changing `cluster study`, or any other comparison
+of models against hand labels (ADR-176).
+
 ## The OpenRouter key
 
 This project pays for every model call with its own OpenRouter key. That key is in `.env`

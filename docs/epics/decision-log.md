@@ -815,6 +815,10 @@ a pause, is covered by ADR-106.
 
 **Short:** Decided by the model (review fact:decisions): migration `0012` drops the two columns from `channel_stats`, and its downgrade adds them back, nullable and empty; `ChannelStat` loses the two fields, and its docstring names two readers and says where the baseline comes from (ADR-162); the upgrade first counts the rows with a value in one of the two columns and raises without dropping anything when the count is above 0; no data is deleted: measured 2026-10-09, the table has 0 rows in all 17 schemas, and no code reads or writes it; alembic migrates `public` only, so the 16 other schemas keep two empty nullable columns that the model does not name, as 14 schemas still keep the column of ADR-117; the other nine columns of the table and the `30d` comment in `configs/ranking.yaml` stay. Rejected: the two columns left until the ranker design (one pair per day cannot hold a baseline per bucket, so no ranker design can use them); a count by hand before the upgrade, as for ADR-117 (it holds for one database on one day; review objection S7); the statements of the migration run by hand in the 16 other schemas (16 changes for two columns that nothing reads).
 
+### ADR-176 — Two library skills join the project at phase 5, and one waits for phase 7 · accepted
+
+**Short:** `advanced-evaluation` (the comparison of the four arbiter candidates on labelled pairs: LLM-as-judge, pairwise comparison, position bias) and `llm-evaluation` (the two label rounds and the study report: human labels beside computed measures) are copied into `.claude/skills/`; the description of `llm-evaluation` names no trigger, so `CLAUDE.md` gets one line for it; `agent-evals` (golden datasets and regression gates) is not copied now and joins when phase 7 opens, which `PLAN.md` notes; the owner's choice, 2026-10-10. Rejected: `statsmodels` (the study needs one interval formula of about five lines).
+
 ## Evaluation
 
 ### ADR-036 — Frozen corpus stores raw HTML, not just normalized rows · accepted
