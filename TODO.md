@@ -5,13 +5,6 @@
 Design for the seven clustering items: `docs/epics/clustering.md`. Before any command that calls a
 model, the key check of `CLAUDE.md` must print `8c8`.
 
-- [ ] **[phase 5]** The owner labels round 2 (ADR-165, ADR-166). **Waits for the owner.**
-  - the owner runs `uv run python -m meshbowl.cli cluster label` and answers the pairs of
-    round 2
-  - `/goal` does not label a pair
-  **Done when:** `eval/gold/pairs.jsonl` holds a label for every pair of both sample
-  files, and the file is committed.
-
 - [ ] **[phase 5]** The study, the trial build of `canon_v6` and the owner's file (ADR-171,
   ADR-172). Section "Step 4 — the owner's decision", its five points in order.
   - `uv run python -m meshbowl.cli cluster study --schema canon_v6 --arbiters`. When a stop

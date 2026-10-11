@@ -1907,3 +1907,10 @@ Search it by keyword and read only the matching item. Never read it whole.
   with 100 lines, or the printed counts say which stratum was short; and `CHANGELOG.md`
   has the band table of round 1 with `c_high` and `c_low`.
 
+- [x] **[phase 5]** The owner labels round 2 (ADR-165, ADR-166). **Waits for the owner.**
+  - the owner runs `uv run python -m meshbowl.cli cluster label` and answers the pairs of
+    round 2
+  - `/goal` does not label a pair
+  **Done when:** `eval/gold/pairs.jsonl` holds a label for every pair of both sample
+  files, and the file is committed.
+
