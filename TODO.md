@@ -84,3 +84,10 @@ model, the key check of `CLAUDE.md` must print `8c8`.
   The admin queue that would decide them is phase 8 work, so the evidence is piling up
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
+
+- [phase 5] `arbiter_probe_jev` gave an answer for 18 of 220 labelled pairs —
+  `configs/models.yaml`. 176 calls failed with `response hit the 100-token cap`, all at
+  Crusoe, and 26 with `response is not JSON: Unterminated string`, all at Google AI
+  Studio. The 202 failed calls were billed $0.17. The stage has 100 output tokens and no
+  `reasoning` key (ADR-171, "Jev"). Observed in the run of `cluster study --arbiters` on
+  `canon_v6`, 2026-10-11.

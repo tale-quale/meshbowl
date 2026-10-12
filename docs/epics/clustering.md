@@ -12,8 +12,10 @@ holds the objections of the review and their outcome.
 build was not run on the corpus. Step 3: `cluster study`, `cluster sample --round 2` and
 the four candidate stages, with the line that names the models that answered for Jev
 (ADR-177). The owner labelled round 1 on the same day: `c_high` is 0.85 and `c_low` is
-0.65, and the sample of round 2 is in `eval/gold/pairs_round2.sample.jsonl`. No candidate
-was asked yet, and round 2 has no label yet.
+0.65, and the sample of round 2 is in `eval/gold/pairs_round2.sample.jsonl`. The owner
+labelled round 2 on the same day, and the study ran with the four candidates: it proposes
+`t_high` 0.85, `t_low` 0.60 and `arbiter_probe_gemini38`, and no stop rule fired. Jev is
+not measured. The trial build of `canon_v6` has not run yet, and the owner has not decided.
 `CHANGELOG.md` says what the code does where this file names no rule.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their

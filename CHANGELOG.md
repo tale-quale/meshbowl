@@ -1,5 +1,101 @@
 # Changelog
 
+## 2026-10-11 — The study of both rounds: proposals for `t_high`, `t_low` and the arbiter
+
+ADR-171 and ADR-172, step 4, point 1. The owner labelled the 100 pairs of round 2 (commit
+`b167ca9`): 61 `same`, 12 `story`, 27 `different` and no `unsure`. Both rounds together:
+220 labels, 143 `same`, 38 `story`, 39 `different`. Every pair of both sample files has a
+label. No code changed and no table was written.
+
+`uv run python -m meshbowl.cli cluster study --schema canon_v6 --arbiters`, exit code 0,
+8 minutes. **No stop rule fired.** Pairs of two channels; a band under 0.70 counts pairs
+with no link signal only:
+
+| Band | Pairs that exist | Labelled | same | story | different | Same rate, with its 95% interval |
+|---|---|---|---|---|---|---|
+| `band_0.45` | 5,174 | 0 | | | | no label |
+| `band_0.50` | 2,055 | 0 | | | | no label |
+| `band_0.55` | 936 | 24 | 0 | 6 | 18 | 0 of 24, 0.00 (0.00 to 0.14) |
+| `band_0.60` | 435 | 26 | 4 | 8 | 14 | 4 of 26, 0.15 (0.06 to 0.34) |
+| `band_0.65` | 304 | 10 | 4 | 3 | 3 | 4 of 10, 0.40 (0.17 to 0.69) |
+| `band_0.70` | 263 | 12 | 6 | 4 | 2 | 6 of 12, 0.50 (0.25 to 0.75) |
+| `band_0.75` | 236 | 14 | 9 | 4 | 1 | 9 of 14, 0.64 (0.39 to 0.84) |
+| `band_0.80` | 194 | 16 | 14 | 2 | 0 | 14 of 16, 0.88 (0.64 to 0.97) |
+| `band_0.85` | 169 | 54 | 50 | 4 | 0 | 50 of 54, 0.93 (0.82 to 0.97) |
+| `band_0.90` | 115 | 34 | 33 | 1 | 0 | 33 of 34, 0.97 (0.85 to 0.99) |
+| `band_0.95` | 61 | 10 | 10 | 0 | 0 | 10 of 10, 1.00 (0.72 to 1.00) |
+
+| Gap, and the two other strata | Pairs that exist | Labelled | same | story | different | Same rate |
+|---|---|---|---|---|---|---|
+| up to 24 hours | 2,535 | 136 | 114 | 12 | 10 | 114 of 136, 0.84 (0.77 to 0.89) |
+| 24 to 72 hours | 2,514 | 32 | 12 | 9 | 11 | 12 of 32, 0.38 (0.23 to 0.55) |
+| over 72 hours | 4,893 | 32 | 4 | 11 | 17 | 4 of 32, 0.12 (0.05 to 0.28) |
+| `link` | 36 | 10 | 9 | 0 | 1 | 9 of 10, 0.90 (0.60 to 0.98) |
+| `same_channel` | 80 | 10 | 4 | 6 | 0 | 4 of 10, 0.40 (0.17 to 0.69) |
+
+**The proposal for `t_high` is 0.85**, by the first rule. The 60 labels of the stratum
+`high` behind it: 57 `same` and 3 not, 0.95 (0.86 to 0.98). For information, the close
+pairs of both rounds in the same range: 83 of 88, 0.94 (0.87 to 0.98). The report says
+that no band above the proposal is shown to be cleaner than a band under it.
+
+**The proposal for `t_low` is 0.60.** `band_0.55` has 0 `same` of 24, and `band_0.60` has
+4 of 26, which is over 0.10. Pairs that go to the arbiter with `t_high` at 0.85, and the
+cost at the billed price of one call. The calls of the weakest-pair check are not in these
+numbers:
+
+| `t_low` | To the arbiter | Qwen3.7 Flash | DeepSeek V4.1 Flash | Gemini 3.8 Flash | The band just under it |
+|---|---|---|---|---|---|
+| 0.50 | 5,300 | $0.0798 | $0.3500 | $5.3941 | `band_0.45`: no label |
+| 0.55 | 2,830 | $0.0426 | $0.1869 | $2.8803 | `band_0.50`: no label |
+| 0.60 | 1,685 | $0.0254 | $0.1113 | $1.7149 | `band_0.55`: 0 of 24 |
+| 0.65 | 1,161 | $0.0175 | $0.0767 | $1.1816 | `band_0.60`: 4 of 26 |
+| 0.70 | 813 | $0.0122 | $0.0537 | $0.8274 | `band_0.65`: 4 of 10 |
+| 0.75 | 532 | $0.0080 | $0.0351 | $0.5414 | `band_0.70`: 6 of 12 |
+
+**The candidates**, on the same 220 labelled pairs. These are counts, not the precision of
+a build. A wrong merge is a "yes" on a pair labelled `story`; no candidate said "yes" to a
+pair labelled `different`:
+
+| Candidate | Failed | All pairs: yes, wrong, found | Under 0.85: yes, wrong, found | `link`: yes, wrong, found | Billed, one call |
+|---|---|---|---|---|---|
+| `arbiter_probe_qwen37` | 0 | 150, 11, 139 of 143 | 53, 6, 47 of 49 | 8, 0, 8 of 9 | $0.000015 |
+| `arbiter_probe_deepseek41` | 0 | 147, 9, 138 of 143 | 51, 5, 46 of 49 | 9, 0, 9 of 9 | $0.000066 |
+| `arbiter_probe_gemini38` | 0 | 137, 4, 133 of 143 | 43, 3, 40 of 49 | 8, 0, 8 of 9 | $0.001018 |
+| `arbiter_probe_jev` | 202 | not measured | not measured | not measured | $0.000805 |
+
+**The proposal among the candidates is `arbiter_probe_gemini38`**: the fewest wrong merges
+under the proposed `t_high`, 3, and it found 40 of the 49 pairs labelled `same` there.
+
+**Jev is not measured.** 202 of its 220 calls failed: 176 with `response hit the 100-token
+cap`, all at Crusoe, and 26 with `response is not JSON`, all at Google AI Studio. Its 18
+answers came from `google/gemini-3.8-flash` (9), `deepseek/deepseek-v4.1-flash` (6) and
+`openai/gpt-6-luna` (3), and each answer names its model. So the `model` field of an
+answer of Jev names the model that answered, not the router (ADR-177).
+
+The four stop rules are `ok`: no label is `unsure`; there is a proposal for `t_high`; a
+candidate other than Jev is measured; a candidate other than Jev found half of the pairs
+labelled `same`.
+
+**Cost per stage**, from `canon_v6.llm_calls` with `created_at >= 2026-10-11T23:25Z`. No
+call came from the cache:
+
+| Stage | Calls | By the price table | Billed |
+|---|---|---|---|
+| `arbiter_probe_qwen37` | 220 | $0.0033 | $0.0033 |
+| `arbiter_probe_deepseek41` | 220 | $0.0145 | $0.0145 |
+| `arbiter_probe_gemini38` | 220 | $0.2239 | $0.2239 |
+| `arbiter_probe_jev` | 220 | $1.2344 | $0.1771 |
+| all | 880 | $1.4761 | $0.4189 |
+
+The price row of Jev is a ceiling and not a price (ADR-171), so the report prints three
+`price row differs` lines for it. The ceiling of the run, $2.00, counts the table price.
+
+**Not done yet: points 2 to 5 of step 4.** `canon_v6.clusters` has 0 rows and still has
+`window_start` and `window_end`. No dry run and no build ran, and
+`eval/clusters/canon_v6_<date>.md` is not written.
+
+1,167 tests pass, as before, and 2 are deselected.
+
 ## 2026-10-11 — The band table of round 1, and the sample of round 2
 
 ADR-165 and ADR-171. The owner labelled the 120 pairs of round 1 (commit `4d2508d`): 82
