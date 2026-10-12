@@ -98,3 +98,19 @@ model, the key check of `CLAUDE.md` must print `8c8`.
   with its output in a cp1252 file. It paid 1,612 calls for $1.79, crashed at the first
   stopped join and wrote no row. `cluster label` sets `errors="replace"` on its output
   (`cli.py:1057`); the build does not. Observed 2026-10-12 UTC.
+
+- [phase 5] [owner] The owner asked on 2026-10-11 to measure two more arbiter candidates
+  before the decision of ADR-172, and to give Jev a fair run. The decision on `t_high`,
+  `t_low`, the arbiter and yes or no waits for that. Read on 2026-10-11 from
+  `https://openrouter.ai/api/v1/models/<id>/endpoints`:
+  - `qwen/qwen3.8-flash`: one provider, Alibaba, $0.15 in and $0.47 out per million
+    tokens. It takes `reasoning` and `structured_outputs`. Qwen3.7 Flash costs $0.03 and
+    $0.13.
+  - `microsoft/microsoft-decision-1`: one provider, Azure, $0.042 in and $0 out per
+    million tokens, 32,768 tokens of context. Its modality is `text->decisions`: it
+    writes no text, and returns a probability for each fixed answer option. Its endpoint
+    lists no supported parameter, so no `structured_outputs` and no `reasoning`. The
+    arbiter reads a JSON answer today (`read_arbiter`).
+  - `typesafe/jev-router` is by TypeSafe and still has 0 endpoints. The owner thought
+    Microsoft-Decision-1 was Jev; the two pages name two makers.
+  The four candidates are fixed in ADR-171 and in `CANDIDATE_STAGES`.
