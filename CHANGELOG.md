@@ -1,5 +1,110 @@
 # Changelog
 
+## 2026-10-11 — The trial build of `canon_v6`, and the file for the owner's decision
+
+ADR-172, step 4, points 2 to 5. No code changed. `configs/clustering.yaml` and
+`dedup_arbiter` are not changed: the three values were flags. **The owner has not decided
+yet**, so nothing here is a setting.
+
+The owner ran the three commands that change `canon_v6` by hand, in this order.
+
+1. `SELECT count(*) FROM canon_v6.clusters` gave 0. Then
+   `ALTER TABLE canon_v6.clusters DROP COLUMN window_start, DROP COLUMN window_end;`
+   (ADR-174). No other schema was touched.
+2. The dry run, with `--t-high 0.85 --t-low 0.60 --arbiter-stage arbiter_probe_gemini38
+   --dry-run`: 1,685 pairs to the arbiter, 1,567 by similarity and 118 by a link. The
+   estimate is $1.7149, at $0.001018 a call: the mean of the 220 paid calls of the stage in
+   `llm_calls`. It is under $6.
+3. The build with the same flags and `--max-usd 2.57`, the estimate plus one half.
+
+**The first run of the build wrote nothing.** It asked every pair, and then ended with
+`UnicodeEncodeError` at the log line of the first stopped join. The command ran in the
+background, and its output was a cp1252 file that cannot hold a Cyrillic letter.
+`canon_v6.clusters` kept 0 rows, and every answer was in the cache. The second run had
+`python -X utf8` in front and no other change. `## Discovered` holds the fault.
+
+The report of the second run, exit code 0:
+
+```
+items: 1566 with a vector; pairs within 10 days: 2020 at 0.60 or more
+merges: 9 forward, 334 vector, 564 of 1567 by the arbiter, 112 of 118 by a link
+no answer: 0 failed, 0 not asked
+joins stopped: 3 for one post, 33 for a "no", 3 for the weakest pair, 0 for no answer
+clusters: 1036, 279 with 2 or more items, largest 9, 270 with 2 or more channels
+model calls: 0 for $0.0000, 1710 from the cache
+billed $0.0000
+```
+
+`canon_v6.cluster_news` has 1,566 rows, one per item. 757 clusters hold one item, 153
+hold two, 70 hold three, and 56 hold four to nine.
+
+**Cost per stage**, from `canon_v6.llm_calls`. The study is the entry under this one. The
+build is every row of `arbiter_probe_gemini38` with `created_at >= 2026-10-12T01:00Z`:
+
+| Stage, and the run | Paid calls | From the cache | By the price table | Billed |
+|---|---|---|---|---|
+| `arbiter_probe_qwen37`, the study | 220 | 0 | $0.0033 | $0.0033 |
+| `arbiter_probe_deepseek41`, the study | 220 | 0 | $0.0145 | $0.0145 |
+| `arbiter_probe_gemini38`, the study | 220 | 0 | $0.2239 | $0.2239 |
+| `arbiter_probe_jev`, the study | 220 | 0 | $1.2344 | $0.1771 |
+| `arbiter_probe_gemini38`, the build, first run | 1,612 | 98 | $1.7916 | $1.7916 |
+| `arbiter_probe_gemini38`, the build, second run | 0 | 1,710 | $0.0000 | $0.0000 |
+| all | 2,492 | 1,808 | $3.2677 | $2.2105 |
+
+The build asked 1,710 pairs: the 1,685 of the table and 25 weakest pairs. 98 of them were
+labelled pairs the study had paid for. No call of the build failed. A paid call of the
+build cost $0.001111, and the estimate counted $0.001018.
+
+### The file
+
+`eval/clusters/canon_v6_2026-10-11.md`, 1,169 lines. A throwaway script wrote it, and the
+script is not in the repository. It read `canon_v6`, the gold file and the cache. It
+called no model and wrote no table: its provider was the cache around a provider that
+answers "not in the cache" and never sends a request.
+
+The script made the build again from the functions of `clusterer.py`: `read_corpus`,
+`Space.of`, `plan_pairs`, `arbiter_request` and `read_arbiter` over the cache,
+`join_pairs`, `merged_pairs` and `cluster_rows`. All 1,710 answers came from the cache.
+**It then checked its rows against the rows the build wrote**: the same 1,036 clusters,
+and for each of the 1,566 items the same cluster, the same `join_reason` and the same
+similarity. A cluster number in the file is the `id` of `clusters`.
+
+How each part was computed:
+
+1. **One page.** `Study.run()` with no arbiters gave the bands, the two proposals, the
+   lines for `t_low` and the first two stop rules. Each candidate's answers were read
+   from the cache and counted with `score_answers`; a pair that is not in the cache is a
+   failed call, which gives the 202 of Jev. The paid calls and the billed dollars of a
+   candidate are the sums of its rows in `llm_calls` from the study. `propose_candidate`
+   and the two last stop rules are computed as `Study` does it. Printed through the
+   printer of the command, this report is the report of the study line by line. Only
+   the two kinds of `billed` lines differ, as a cache hit bills nothing.
+2. **The 20 largest clusters.** The rows of `cluster_rows`, largest first, then by the
+   first post. An item shows the reason and the similarity of its `cluster_news` row.
+3. **Clusters with a pair under `t_low`, or with a "no".** Every two items of a cluster
+   whose posts are at most 10 days apart, through `Space.pair`. A pair is listed when its
+   similarity is under 0.60, or when the arbiter answered "no" for it, in the table or as
+   a weakest pair. 28 clusters: 24 with a pair under 0.60, 4 with a "no". No cluster
+   holds two items more than 10 days apart.
+4. **Clusters of two items.** Reason `arbiter` on the item that is not the seed: 84
+   clusters, 20 shown. Reason `vector` under 0.90: 14 clusters, 10 shown. The order is
+   the sha256 of the seed's content hash. A cluster of two that a link joined is in
+   neither list.
+5. **Refused pairs.** The pairs of the table with the answer "no": 1,009 of 1,685. The
+   20 with the highest similarity, in the order of `strongest_first`. Each says whether
+   its two items are in one cluster all the same.
+6. **Stopped joins.** All 39 of `Joined.stopped`, in the order the build met them, each
+   with its reason and with the pair that stopped it.
+7. **Labelled pairs the build got wrong.** The labels through `judged_pairs`, and the
+   cluster of each of the two items. Of 143 pairs labelled `same`, 10 are in two
+   clusters. Of 38 labelled `story`, 11 are in one cluster. Of 39 labelled `different`,
+   none is. Each wrong pair says what the table did with it, through `fate`, and the
+   answer of the arbiter. This is not a test: the thresholds were fitted on these labels.
+8. **Counts.** `size` and `independent_channels` of the rows, and the 20 rows with the
+   most channels, then the most items.
+
+1,167 tests pass, as before, and 2 are deselected.
+
 ## 2026-10-11 — The study of both rounds: proposals for `t_high`, `t_low` and the arbiter
 
 ADR-171 and ADR-172, step 4, point 1. The owner labelled the 100 pairs of round 2 (commit

@@ -91,3 +91,10 @@ model, the key check of `CLAUDE.md` must print `8c8`.
   Studio. The 202 failed calls were billed $0.17. The stage has 100 output tokens and no
   `reasoning` key (ADR-171, "Jev"). Observed in the run of `cluster study --arbiters` on
   `canon_v6`, 2026-10-11.
+
+- [phase 5] `cluster build` ends with `UnicodeEncodeError` when its output cannot hold a
+  Cyrillic letter — `clusterer.py:1726`. The log line `cluster_join_stopped` prints the
+  two sentences of the pair. The trial build of `canon_v6` ran as a background command
+  with its output in a cp1252 file. It paid 1,612 calls for $1.79, crashed at the first
+  stopped join and wrote no row. `cluster label` sets `errors="replace"` on its output
+  (`cli.py:1057`); the build does not. Observed 2026-10-12 UTC.

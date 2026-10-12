@@ -15,7 +15,10 @@ the four candidate stages, with the line that names the models that answered for
 0.65, and the sample of round 2 is in `eval/gold/pairs_round2.sample.jsonl`. The owner
 labelled round 2 on the same day, and the study ran with the four candidates: it proposes
 `t_high` 0.85, `t_low` 0.60 and `arbiter_probe_gemini38`, and no stop rule fired. Jev is
-not measured. The trial build of `canon_v6` has not run yet, and the owner has not decided.
+not measured. The trial build of `canon_v6` ran with these three values as flags: 1,036
+clusters, 279 of them with two or more items. The file for the owner is
+`eval/clusters/canon_v6_2026-10-11.md`. The owner has not decided yet, and the settings
+are still empty.
 `CHANGELOG.md` says what the code does where this file names no rule.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
