@@ -98,6 +98,8 @@ for all pairs. Live: `kod_ru`, 123 posts over 8 days, 164 items, all with a vect
 - Signals: a forward merges; a shared link, arxiv or github only sends the pair to the arbiter
 - Threshold study: about 220 hand labels in two rounds; the owner then sets `t_high`, `t_low` and the arbiter
 - Vectors up to 10 days apart; the LLM arbiter takes the band, far pairs and pairs of one channel
+- Two-model arbiter: Jev 1.13 answers every pair, Qwen3.8 thinking the unsure ones, zone 0.2 to 0.8 (`docs/epics/two-model-arbiter.md`, ADR-186 to ADR-190)
+- Every model stage is sized for tens of thousands of posts at the lowest cost that keeps accuracy (ADR-189)
 - Ranker with config-driven weights, replayable without re-crawling; a missing sample: ADR-160; baseline: ADR-162
 
 **Done when:** re-ranking a past week from stored data changes no input, only order.

@@ -28,6 +28,14 @@ per-module exemption to make a file pass — annotate the code instead (ADR-045)
 Run `llm-evaluation` before building or changing `cluster study`, or any other comparison
 of models against hand labels (ADR-176).
 
+## Scale and cost
+
+The corpus will grow to tens of thousands of posts. Every stage that calls a model must
+be designed for that volume: the cheapest solution that keeps the accuracy as high as
+possible. A design names its cost per build at that scale beside its accuracy, and a
+choice between options weighs both. The owner set this on 2026-10-14, when choosing the
+two-model mode of the arbiter over a single chat model.
+
 ## The OpenRouter key
 
 This project pays for every model call with its own OpenRouter key. That key is in `.env`

@@ -3,8 +3,9 @@
 ## Now
 
 Design for the seven clustering items: `docs/epics/clustering.md`. Design for the four items
-on more arbiter candidates: `docs/epics/arbiter-candidates.md`. Before any command that calls a
-model, the key check of `CLAUDE.md` must print `8c8`.
+on more arbiter candidates: `docs/epics/arbiter-candidates.md`. Design for the two-model
+arbiter: `docs/epics/two-model-arbiter.md`. Before any command that calls a model, the key
+check of `CLAUDE.md` must print `8c8`.
 
 - [ ] **[phase 5]** The study, the trial build of `canon_v6` and the owner's file (ADR-171,
   ADR-172). Section "Step 4 — the owner's decision", its five points in order.
@@ -26,19 +27,58 @@ model, the key check of `CLAUDE.md` must print `8c8`.
   (ADR-178 to ADR-185). The decision is made on the file of the item "The trial build and
   the file, with the new proposal" below. It also covers the cut of a decision model, and
   whether the two-model mode gets a design (ADR-180).
+  **2026-10-14:** the owner read the file of 2026-10-14 and chose the two-model mode, and
+  only that: it gets a design of its own (ADR-186 to ADR-190). `t_high`, `t_low`, yes or
+  no, and how many calls run in flight wait for the file of the item "The trial build in
+  the two-model mode" below.
+
+- [ ] **[phase 5]** The two-model arbiter (ADR-186 to ADR-190).
+  `docs/epics/two-model-arbiter.md`, from "How a pair gets its answer" to "Testing".
+  - `pipeline/clusterer.py`: the answer of a pair through both models; the order of asking,
+    with the weakest pair one at a time and the ceiling before each call; the refusals at
+    the start; the report: the zone, middle and fallback counts, no-answer counts by step,
+    and the time of the build; the dry run's middle share, from cached first answers or
+    the labels, and which
+  - `configs/clustering.yaml`: `middle_stage: null`, `middle_low: 0.2`, `middle_high: 0.8`,
+    and `arbiter_cut: null` (ADR-190, objection 6); the zone checked at every load
+  - `cluster build`: `--middle-stage`, `--middle-low`, `--middle-high`, and their refusals
+  - the tests of "Testing", and the existing tests of ADR-182 changed for `arbiter_cut:
+    null`. No test calls a model
+  - the joining rules, ADR-173 and the study do not change
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+
+- [ ] **[phase 5]** The trial build in the two-model mode, and its file (ADR-186 to ADR-190,
+  ADR-172). `docs/epics/two-model-arbiter.md`, "After it is built" and "The owner's file".
+  It waits for the item above.
+  - the dry run with `--t-high 0.85 --t-low 0.60 --arbiter-stage arbiter_probe_jev113
+    --middle-stage arbiter_probe_qwen38_thinking --middle-low 0.2 --middle-high 0.8`. An
+    estimate over $6 is reported to the owner and the build is not run
+  - the build with the same flags and `--max-usd` at the estimate plus one half, with
+    `$env:PYTHONUTF8 = '1'` in the same PowerShell command. A run that stops before it
+    writes is run again with the same command: the cache keeps every paid answer
+  - a throwaway script writes `eval/clusters/canon_v6_<date>.md` as the file of 2026-10-14,
+    with the model that answered each arbiter pair in parts 3 to 7. It checks its rebuild
+    against the stored rows. The file is committed, the script is not, and
+    `eval/clusters/canon_v6_2026-10-14.md` is deleted in the same commit
+  - `configs/clustering.yaml` values and `dedup_arbiter` are not changed here
+  - `docs/epics/two-model-arbiter.md` and `docs/epics/clustering.md`: the status lines
+  **Done when:** the new file is committed and the old one is gone; and `CHANGELOG.md` has
+  the report of the build, its time per step, the cost per stage from `llm_calls` and how
+  each new part of the file was computed. The owner then decides: see the first item.
 
 - [ ] **[phase 5]** The owner's values go into the settings, and `canon_v6` is built with
-  them (ADR-172). It waits for the decision of the first item.
+  them (ADR-172, ADR-186). It waits for the decision of the first item.
   - `configs/clustering.yaml`: `t_high` and `t_low` as the owner gave them, `measured_on`
-    with the embedder label of `canon_v6`, `arbiter_stage: dedup_arbiter`, and
-    `arbiter_cut` as the owner gave it when the model is a decision model (ADR-182)
-  - `configs/models.yaml`: `dedup_arbiter` takes the model and the settings of the
-    candidate the owner picked. The `arbiter_probe_*` and `story_probe_*` stages stay,
-    like the `probe_*` stages
-  - if the owner picked a model or a cut the trial build did not use: a new trial build
-    and a new file come first, and the owner says yes or no again (ADR-182)
-  - if the owner asked for the two-model mode: stop and report. It needs a design
-    (ADR-180)
+    with the embedder label of `canon_v6`, `arbiter_stage: dedup_arbiter`,
+    `middle_stage: dedup_arbiter_middle`, and the zone 0.2 to 0.8 (ADR-187)
+  - `configs/models.yaml`: `dedup_arbiter` takes the settings of `arbiter_probe_jev113`,
+    and a new stage `dedup_arbiter_middle` those of `arbiter_probe_qwen38_thinking`, key
+    for key, so the cache answers them. The `arbiter_probe_*` and `story_probe_*` stages
+    stay, like the `probe_*` stages
+  - if the owner asked for another number of calls in flight: stop and report. No setting
+    holds it yet, so it needs a design (ADR-190)
+  - if the owner picked another model, zone or value than the trial build used: a new
+    trial build and a new file come first, and the owner says yes or no again (ADR-182)
   - `uv run python -m meshbowl.cli cluster build --schema canon_v6` with no flag, and once
     more: the second build must ask no model and write the same clusters
   - `docs/epics/clustering.md`: the status line, and a part "Measured" with the values, the
@@ -49,6 +89,18 @@ model, the key check of `CLAUDE.md` must print `8c8`.
   per item; the second build reports 0 paid calls; and `CHANGELOG.md` has the entry.
 
 ## Discovered
+
+- [phase 5] [owner] `cluster build`, `cluster study` and `cluster sample` compare every item
+  with every item of the whole schema, in memory — `clusterer.py`, `Space.of` and
+  `cosine_matrix`, and `find_pairs`, which builds four more N×N tables (`np.triu`, the post
+  mask, the time mask, the floor mask). The 10-day window is applied after the full table
+  exists. `canon_v6`: 1,566 items, about 2.5 million cells, about 1.2 million pairs within
+  10 days, 1,685 of them sent to the arbiter. At 100,000 items the float64 table alone is
+  10 billion cells, about 80 GB, and the build cannot run. The owner expects tens of
+  thousands of posts in 10 days, and up to a million a month. Model calls grow with the
+  pairs at `t_low` or more: one happening reported by k channels gives k(k-1)/2 pairs, so
+  they also grow faster than the posts. No design names a limit on either. The owner asked
+  on 2026-10-14 that this be solved. Read 2026-10-14.
 
 - [phase 9] [owner] The token bucket is per process; the breaker and the daily budget
   are not. `build_adapter` in `cli.py` wires `RedisBreakerStore`, so an open
