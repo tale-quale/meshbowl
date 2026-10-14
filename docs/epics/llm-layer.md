@@ -101,6 +101,24 @@ batch pricing is worse than its synchronous pricing, and a 24h SLA cannot serve 
 
 ---
 
+## A second kind of call: decision models
+
+Designed 2026-10-12, not built (ADR-183). A decision model writes no text: it gets a text
+and a yes/no question, and returns the probability of "yes". Jev 1.13 and
+Microsoft-Decision-1 are such models.
+
+A stage with `api: decisions` in `configs/models.yaml` is called on another path, with
+another body. The probability comes back as the `content` of an `LLMResult`,
+`{"noul": 0.93}`, so the cache, `llm_calls`, the dollar ceiling and the billed-cost check
+work with no change. `LLMRequest` gets one field, `repeat`, for a second answer of the
+same request.
+
+The design is in `arbiter-candidates.md`: "Calling a decision model" for the stage, the
+body, the answer and the cache key, and "Where a decision model fits in this project" for
+the stages it could serve (ADR-184).
+
+---
+
 ## Pinning
 
 `OpenRouterProvider` reads `configs/models.yaml` and sends, for every call:

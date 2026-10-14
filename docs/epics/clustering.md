@@ -19,6 +19,12 @@ not measured. The trial build of `canon_v6` ran with these three values as flags
 clusters, 279 of them with two or more items. The file for the owner is
 `eval/clusters/canon_v6_2026-10-11.md`. The owner has not decided yet, and the settings
 are still empty.
+
+**More candidates, 2026-10-12:** before deciding, the owner asked for more candidates.
+`arbiter-candidates.md` holds that design (ADR-178 to ADR-185): seven candidates, two of
+them decision models, and Jev is `typesafe/jev-1.13`, not the router. The study, the trial
+build and the file run again. Where that file and the parts "The arbiter candidates" and
+"Jev" below disagree, that file is right.
 `CHANGELOG.md` says what the code does where this file names no rule.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
@@ -717,6 +723,9 @@ cost, and decides.
 
 ### The arbiter candidates
 
+Seven candidates since 2026-10-12: `arbiter-candidates.md`, "The candidates" (ADR-179).
+The table below is the run of 2026-10-11.
+
 Four stages in `configs/models.yaml`, wired like the `probe_*` stages, asked in this
 order:
 
@@ -759,6 +768,10 @@ A candidate is **not measured**, and is never proposed, when more than 10% of it
 failed, or when the ceiling stopped it before its last pair.
 
 ### Jev
+
+**Replaced on 2026-10-12 (ADR-178).** The text below describes the router, which the run
+of 2026-10-11 asked. Jev is the decision model `typesafe/jev-1.13`, and the router leaves
+the study: see `arbiter-candidates.md`.
 
 `typesafe/jev-router` is a router: it picks a model and a reasoning effort for each
 request. Read on 2026-10-10 from

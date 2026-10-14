@@ -2,7 +2,8 @@
 
 ## Now
 
-Design for the seven clustering items: `docs/epics/clustering.md`. Before any command that calls a
+Design for the seven clustering items: `docs/epics/clustering.md`. Design for the four items
+on more arbiter candidates: `docs/epics/arbiter-candidates.md`. Before any command that calls a
 model, the key check of `CLAUDE.md` must print `8c8`.
 
 - [ ] **[phase 5]** The study, the trial build of `canon_v6` and the owner's file (ADR-171,
@@ -21,16 +22,96 @@ model, the key check of `CLAUDE.md` must print `8c8`.
   **Done when:** the file is committed; `CHANGELOG.md` has the report of the study, the
   report of the build, the cost per stage from `llm_calls` and how each part of the file
   was computed; and the owner has decided `t_high`, `t_low`, the model of `dedup_arbiter`
-  and yes or no. **Waits for the owner** after the file is written: the item stays open
-  until that decision.
+  and yes or no. **Waits for the owner**, who asked for more candidates before deciding
+  (ADR-178 to ADR-185). The decision is made on the file of the item "The trial build and
+  the file, with the new proposal" below. It also covers the cut of a decision model, and
+  whether the two-model mode gets a design (ADR-180).
+
+- [ ] **[phase 5]** The first two calls to a decision model (ADR-183).
+  `docs/epics/arbiter-candidates.md`, "The first two calls". No file under `src/`, `tests/`
+  or `configs/` changes in this item.
+  - a throwaway script, not committed. It takes the key from `get_settings()`
+  - the pair, the body, the two paths in their order and the rule for a good answer are
+    those of the section. Nothing else is tried
+  - Jev 1.13 with no good answer on either path: stop and report. No name of a field is
+    guessed from the answer
+  - Microsoft-Decision-1 with no good answer: it leaves the list. The epic is corrected in
+    "The candidates" and wherever it says seven, and the items below read "six"
+  - the two bodies and the two raw answers go into the epic, under "The first two calls",
+    with the path that answered. A real answer that differs from "Read on 2026-10-12"
+    inside the rules of the section corrects the epic
+  **Done when:** the epic holds the bodies, the raw answers and the path; `CHANGELOG.md`
+  has the entry with the billed cost of each call; and Jev 1.13 gave a good answer, or the
+  stop is reported.
+
+- [ ] **[phase 5]** The decision path, the new stages, and the study with seven candidates
+  (ADR-178 to ADR-181, ADR-183). Sections "The candidates", "Calling a decision model",
+  "The arbiter with a decision model" and "The study". It waits for the item above. Run
+  `llm-evaluation` first (ADR-176).
+  - `llm/`: the key `api` of a stage and its refusals at load, the body and the path of a
+    `decisions` stage, the answer as content, `repeat` on `LLMRequest`, and the two new
+    fields of the cache key
+  - `configs/models.yaml`: the six stages of the epic and the two price rows. The stage
+    `arbiter_probe_jev` and the price row `typesafe/jev-router` are removed, with their
+    comments
+  - `pipeline/clusterer.py`: the decision instruction and the story instruction, word for
+    word; the request and the reading of an answer by the `api` of the stage;
+    `CANDIDATE_STAGES` in the order of the epic; Jev can be the proposal and
+    Microsoft-Decision-1 cannot; the billed cost of a cached candidate from `llm_calls`;
+    the second pass; the totals of the sets, the line of stability, the table of cuts, the
+    table of the two-model mode and the story table; the order of asking; the three stop
+    rules
+  - the tests of "Testing", all but its last point
+  - `uv run python -m meshbowl.cli cluster study --schema canon_v6 --arbiters`. When a stop
+    rule fires, stop and report; do not tune a rule, an instruction, a cut or a setting
+  - `docs/epics/llm-layer.md`, "A second kind of call": the status says built
+  **Done when:** the four checks of `CLAUDE.md` pass; the study ran with every candidate
+  the first two calls left; and `CHANGELOG.md` has its report: the comparison table, the
+  line of stability, the tables of cuts and of the two-model mode, the story table, the
+  cost per stage from `llm_calls`, the proposal, and for each decision candidate whether
+  it is usable.
+
+- [ ] **[phase 5]** The build takes one decision model as its arbiter (ADR-182). Section
+  "The build with a decision model". It waits for the study of the item above, and is built
+  only when that study shows a usable decision candidate.
+  - `configs/clustering.yaml`: `arbiter_cut: 0.5`. `cluster build`: `--arbiter-cut`, its
+    refusal with a chat stage, and the cut in the report line of merges
+  - the last point of "Testing"
+  - no two-model mode, and no change to the joining rules
+  - with no usable decision candidate nothing is built, and `CHANGELOG.md` says so
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry; or
+  `CHANGELOG.md` says that no decision candidate is usable and that the part is not built.
+
+- [ ] **[phase 5]** The trial build and the file, with the new proposal (ADR-180 to
+  ADR-182, ADR-172). Section "After the study". It waits for the two items above.
+  - the dry run with the proposed `t_high`, `t_low` and candidate as flags, and
+    `--arbiter-cut 0.5` when the candidate is a decision model. An estimate over $6 is
+    reported to the owner and the build is not run
+  - the build with the same flags and `--max-usd` at the estimate plus one half, in the
+    foreground, with `$env:PYTHONUTF8 = '1'` in the same PowerShell command
+  - a throwaway script writes `eval/clusters/canon_v6_<date>.md`: the eight parts of
+    `clustering.md`, "The file", with the changes of the epic's "The file". It prints the
+    tables of the study through the functions of the module and counts nothing itself. The
+    file is committed, the script is not, and `eval/clusters/canon_v6_2026-10-11.md` is
+    deleted in the same commit
+  - `configs/clustering.yaml` values and `dedup_arbiter` are not changed here
+  - `docs/epics/clustering.md` and `docs/epics/arbiter-candidates.md`: the status lines
+  **Done when:** the new file is committed and the old one is gone; and `CHANGELOG.md` has
+  the report of the build, the cost per stage from `llm_calls` and how each new part of
+  the file was computed. The owner then decides: see the first item.
 
 - [ ] **[phase 5]** The owner's values go into the settings, and `canon_v6` is built with
-  them (ADR-172). It waits for the decision of the item above.
+  them (ADR-172). It waits for the decision of the first item.
   - `configs/clustering.yaml`: `t_high` and `t_low` as the owner gave them, `measured_on`
-    with the embedder label of `canon_v6`, `arbiter_stage: dedup_arbiter`
+    with the embedder label of `canon_v6`, `arbiter_stage: dedup_arbiter`, and
+    `arbiter_cut` as the owner gave it when the model is a decision model (ADR-182)
   - `configs/models.yaml`: `dedup_arbiter` takes the model and the settings of the
-    candidate the owner picked. The four `arbiter_probe_*` stages stay, like the `probe_*`
-    stages
+    candidate the owner picked. The `arbiter_probe_*` and `story_probe_*` stages stay,
+    like the `probe_*` stages
+  - if the owner picked a model or a cut the trial build did not use: a new trial build
+    and a new file come first, and the owner says yes or no again (ADR-182)
+  - if the owner asked for the two-model mode: stop and report. It needs a design
+    (ADR-180)
   - `uv run python -m meshbowl.cli cluster build --schema canon_v6` with no flag, and once
     more: the second build must ask no model and write the same clusters
   - `docs/epics/clustering.md`: the status line, and a part "Measured" with the values, the
@@ -85,13 +166,6 @@ model, the key check of `CLAUDE.md` must print `8c8`.
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
 
-- [phase 5] `arbiter_probe_jev` gave an answer for 18 of 220 labelled pairs —
-  `configs/models.yaml`. 176 calls failed with `response hit the 100-token cap`, all at
-  Crusoe, and 26 with `response is not JSON: Unterminated string`, all at Google AI
-  Studio. The 202 failed calls were billed $0.17. The stage has 100 output tokens and no
-  `reasoning` key (ADR-171, "Jev"). Observed in the run of `cluster study --arbiters` on
-  `canon_v6`, 2026-10-11.
-
 - [phase 5] `cluster build` ends with `UnicodeEncodeError` when its output cannot hold a
   Cyrillic letter — `clusterer.py:1726`. The log line `cluster_join_stopped` prints the
   two sentences of the pair. The trial build of `canon_v6` ran as a background command
@@ -99,18 +173,9 @@ model, the key check of `CLAUDE.md` must print `8c8`.
   stopped join and wrote no row. `cluster label` sets `errors="replace"` on its output
   (`cli.py:1057`); the build does not. Observed 2026-10-12 UTC.
 
-- [phase 5] [owner] The owner asked on 2026-10-11 to measure two more arbiter candidates
-  before the decision of ADR-172, and to give Jev a fair run. The decision on `t_high`,
-  `t_low`, the arbiter and yes or no waits for that. Read on 2026-10-11 from
-  `https://openrouter.ai/api/v1/models/<id>/endpoints`:
-  - `qwen/qwen3.8-flash`: one provider, Alibaba, $0.15 in and $0.47 out per million
-    tokens. It takes `reasoning` and `structured_outputs`. Qwen3.7 Flash costs $0.03 and
-    $0.13.
-  - `microsoft/microsoft-decision-1`: one provider, Azure, $0.042 in and $0 out per
-    million tokens, 32,768 tokens of context. Its modality is `text->decisions`: it
-    writes no text, and returns a probability for each fixed answer option. Its endpoint
-    lists no supported parameter, so no `structured_outputs` and no `reasoning`. The
-    arbiter reads a JSON answer today (`read_arbiter`).
-  - `typesafe/jev-router` is by TypeSafe and still has 0 endpoints. The owner thought
-    Microsoft-Decision-1 was Jev; the two pages name two makers.
-  The four candidates are fixed in ADR-171 and in `CANDIDATE_STAGES`.
+- [phase 9] `eval/llm_cache/` is not in git — `.gitignore:16`. The clusters of a build
+  depend on the arbiter answers it holds, and a machine with an empty cache asks every
+  pair again. The documentation of Jev says its probabilities "differ slightly from run to
+  run" (`docs/epics/arbiter-candidates.md`, "The cache"), so a pair near the cut can get
+  another answer there than in the build the owner accepted. Read 2026-10-12, in the
+  design review of ADR-185.
