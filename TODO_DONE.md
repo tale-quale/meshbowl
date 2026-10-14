@@ -1914,3 +1914,20 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** `eval/gold/pairs.jsonl` holds a label for every pair of both sample
   files, and the file is committed.
 
+- [x] **[phase 5]** The first two calls to a decision model (ADR-183).
+  `docs/epics/arbiter-candidates.md`, "The first two calls". No file under `src/`, `tests/`
+  or `configs/` changes in this item.
+  - a throwaway script, not committed. It takes the key from `get_settings()`
+  - the pair, the body, the two paths in their order and the rule for a good answer are
+    those of the section. Nothing else is tried
+  - Jev 1.13 with no good answer on either path: stop and report. No name of a field is
+    guessed from the answer
+  - Microsoft-Decision-1 with no good answer: it leaves the list. The epic is corrected in
+    "The candidates" and wherever it says seven, and the items below read "six"
+  - the two bodies and the two raw answers go into the epic, under "The first two calls",
+    with the path that answered. A real answer that differs from "Read on 2026-10-12"
+    inside the rules of the section corrects the epic
+  **Done when:** the epic holds the bodies, the raw answers and the path; `CHANGELOG.md`
+  has the entry with the billed cost of each call; and Jev 1.13 gave a good answer, or the
+  stop is reported.
+

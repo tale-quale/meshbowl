@@ -1,5 +1,41 @@
 # Changelog
 
+## 2026-10-14 — The first two calls to a decision model
+
+ADR-183. No code changed. A throwaway script, not committed, took the key from
+`get_settings()` (it ends with `8c8`). It sent the first labelled pair of
+`eval/gold/pairs.jsonl` with the decision instruction.
+
+- **Jev 1.13** answered on `POST /api/v1/systemone` with HTTP 200: probability 0.89,
+  639 input tokens, model `typesafe/jev-1.13-20260917`, provider `TypeSafe`. Billed
+  $0.000026838. The alpha path was not called.
+- **Microsoft-Decision-1** answered on the same path with HTTP 200: probability 0.99867,
+  309 input tokens, model `microsoft/microsoft-decision-1-20261009`, provider `Azure`.
+  Billed $0.000012978. It stays on the list, so the study has seven candidates.
+
+Both answers are good by the rule of the epic. The code of the next item is built for
+`/api/v1/systemone`. The calls went through no stage, so they are not in `llm_calls`.
+Total billed: $0.000039816.
+
+The two bodies differ only in `model` and `provider.order`. The full `state` and
+instruction are in `docs/epics/arbiter-candidates.md`, "The first two calls":
+
+```
+{"model": "typesafe/jev-1.13", "state": "Item 1: …\nItem 2: …",
+ "questions": {"q": {"type": "noul", "instructions": "<the decision instruction>"}},
+ "provider": {"order": ["TypeSafe"], "allow_fallbacks": false}}
+{"model": "microsoft/microsoft-decision-1", "state": "Item 1: …\nItem 2: …",
+ "questions": {"q": {"type": "noul", "instructions": "<the decision instruction>"}},
+ "provider": {"order": ["Azure"], "allow_fallbacks": false}}
+```
+
+The two raw answers:
+
+```
+{"model":"typesafe/jev-1.13-20260917","answers":{"q":{"type":"noul","noul":0.89}},"usage":{"input_tokens":639,"output_tokens":20,"cost":0.000026838},"id":"gen-dec-1791981754-02XrN0xpPrUKjszUzunK","provider":"TypeSafe"}
+{"model":"microsoft/microsoft-decision-1-20261009","answers":{"q":{"type":"noul","noul":0.9986749764288143}},"usage":{"input_tokens":309,"output_tokens":1,"cost":0.000012978},"id":"gen-dec-1791981754-DUr9c502iw198yF1C9bk","provider":"Azure"}
+```
+
 ## 2026-10-11 — The trial build of `canon_v6`, and the file for the owner's decision
 
 ADR-172, step 4, points 2 to 5. No code changed. `configs/clustering.yaml` and

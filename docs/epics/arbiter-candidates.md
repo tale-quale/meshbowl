@@ -7,6 +7,7 @@ model.
 **Status, 2026-10-12:** designed with the owner, reviewed, and confirmed by the owner
 after the review. The decisions are ADR-178 to ADR-185 in `decision-log.md`; ADR-185 holds
 the objections of the review and their outcome. Nothing here is built.
+**2026-10-14:** the first two calls are made. Both models answered on `/api/v1/systemone`.
 
 This file adds to `clustering.md`, "Step 3 — the study" and "Step 4 — the owner's
 decision", and to `llm-layer.md`. Where this file and the part "Jev" of `clustering.md`
@@ -150,6 +151,77 @@ check of `CLAUDE.md` prints `8c8` before it runs.
   the rules above allow, this file is corrected.
 
 The cost is two to three calls of about 300 input tokens: under one cent.
+
+### Made on 2026-10-14
+
+Both models gave a good answer on the first path, `POST /api/v1/systemone`. The alpha path
+was not called. **The code is built for `/api/v1/systemone`.** Microsoft-Decision-1 stays
+on the list, and the study has seven candidates.
+
+What the calls showed beyond "Read on 2026-10-12":
+
+- The id of the model list, `typesafe/jev-1.13`, is taken in `model`. The short name of
+  the documentation example was not tried.
+- Microsoft-Decision-1 answers on the same path with the same body. Only `model` and
+  `provider.order` differ.
+- The answer also holds `id`, as the documentation example shows. `model` names the dated
+  release, and `provider` the provider, as the documents say.
+- `usage.cost` is the input tokens times $0.042 per million, to the last digit, for both
+  models. Output tokens are free, as the documents say.
+- The same text counts as 639 input tokens for Jev and 309 for Microsoft-Decision-1.
+- Jev gives a probability with two digits, Microsoft-Decision-1 with sixteen.
+
+The `state` of both bodies, written here once:
+
+```
+Item 1: На конференции Yandex Scale представлены новые решения Yandex B2B Tech, включая ИИ-агента Алиса AI Про для бизнеса, сервис кибербезопасности Yandex Security, платформу DataLens Platform и автономный агент SourceCraft.
+Item 2: На конференции Yandex Scale 2026 представлены новые продукты и сервисы, включая Алису AI Про для бизнеса, платформу DataLens Platform, ИИ-разработчика в SourceCraft и сервис Yandex Security.
+```
+
+The `instructions` of both bodies are the decision instruction of "The arbiter with a
+decision model". This is the text sent, with its line breaks:
+
+```
+The input is two news items from Telegram channels. Each has a one-sentence summary, a
+quote from its post, the names it mentions, and the time its post was published. Decide
+whether both items report the same happening: one thing that happened once. Two items
+that give different details of that one thing are the same happening. A late report of
+that thing is the same happening. Two items are not the same happening when one of them
+reports an earlier or a later step of the story: a leak and the release, the date of an
+event and the event itself, a plan and its cancellation, a release and a reaction to it,
+a fact and its correction. Two items about the same company, product or person are not
+the same happening for that reason alone. When the items do not give enough to decide,
+the answer is no. Do both items report the same happening?
+```
+
+Jev 1.13, to `https://openrouter.ai/api/v1/systemone`, HTTP 200:
+
+```
+{"model": "typesafe/jev-1.13",
+ "state": "<the state above>",
+ "questions": {"q": {"type": "noul", "instructions": "<the decision instruction>"}},
+ "provider": {"order": ["TypeSafe"], "allow_fallbacks": false}}
+```
+
+```
+{"model":"typesafe/jev-1.13-20260917","answers":{"q":{"type":"noul","noul":0.89}},"usage":{"input_tokens":639,"output_tokens":20,"cost":0.000026838},"id":"gen-dec-1791981754-02XrN0xpPrUKjszUzunK","provider":"TypeSafe"}
+```
+
+Microsoft-Decision-1, to `https://openrouter.ai/api/v1/systemone`, HTTP 200:
+
+```
+{"model": "microsoft/microsoft-decision-1",
+ "state": "<the state above>",
+ "questions": {"q": {"type": "noul", "instructions": "<the decision instruction>"}},
+ "provider": {"order": ["Azure"], "allow_fallbacks": false}}
+```
+
+```
+{"model":"microsoft/microsoft-decision-1-20261009","answers":{"q":{"type":"noul","noul":0.9986749764288143}},"usage":{"input_tokens":309,"output_tokens":1,"cost":0.000012978},"id":"gen-dec-1791981754-DUr9c502iw198yF1C9bk","provider":"Azure"}
+```
+
+The pair is labelled `same`. Both answers are a "yes" at the cut 0.5. One pair says nothing
+about quality.
 
 ---
 
