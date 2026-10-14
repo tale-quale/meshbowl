@@ -31,25 +31,8 @@ check of `CLAUDE.md` must print `8c8`.
   only that: it gets a design of its own (ADR-186 to ADR-190). `t_high`, `t_low`, yes or
   no, and how many calls run in flight wait for the file of the item "The trial build in
   the two-model mode" below.
-
-- [ ] **[phase 5]** The trial build in the two-model mode, and its file (ADR-186 to ADR-190,
-  ADR-172). `docs/epics/two-model-arbiter.md`, "After it is built" and "The owner's file".
-  It waits for the item above.
-  - the dry run with `--t-high 0.85 --t-low 0.60 --arbiter-stage arbiter_probe_jev113
-    --middle-stage arbiter_probe_qwen38_thinking --middle-low 0.2 --middle-high 0.8`. An
-    estimate over $6 is reported to the owner and the build is not run
-  - the build with the same flags and `--max-usd` at the estimate plus one half, with
-    `$env:PYTHONUTF8 = '1'` in the same PowerShell command. A run that stops before it
-    writes is run again with the same command: the cache keeps every paid answer
-  - a throwaway script writes `eval/clusters/canon_v6_<date>.md` as the file of 2026-10-14,
-    with the model that answered each arbiter pair in parts 3 to 7. It checks its rebuild
-    against the stored rows. The file is committed, the script is not, and
-    `eval/clusters/canon_v6_2026-10-14.md` is deleted in the same commit
-  - `configs/clustering.yaml` values and `dedup_arbiter` are not changed here
-  - `docs/epics/two-model-arbiter.md` and `docs/epics/clustering.md`: the status lines
-  **Done when:** the new file is committed and the old one is gone; and `CHANGELOG.md` has
-  the report of the build, its time per step, the cost per stage from `llm_calls` and how
-  each new part of the file was computed. The owner then decides: see the first item.
+  **2026-10-14:** that file is committed: `eval/clusters/canon_v6_2026-10-14.md`, the
+  two-model build (`CHANGELOG.md`). Waits for the owner's decision on it.
 
 - [ ] **[phase 5]** The owner's values go into the settings, and `canon_v6` is built with
   them (ADR-172, ADR-186). It waits for the decision of the first item.

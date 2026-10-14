@@ -33,6 +33,13 @@ or more items. The file for the owner is `eval/clusters/canon_v6_2026-10-14.md`;
 of 2026-10-11 is gone. The owner has not decided yet, and the settings are still empty.
 `CHANGELOG.md` says what the code does where this file names no rule.
 
+**Two models, 2026-10-14:** the owner chose the two-model arbiter
+(`two-model-arbiter.md`, ADR-186 to ADR-190), and it is built. Its trial build of
+`canon_v6`, with Jev 1.13, Qwen3.8 Flash with thinking and the zone 0.2 to 0.8 as flags:
+1,052 clusters, 276 of them with two or more items. Its file replaces the file of the same
+name, `eval/clusters/canon_v6_2026-10-14.md`. The owner has not decided yet, and the
+settings are still empty.
+
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
 vectors come from the local embedding model (`embedder.md`). The ranker of phase 5 is not
 in this file: it reads the clusters, and its own design is not written yet

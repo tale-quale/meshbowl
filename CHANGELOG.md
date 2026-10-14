@@ -1,5 +1,85 @@
 # Changelog
 
+## 2026-10-14 — The trial build in the two-model mode, and its file
+
+ADR-172, ADR-186 to ADR-190, `two-model-arbiter.md`, "After it is built" and "The owner's
+file". No code changed. `configs/clustering.yaml` values and `dedup_arbiter` are not
+changed. **The owner has not decided yet.**
+
+1. The dry run with `--t-high 0.85 --t-low 0.60 --arbiter-stage arbiter_probe_jev113
+   --middle-stage arbiter_probe_qwen38_thinking --middle-low 0.2 --middle-high 0.8`:
+   1,685 pairs, estimated at $0.1922. Jev $0.0668, at the mean of 440 paid calls.
+   Qwen3.8 thinking $0.1255, for a middle share of 19.6%, from the 92 pairs of the build
+   from 0.60 to 0.85 with a cached Jev answer. It is under $6.
+2. The build with the same flags and `--max-usd 0.29`, the estimate plus one half, and
+   `$env:PYTHONUTF8 = '1'`. The key check printed `8c8`. One run, exit code 0:
+
+```
+items: 1566 with a vector; pairs within 10 days: 2020 at 0.60 or more
+merges: 9 forward, 334 vector, 558 of 1567 by the arbiter (zone 0.20 to 0.80; second model: 478 in the middle, 0 after a failed first call), 108 of 118 by a link
+no answer: 0 failed, 0 not asked at the first model; 0 failed, 0 not asked at the second
+joins stopped: 1 for one post, 79 for a "no", 3 for the weakest pair, 0 for no answer
+clusters: 1052, 276 with 2 or more items, largest 9, 267 with 2 or more channels
+model calls: 1610 for $0.0633, 575 from the cache
+  arbiter_probe_jev113: 1609 for $0.0630, 98 from the cache
+  arbiter_probe_qwen38_thinking: 1 for $0.0002, 477 from the cache
+billed $0.0633
+time: 1m 41s; asking the first model 1m 18s, the second 16.0s
+```
+
+**Cost per stage**, from `canon_v6.llm_calls`, the rows from 2026-10-14 22:42 UTC on:
+`arbiter_probe_jev113` 1,609 paid calls and 98 from the cache, $0.0630 by the price table
+and as billed; `arbiter_probe_qwen38_thinking` 1 paid call and 477 from the cache, $0.0002.
+No call failed. The build asked 1,707 pairs: the 1,685 of the table and 22 weakest pairs.
+
+**Time per step.** Jev: 1m 18s for 1,707 answers, 1,609 of them paid. Qwen3.8: 16 seconds,
+**which does not measure the thinking model**: 477 of its 478 answers came from the cache,
+as the trial build of the entry below asked it about every pair. That build measured about
+10 calls a minute with 8 in flight.
+
+**The middle is larger than estimated.** 478 of the 1,707 pairs Jev answered are in the
+middle: 28%, against 18% of the labelled pairs and the 19.6% of the dry run. At the billed
+costs of the study ($0.000040 a Jev call, $0.000381 a Qwen3.8 thinking call), that is about
+$147 per million pairs, against the $114 of the design. At 10 calls a minute, a million
+pairs with this share need about 470 hours of the thinking model.
+
+Against the build of the entry below (Qwen3.8 thinking alone): 1,052 clusters instead of
+1,054; 79 joins stopped by a "no" instead of 81; "yes" to 558 of 1,567 pairs (556) and to
+108 of 118 link pairs (107). The labelled pairs give the same counts: 10 of 143 `same` in
+two clusters, 10 of 38 `story` and 0 of 39 `different` in one cluster.
+
+### The file
+
+`eval/clusters/canon_v6_2026-10-14.md`, 1,537 lines. The date of the new file is the date
+of the old one, so it replaces it under the same name, and git keeps the old content. A
+throwaway script wrote it, adapted from the script of the entry below; it is not in the
+repository. It read `canon_v6`, the gold file and the cache, called no model and wrote no
+table.
+
+The script made the build again from the functions of `clusterer.py`, through both models
+over the cache: `arbiter_request` and `read_probability` for Jev, `Middle.answer` for the
+zone, `read_arbiter` for Qwen3.8, then `join_pairs`, `merged_pairs` and `cluster_rows`.
+All 1,707 Jev answers and all 478 Qwen3.8 answers came from the cache. **It checked its
+rows against the rows the build wrote**: the same 1,052 clusters, and for each of the 1,566
+items the same cluster, the same `join_reason` and the same similarity.
+
+Parts 1 to 9 are computed as in the entry below. New:
+
+- The head names both models and the zone, and has a table of the calls per stage.
+- Every answer of the arbiter in parts 3 to 7 names the model whose answer counted:
+  `"yes", by Jev at 0.93`; `"no", by Qwen3.8 in the middle (Jev 0.41)`; or `by Qwen3.8
+  after a failed Jev call`. Part 4 adds this line under each cluster of two the arbiter
+  joined. Part 5 counts the "no" answers by model: 763 by Jev, 256 by Qwen3.8. Part 6
+  gives the answer of the pair that would have joined, and of the pair after "because".
+- Part 3: 26 clusters, 21 with a pair under 0.60, 5 with a "no". Part 4: 83 clusters of two
+  joined by the arbiter, 15 by the vector under 0.90. Part 5: 1,019 "no" answers of 1,685.
+  Part 6: 83 stopped joins.
+- **What you decide**: `t_high` and `t_low`; yes or no to these clusters, which holds for
+  Jev, Qwen3.8 thinking, the zone 0.2 to 0.8 and the two values only; and how many calls
+  run in flight, with the times above.
+
+1,276 tests pass, as before, and 2 are deselected.
+
 ## 2026-10-14 — The two-model arbiter is built
 
 ADR-186 to ADR-190, `two-model-arbiter.md`, from "How a pair gets its answer" to

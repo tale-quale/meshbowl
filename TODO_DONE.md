@@ -2002,3 +2002,22 @@ Search it by keyword and read only the matching item. Never read it whole.
   - the joining rules, ADR-173 and the study do not change
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 5]** The trial build in the two-model mode, and its file (ADR-186 to ADR-190,
+  ADR-172). `docs/epics/two-model-arbiter.md`, "After it is built" and "The owner's file".
+  It waits for the item above.
+  - the dry run with `--t-high 0.85 --t-low 0.60 --arbiter-stage arbiter_probe_jev113
+    --middle-stage arbiter_probe_qwen38_thinking --middle-low 0.2 --middle-high 0.8`. An
+    estimate over $6 is reported to the owner and the build is not run
+  - the build with the same flags and `--max-usd` at the estimate plus one half, with
+    `$env:PYTHONUTF8 = '1'` in the same PowerShell command. A run that stops before it
+    writes is run again with the same command: the cache keeps every paid answer
+  - a throwaway script writes `eval/clusters/canon_v6_<date>.md` as the file of 2026-10-14,
+    with the model that answered each arbiter pair in parts 3 to 7. It checks its rebuild
+    against the stored rows. The file is committed, the script is not, and
+    `eval/clusters/canon_v6_2026-10-14.md` is deleted in the same commit
+  - `configs/clustering.yaml` values and `dedup_arbiter` are not changed here
+  - `docs/epics/two-model-arbiter.md` and `docs/epics/clustering.md`: the status lines
+  **Done when:** the new file is committed and the old one is gone; and `CHANGELOG.md` has
+  the report of the build, its time per step, the cost per stage from `llm_calls` and how
+  each new part of the file was computed. The owner then decides: see the first item.
+
