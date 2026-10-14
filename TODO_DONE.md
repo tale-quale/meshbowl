@@ -1969,3 +1969,21 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry; or
   `CHANGELOG.md` says that no decision candidate is usable and that the part is not built.
 
+- [x] **[phase 5]** The trial build and the file, with the new proposal (ADR-180 to
+  ADR-182, ADR-172). Section "After the study". It waits for the two items above.
+  - the dry run with the proposed `t_high`, `t_low` and candidate as flags, and
+    `--arbiter-cut 0.5` when the candidate is a decision model. An estimate over $6 is
+    reported to the owner and the build is not run
+  - the build with the same flags and `--max-usd` at the estimate plus one half, in the
+    foreground, with `$env:PYTHONUTF8 = '1'` in the same PowerShell command
+  - a throwaway script writes `eval/clusters/canon_v6_<date>.md`: the eight parts of
+    `clustering.md`, "The file", with the changes of the epic's "The file". It prints the
+    tables of the study through the functions of the module and counts nothing itself. The
+    file is committed, the script is not, and `eval/clusters/canon_v6_2026-10-11.md` is
+    deleted in the same commit
+  - `configs/clustering.yaml` values and `dedup_arbiter` are not changed here
+  - `docs/epics/clustering.md` and `docs/epics/arbiter-candidates.md`: the status lines
+  **Done when:** the new file is committed and the old one is gone; and `CHANGELOG.md` has
+  the report of the build, the cost per stage from `llm_calls` and how each new part of
+  the file was computed. The owner then decides: see the first item.
+

@@ -25,6 +25,12 @@ are still empty.
 them decision models, and Jev is `typesafe/jev-1.13`, not the router. The study, the trial
 build and the file run again. Where that file and the parts "The arbiter candidates" and
 "Jev" below disagree, that file is right.
+
+**Run again, 2026-10-14:** the study with the seven candidates proposes `t_high` 0.85,
+`t_low` 0.60 and `arbiter_probe_qwen38_thinking`, and no stop rule fired. The trial build
+of `canon_v6` ran with these three values as flags: 1,054 clusters, 276 of them with two
+or more items. The file for the owner is `eval/clusters/canon_v6_2026-10-14.md`; the file
+of 2026-10-11 is gone. The owner has not decided yet, and the settings are still empty.
 `CHANGELOG.md` says what the code does where this file names no rule.
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their

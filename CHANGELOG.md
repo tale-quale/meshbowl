@@ -1,5 +1,89 @@
 # Changelog
 
+## 2026-10-14 — The trial build with the new proposal, and the file for the owner
+
+ADR-172, ADR-180 to ADR-182, `arbiter-candidates.md`, "After the study". No code changed.
+`configs/clustering.yaml` values and `dedup_arbiter` are not changed. **The owner has not
+decided yet.**
+
+1. The dry run with `--t-high 0.85 --t-low 0.60 --arbiter-stage
+   arbiter_probe_qwen38_thinking --dry-run`: 1,685 pairs to the arbiter, estimated at
+   $0.5202, at $0.000309 a call (the 220 paid calls of the study). It is under $6. No
+   `--arbiter-cut`: the proposal is a chat model.
+2. The build with the same flags, three runs. All three had `$env:PYTHONUTF8 = '1'` and the
+   key check printed `8c8`.
+   - Run 1 had `--max-usd 0.78`, the estimate plus one half. Its first calls cost about
+     $0.00045 each, so the owner asked to raise the limit to $1.00. It was stopped by hand
+     after 42 paid calls ($0.0187).
+   - Run 2 had `--max-usd 1.00`. Claude Code stopped it after 1,549 paid calls ($0.6019),
+     because the computer ran low on memory. It was near its end.
+   - Run 3, the same command, read 1,692 answers from the cache and paid 14 calls
+     ($0.0142). Exit code 0.
+
+   Neither stopped run wrote a row. The report of run 3:
+
+```
+items: 1566 with a vector; pairs within 10 days: 2020 at 0.60 or more
+merges: 9 forward, 334 vector, 556 of 1567 by the arbiter, 107 of 118 by a link
+no answer: 0 failed, 0 not asked
+joins stopped: 1 for one post, 81 for a "no", 3 for the weakest pair, 0 for no answer
+clusters: 1054, 276 with 2 or more items, largest 9, 267 with 2 or more channels
+model calls: 14 for $0.0142, 1692 from the cache
+billed $0.0142
+```
+
+**Cost per stage**, from `canon_v6.llm_calls`, the rows of `arbiter_probe_qwen38_thinking`
+from 2026-10-14 13:50 UTC on: 1,605 paid calls, $0.6348 by the price table and $0.6348 as
+billed. One call failed ("no message content in response" three times); run 3 asked its
+pair again. A paid call cost $0.000396 on average, against $0.000309 in the study.
+
+Against the build of 2026-10-11 (Gemini 3.8 Flash): 1,054 clusters instead of 1,036, and 81
+joins stopped by a "no" instead of 33. The arbiter said "yes" to 556 of 1,567 pairs
+(Gemini: 564) and to 107 of 118 link pairs (Gemini: 112).
+
+### The file
+
+`eval/clusters/canon_v6_2026-10-14.md`, 1,486 lines. The file of 2026-10-11 is deleted in
+the same commit. A throwaway script wrote it; the script is not in the repository. It read
+`canon_v6`, the gold file and the cache. It called no model and wrote no table: its
+provider was the cache around a provider that answers "not in the cache" and sends nothing.
+
+The script made the build again from the functions of `clusterer.py`: `read_corpus`,
+`Space.of`, `plan_pairs`, `arbiter_request` and `read_arbiter` over the cache,
+`join_pairs`, `merged_pairs` and `cluster_rows`. All 1,706 answers came from the cache.
+**It then checked its rows against the rows the build wrote**: the same 1,054 clusters,
+and for each of the 1,566 items the same cluster, the same `join_reason` and the same
+similarity. A cluster number in the file is the `id` of `clusters`.
+
+How each part was computed. Parts 2 to 8 are computed as on 2026-10-11 (the entry
+"The trial build of `canon_v6`" below says how); only the new parts are described here.
+
+1. **One page.** `Study.run()` with `--arbiters`, over the same cache-only provider, with
+   `record_calls` of the module replaced by a function that writes nothing. Every answer
+   of the seven candidates, of the second pass and of the story question came from the
+   cache, so no candidate has a paid call in this run: the billed cost of one call is the
+   mean bill of the paid rows of its stage in `llm_calls`, as the study does it (ADR-180).
+   For `arbiter_probe_qwen38_thinking` that mean holds the calls of this trial build, so
+   it is $0.000381 here and $0.000309 in the report of the study. The file prints the
+   report fields of the module as tables and counts nothing itself: the proposals, the
+   table for `t_low`, the bands, the totals of the sets, the candidates, the line of
+   stability, the table of cuts, the table of the two-model mode and the stop rules. The
+   two-model mode's rough cost moves with that mean as well.
+3. 25 clusters: 20 with a pair under 0.60, 5 with a "no".
+4. 85 clusters of two joined by the arbiter, 20 shown; 15 joined by the vector under 0.90,
+   10 shown.
+5. The arbiter said "no" to 1,022 of the 1,685 pairs of the table.
+6. All 85 stopped joins.
+7. Of 143 pairs labelled `same`, 10 are in two clusters. Of 38 labelled `story`, 10 are in
+   one cluster. Of 39 labelled `different`, none is.
+9. **For phase 6**, new: the story table of the study, from `StudyReport.stories`.
+
+The file ends with **What you decide**: `t_high` and `t_low`; the model of
+`dedup_arbiter` and the cut of a decision model; yes or no to these clusters; and whether
+the two-model mode gets a design. Each point names the parts that speak to it.
+
+1,223 tests pass, as before, and 2 are deselected.
+
 ## 2026-10-14 — The build can take a decision model as its arbiter
 
 ADR-182. The study of the entry below showed a usable decision candidate (Jev 1.13 and

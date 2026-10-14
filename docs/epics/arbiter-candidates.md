@@ -6,8 +6,12 @@ model.
 
 **Status, 2026-10-12:** designed with the owner, reviewed, and confirmed by the owner
 after the review. The decisions are ADR-178 to ADR-185 in `decision-log.md`; ADR-185 holds
-the objections of the review and their outcome. Nothing here is built.
-**2026-10-14:** the first two calls are made. Both models answered on `/api/v1/systemone`.
+the objections of the review and their outcome.
+**Built and run, 2026-10-14:** the first two calls are made, and both models answered on
+`/api/v1/systemone`. The decision call path, the seven candidates, the new tables of the
+study and the cut of the build are built. The study ran: the proposal is
+`arbiter_probe_qwen38_thinking`, and both decision models are usable. The trial build and
+the file `eval/clusters/canon_v6_2026-10-14.md` wait for the owner's decision.
 
 This file adds to `clustering.md`, "Step 3 — the study" and "Step 4 — the owner's
 decision", and to `llm-layer.md`. Where this file and the part "Jev" of `clustering.md`
