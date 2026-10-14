@@ -230,6 +230,7 @@ def test_the_committed_config_holds_the_settings_of_the_design() -> None:
     config = ClusteringConfig.load()
 
     assert config == SETTINGS
+    assert config.arbiter_cut == 0.5
     assert config.max_gap == timedelta(days=10)
     assert config.auto_gap == timedelta(hours=72)
 
@@ -239,7 +240,8 @@ def test_the_four_values_of_the_owner_are_read_when_they_are_set(tmp_path: Path)
     path.write_text(
         "max_gap_days: 7\nauto_gap_hours: 48\nlink_max_posts_per_channel: 3\n"
         "max_unanswered_share: 0.05\nt_high: 0.9\nt_low: 0.65\n"
-        "measured_on: some/model@abc\narbiter_stage: dedup_arbiter\nsample:\n  floor: 0.6\n",
+        "measured_on: some/model@abc\narbiter_stage: dedup_arbiter\narbiter_cut: 0.7\n"
+        "sample:\n  floor: 0.6\n",
         encoding="utf-8",
     )
 
@@ -248,9 +250,22 @@ def test_the_four_values_of_the_owner_are_read_when_they_are_set(tmp_path: Path)
     assert (config.t_high, config.t_low) == (0.9, 0.65)
     assert (config.measured_on, config.arbiter_stage) == ("some/model@abc", "dedup_arbiter")
     assert (config.max_gap_days, config.sample_floor) == (7, 0.6)
+    assert config.arbiter_cut == 0.7
 
 
-@pytest.mark.parametrize("missing", ["max_gap_days", "t_high", "arbiter_stage", "sample"])
+@pytest.mark.parametrize("cut", ["0", "1", "1.5"])
+def test_a_cut_that_is_not_above_0_and_under_1_fails_at_load(tmp_path: Path, cut: str) -> None:
+    committed = clusterer_module.CLUSTERING_CONFIG.read_text(encoding="utf-8")
+    path = tmp_path / "clustering.yaml"
+    path.write_text(committed.replace("arbiter_cut: 0.5", f"arbiter_cut: {cut}"), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="not above 0 and under 1"):
+        ClusteringConfig.load(path)
+
+
+@pytest.mark.parametrize(
+    "missing", ["max_gap_days", "t_high", "arbiter_stage", "arbiter_cut", "sample"]
+)
 def test_a_config_that_lacks_a_setting_fails_at_load(tmp_path: Path, missing: str) -> None:
     lines = {
         "max_gap_days": "max_gap_days: 10",
@@ -261,6 +276,7 @@ def test_a_config_that_lacks_a_setting_fails_at_load(tmp_path: Path, missing: st
         "t_low": "t_low: null",
         "measured_on": "measured_on: null",
         "arbiter_stage": "arbiter_stage: null",
+        "arbiter_cut": "arbiter_cut: 0.5",
         "sample": "sample:\n  floor: 0.55",
     }
     del lines[missing]
@@ -3321,6 +3337,116 @@ async def test_the_dry_run_command_builds_no_provider_and_prints_the_estimate(
         "the calls of the weakest-pair check come on top",
     ]
     assert await stored_clusters(happenings) == {}
+
+
+class DecisionArbiter(Arbiter):
+    """A fake decision arbiter: 0.7 for a "yes" of ``said``, 0.3 for a "no"."""
+
+    async def complete(self, request: LLMRequest) -> LLMResult:
+        assert request.schema == DECISION_SCHEMA
+        self.requests.append(request)
+        verdict = self._said.get(self.sentences(request), self._default)
+        if verdict is None:
+            return self.result_for(request, FakeAnswer(content="", status="error", error="502"))
+        return self.result_for(
+            request, FakeAnswer(content=json.dumps({"noul": 0.7 if verdict else 0.3}))
+        )
+
+
+DECISION_STAGE = "arbiter_probe_jev113"
+
+
+async def test_a_build_with_a_decision_arbiter_writes_the_clusters_and_replays_free(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    arbiter = DecisionArbiter(SAID)
+    cached = CachedProvider(arbiter, routing=Routing.load(), root=tmp_path / "cache")
+
+    first = await cluster_build(happenings, cached, arbiter_stage=DECISION_STAGE).run()
+    clusters = await stored_clusters(happenings)
+    second = await cluster_build(happenings, cached, arbiter_stage=DECISION_STAGE).run()
+
+    # The cut of the file, 0.5: the same answers, so the same clusters as a chat arbiter.
+    assert first.cut == second.cut == 0.5
+    assert set(clusters) == EXPECTED_CLUSTERS
+    assert (first.arbiter_yes, first.link_yes, first.calls) == (2, 1, 4)
+    # The second build asks no model and writes the same clusters.
+    assert arbiter.calls == 4
+    assert (second.calls, second.from_cache) == (0, 4)
+    assert set(await stored_clusters(happenings)) == EXPECTED_CLUSTERS
+
+
+async def test_another_cut_on_the_same_cache_asks_no_model(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    arbiter = DecisionArbiter(SAID)
+    cached = CachedProvider(arbiter, routing=Routing.load(), root=tmp_path / "cache")
+    await cluster_build(happenings, cached, arbiter_stage=DECISION_STAGE).run()
+
+    report = await ClusterBuild(
+        happenings,
+        cached,
+        SETTINGS,
+        LABEL,
+        t_high=T_HIGH,
+        t_low=T_LOW,
+        arbiter_stage=DECISION_STAGE,
+        arbiter_cut=0.8,
+        now=NOW,
+    ).run()
+
+    # Every answer is 0.7 or 0.3, so at 0.8 each is a "no".
+    assert report.cut == 0.8
+    assert (report.arbiter_yes, report.link_yes) == (0, 0)
+    assert (arbiter.calls, report.calls) == (4, 0)
+
+
+async def test_an_arbiter_cut_with_a_chat_arbiter_is_refused_at_the_start(
+    happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arbiter = Arbiter(SAID)
+    run_build_over(happenings, monkeypatch, arbiter)
+
+    assert await cmd_cluster_build(None, T_HIGH, T_LOW, ARBITER_STAGE, False, None, 0.5) == 1
+
+    assert capsys.readouterr().out.splitlines() == [
+        f"--arbiter-cut is read only for a decision model, and {ARBITER_STAGE} calls a chat model"
+    ]
+    assert arbiter.calls == 0
+    assert await stored_clusters(happenings) == {}
+
+
+@pytest.mark.parametrize("cut", [0.0, 1.0, 1.5])
+async def test_a_cut_outside_0_and_1_is_refused(happenings: AsyncSession, cut: float) -> None:
+    arbiter = DecisionArbiter(SAID)
+    build = ClusterBuild(
+        happenings,
+        arbiter,
+        SETTINGS,
+        LABEL,
+        t_high=T_HIGH,
+        t_low=T_LOW,
+        arbiter_stage=DECISION_STAGE,
+        arbiter_cut=cut,
+    )
+
+    with pytest.raises(BuildRefused, match="not above 0 and under 1"):
+        await build.run()
+    assert arbiter.calls == 0
+
+
+async def test_the_report_of_a_build_with_a_decision_arbiter_names_the_cut(
+    happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_build_over(happenings, monkeypatch, DecisionArbiter(SAID))
+
+    assert await cmd_cluster_build(None, T_HIGH, T_LOW, DECISION_STAGE, False, None, 0.6) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert (
+        "merges: 1 forward, 3 vector, 2 of 3 by the arbiter at the cut 0.60, 1 of 1 by a link"
+        in lines
+    )
 
 
 def test_the_report_lines_of_a_build_read_as_the_design_shows_them(

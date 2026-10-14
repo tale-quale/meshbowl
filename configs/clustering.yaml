@@ -17,5 +17,9 @@ t_low: null
 measured_on: null             # the embedder label the two values were measured with
 arbiter_stage: null           # `dedup_arbiter` after the decision
 
+# Read only when the arbiter stage calls a decision model (ADR-182): a probability at this
+# value or over it is a "yes". Above 0 and under 1. `--arbiter-cut` replaces it for a run.
+arbiter_cut: 0.5
+
 sample:
   floor: 0.55

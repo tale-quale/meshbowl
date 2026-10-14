@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-10-14 — The build can take a decision model as its arbiter
+
+ADR-182. The study of the entry below showed a usable decision candidate (Jev 1.13 and
+Microsoft-Decision-1 both found at least half of the 49 `same` pairs at 0.5), so this part
+is built. 1,223 tests pass (11 new).
+
+- `configs/clustering.yaml` has `arbiter_cut: 0.5`. A value that is not above 0 and under
+  1 fails at load.
+- `cluster build --arbiter-cut X` replaces it for one run. With a chat arbiter the build
+  stops at its start with one line: `--arbiter-cut is read only for a decision model, and
+  <stage> calls a chat model`. A flag outside 0 to 1 is refused the same way.
+- The cut is read only for a decision stage. With such a stage the line of merges names it:
+  `2 of 3 by the arbiter at the cut 0.60`. `clusters` gets no column.
+- The joining rules and the rule for a pair with no answer did not change. There is no
+  two-model mode.
+
+The cache holds the probability, so a build at another cut asks no model: a test builds
+at 0.5, then at 0.8 on the same cache, with 0 calls.
+
 ## 2026-10-14 — Decision models can be called, and the study ran with seven candidates
 
 ADR-178 to ADR-181, ADR-183. 1,212 tests pass (45 new).

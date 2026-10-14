@@ -1958,3 +1958,14 @@ Search it by keyword and read only the matching item. Never read it whole.
   cost per stage from `llm_calls`, the proposal, and for each decision candidate whether
   it is usable.
 
+- [x] **[phase 5]** The build takes one decision model as its arbiter (ADR-182). Section
+  "The build with a decision model". It waits for the study of the item above, and is built
+  only when that study shows a usable decision candidate.
+  - `configs/clustering.yaml`: `arbiter_cut: 0.5`. `cluster build`: `--arbiter-cut`, its
+    refusal with a chat stage, and the cut in the report line of merges
+  - the last point of "Testing"
+  - no two-model mode, and no change to the joining rules
+  - with no usable decision candidate nothing is built, and `CHANGELOG.md` says so
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry; or
+  `CHANGELOG.md` says that no decision candidate is usable and that the part is not built.
+

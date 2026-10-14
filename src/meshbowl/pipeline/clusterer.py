@@ -142,6 +142,13 @@ ROUND1_QUOTAS: tuple[tuple[str, int], ...] = (
 # ------------------------------------------------------------------------------ config
 
 
+def checked_cut(value: float, name: str) -> float:
+    """A cut of a decision arbiter, which must be above 0 and under 1 (ADR-182)."""
+    if not 0 < value < 1:
+        raise ValueError(f"{name} {value:g} is not above 0 and under 1")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class ClusteringConfig:
     """Everything in ``configs/clustering.yaml``."""
@@ -161,6 +168,9 @@ class ClusteringConfig:
     arbiter_stage: str | None
     #: The lower edge of the lowest band of round 1.
     sample_floor: float
+    #: The probability from which a decision arbiter's answer is a "yes" (ADR-182). Read
+    #: only when the arbiter stage is a decision stage.
+    arbiter_cut: float = 0.5
 
     @classmethod
     def load(cls, path: Path | None = None) -> ClusteringConfig:
@@ -181,6 +191,7 @@ class ClusteringConfig:
                 measured_on=optional("measured_on", str),
                 arbiter_stage=optional("arbiter_stage", str),
                 sample_floor=float(raw["sample"]["floor"]),
+                arbiter_cut=checked_cut(float(raw["arbiter_cut"]), "arbiter_cut"),
             )
         except (KeyError, TypeError) as exc:
             raise ValueError(f"configs/clustering.yaml lacks a setting: {exc}") from exc
@@ -1592,6 +1603,8 @@ class ClusterReport:
     max_gap_days: int
     max_unanswered_share: float
     dry_run: bool = False
+    #: The cut of a decision arbiter (ADR-182). Nothing for a chat arbiter.
+    cut: float | None = None
     items: int = 0
     #: The pairs at ``t_low`` or more.
     pairs: int = 0
@@ -1737,6 +1750,7 @@ class ClusterBuild:
         t_high: float | None = None,
         t_low: float | None = None,
         arbiter_stage: str | None = None,
+        arbiter_cut: float | None = None,
         max_usd: Decimal | None = None,
         now: datetime | None = None,
         concurrency: int = DEFAULT_CONCURRENCY,
@@ -1747,6 +1761,7 @@ class ClusterBuild:
         self._label = embedder_label
         self._routing = routing or Routing.load()
         self._flags = (t_high, t_low, arbiter_stage)
+        self._cut_flag = arbiter_cut
         self._budget = CostBudget.from_routing(self._routing, max_usd)
         self._now = now
         self._concurrency = max(1, concurrency)
@@ -1770,6 +1785,7 @@ class ClusterBuild:
         report = ClusterReport(
             label=self._label,
             stage=values.arbiter_stage,
+            cut=self._cut(values.arbiter_stage),
             t_high=values.t_high,
             t_low=values.t_low,
             max_gap_days=self._config.max_gap_days,
@@ -1817,7 +1833,10 @@ class ClusterBuild:
         return report
 
     async def _values(self, corpus: Corpus) -> BuildValues:
-        """The five refusals of the start, in the order of the design, or the values."""
+        """The refusals of the start, in the order of the design, or the values.
+
+        A cut passed as a flag is refused with a chat arbiter, and outside 0 to 1
+        (ADR-182)."""
         if corpus.without_vector:
             raise BuildRefused(
                 f"{corpus.without_vector} item(s) have no vector under {self._label}: "
@@ -1828,9 +1847,19 @@ class ClusterBuild:
             self._config, self._label, t_high=t_high, t_low=t_low, arbiter_stage=arbiter_stage
         )
         try:
-            self._routing.stage(values.arbiter_stage)
+            stage = self._routing.stage(values.arbiter_stage)
         except KeyError as exc:
             raise BuildRefused(str(exc.args[0])) from None
+        if self._cut_flag is not None:
+            if stage.api != DECISIONS:
+                raise BuildRefused(
+                    f"--arbiter-cut is read only for a decision model, and {stage.stage} "
+                    "calls a chat model"
+                )
+            try:
+                checked_cut(self._cut_flag, "--arbiter-cut")
+            except ValueError as exc:
+                raise BuildRefused(str(exc)) from None
         column = (
             await self._session.execute(
                 text(
@@ -1847,6 +1876,12 @@ class ClusterBuild:
                 'see docs/epics/clustering.md, "The two window columns"'
             )
         return values
+
+    def _cut(self, stage_name: str) -> float | None:
+        """The cut of a decision arbiter: the flag, else the file. Nothing for a chat one."""
+        if self._routing.stage(stage_name).api != DECISIONS:
+            return None
+        return self._config.arbiter_cut if self._cut_flag is None else self._cut_flag
 
     def _charge(self, result: LLMResult, report: ClusterReport) -> None:
         """Count one call against the dollar ceiling and in the report."""
@@ -1870,7 +1905,8 @@ class ClusterBuild:
         await record_calls(self._session, [result], "news", first.id)
         self._charge(result, report)
         stage = self._routing.stage(report.stage)
-        answer = read_arbiter(result.content, stage) if result.ok else None
+        cut = STUDY_CUT if report.cut is None else report.cut
+        answer = read_arbiter(result.content, stage, cut) if result.ok else None
         if answer is None:
             report.failed += 1
             log.warning("cluster_arbiter_failed", news_id=first.id, error=result.error)

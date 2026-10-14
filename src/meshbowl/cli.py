@@ -1164,12 +1164,14 @@ async def cmd_cluster_build(
     arbiter_stage: str | None,
     dry_run: bool,
     max_usd: Decimal | None,
+    arbiter_cut: float | None = None,
 ) -> int:
     """Make the clusters of one schema from nothing (ADR-167 to ADR-170, ADR-173).
 
-    A build changes no item. The three flags replace the values of
-    ``configs/clustering.yaml`` for one run. With ``--dry-run`` nothing is written and no
-    model is asked, so no provider is built at all.
+    A build changes no item. The four flags replace the values of
+    ``configs/clustering.yaml`` for one run; ``--arbiter-cut`` only for a decision
+    arbiter (ADR-182). With ``--dry-run`` nothing is written and no model is asked, so
+    no provider is built at all.
     """
     config = ClusteringConfig.load()
     label = EmbedderConfig.load().label
@@ -1190,6 +1192,7 @@ async def cmd_cluster_build(
                 t_high=t_high,
                 t_low=t_low,
                 arbiter_stage=arbiter_stage,
+                arbiter_cut=arbiter_cut,
                 max_usd=max_usd,
             ).run(dry_run=dry_run)
     except BuildRefused as exc:
@@ -1212,9 +1215,10 @@ def _print_cluster_build(report: ClusterReport) -> None:
     if report.dry_run:
         _print_cluster_dry_run(report)
         return
+    cut = "" if report.cut is None else f" at the cut {report.cut:.2f}"
     print(
         f"merges: {report.forward} forward, {report.vector} vector, "
-        f"{report.arbiter_yes} of {report.arbiter_sent} by the arbiter, "
+        f"{report.arbiter_yes} of {report.arbiter_sent} by the arbiter{cut}, "
         f"{report.link_yes} of {report.link_sent} by a link"
     )
     print(f"no answer: {report.failed} failed, {report.not_asked} not asked")
@@ -1528,6 +1532,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="the stage of configs/models.yaml that answers a pair (default: the file)",
     )
     cluster_build.add_argument(
+        "--arbiter-cut",
+        type=float,
+        metavar="X",
+        help="for a decision arbiter: the probability from which an answer is a yes "
+        "(default: the file)",
+    )
+    cluster_build.add_argument(
         "--dry-run",
         action="store_true",
         help="count the pairs the arbiter would get and price them; asks and writes nothing",
@@ -1588,6 +1599,7 @@ def main(argv: list[str] | None = None) -> int:
                         args.arbiter_stage,
                         args.dry_run,
                         args.max_usd,
+                        args.arbiter_cut,
                     )
                 return cmd_cluster_label()
             return await cmd_sweep(args.channels, args.pages, args.backfill)
