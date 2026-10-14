@@ -7,33 +7,6 @@ on more arbiter candidates: `docs/epics/arbiter-candidates.md`. Design for the t
 arbiter: `docs/epics/two-model-arbiter.md`. Before any command that calls a model, the key
 check of `CLAUDE.md` must print `8c8`.
 
-- [ ] **[phase 5]** The study, the trial build of `canon_v6` and the owner's file (ADR-171,
-  ADR-172). Section "Step 4 — the owner's decision", its five points in order.
-  - `uv run python -m meshbowl.cli cluster study --schema canon_v6 --arbiters`. When a stop
-    rule fires, stop and report; do not tune a rule, a prompt or a setting
-  - `ALTER TABLE canon_v6.clusters DROP COLUMN window_start, DROP COLUMN window_end;` after
-    a count shows the table has 0 rows. No other schema is touched
-  - the dry run with the proposed `t_high`, `t_low` and candidate as flags. An estimate
-    over $6 is reported to the owner and the build is not run
-  - the build with the same flags and `--max-usd` at the estimate plus one half
-  - a throwaway script writes `eval/clusters/canon_v6_<date>.md` with the eight parts of
-    "The file", through the functions of the module. The file is committed, the script is
-    not
-  - `configs/clustering.yaml` and `dedup_arbiter` are not changed here
-  **Done when:** the file is committed; `CHANGELOG.md` has the report of the study, the
-  report of the build, the cost per stage from `llm_calls` and how each part of the file
-  was computed; and the owner has decided `t_high`, `t_low`, the model of `dedup_arbiter`
-  and yes or no. **Waits for the owner**, who asked for more candidates before deciding
-  (ADR-178 to ADR-185). The decision is made on the file of the item "The trial build and
-  the file, with the new proposal" below. It also covers the cut of a decision model, and
-  whether the two-model mode gets a design (ADR-180).
-  **2026-10-14:** the owner read the file of 2026-10-14 and chose the two-model mode, and
-  only that: it gets a design of its own (ADR-186 to ADR-190). `t_high`, `t_low`, yes or
-  no, and how many calls run in flight wait for the file of the item "The trial build in
-  the two-model mode" below.
-  **2026-10-14:** that file is committed: `eval/clusters/canon_v6_2026-10-14.md`, the
-  two-model build (`CHANGELOG.md`). Waits for the owner's decision on it.
-
 - [ ] **[phase 5]** The owner's values go into the settings, and `canon_v6` is built with
   them (ADR-172, ADR-186). It waits for the decision of the first item.
   - `configs/clustering.yaml`: `t_high` and `t_low` as the owner gave them, `measured_on`
