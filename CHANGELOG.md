@@ -1,5 +1,50 @@
 # Changelog
 
+## 2026-10-14 — The owner's values are the settings, and `canon_v6` is built from them
+
+ADR-172, ADR-186, ADR-191. The owner decided on the file of the two-model trial build:
+`t_high` 0.85 and `t_low` 0.60, yes to the clusters, and 8 calls in flight as before. The
+values, the models and the zone are those of the trial build, so no new trial build was
+needed.
+
+- `configs/clustering.yaml`: `t_high: 0.85`, `t_low: 0.60`, `measured_on:
+  Qwen/Qwen3-Embedding-0.6B@97b0c614be4d`, `arbiter_stage: dedup_arbiter`, `middle_stage:
+  dedup_arbiter_middle`, the zone 0.2 to 0.8. `arbiter_cut` stays `null`.
+- `configs/models.yaml`: `dedup_arbiter` has the settings of `arbiter_probe_jev113`, and the
+  new stage `dedup_arbiter_middle` those of `arbiter_probe_qwen38_thinking`, key for key. A
+  check showed both give the cache key of their probe stage. The probe and story stages
+  stay. The comment on the placeholder model now names only `editor` and
+  `channel_profiler`.
+- Tests: the tests of one chat arbiter used `dedup_arbiter`, which is now Jev, so they use
+  `arbiter_probe_deepseek41`. Its price row makes a call $0.000224 instead of $0.000266, so
+  one line of the printed report changed from $0.0011 to $0.0009. The tests of the command
+  take their settings from the test instead of the committed file, as one chat model
+  cannot run with the file's middle stage (ADR-190). New: a test pins the two stages to
+  the probe stages, and a test runs the command with the committed settings and no flag.
+
+**The build**, `cluster build --schema canon_v6` with no flag, twice, with
+`$env:PYTHONUTF8 = '1'`; the key check printed `8c8`. Both runs gave this report, except
+for the time (20.5s and 19.8s), and exit code 0:
+
+```
+items: 1566 with a vector; pairs within 10 days: 2020 at 0.60 or more
+merges: 9 forward, 334 vector, 558 of 1567 by the arbiter (zone 0.20 to 0.80; second model: 478 in the middle, 0 after a failed first call), 108 of 118 by a link
+no answer: 0 failed, 0 not asked at the first model; 0 failed, 0 not asked at the second
+joins stopped: 1 for one post, 79 for a "no", 3 for the weakest pair, 0 for no answer
+clusters: 1052, 276 with 2 or more items, largest 9, 267 with 2 or more channels
+model calls: 0 for $0.0000, 2185 from the cache
+  dedup_arbiter: 0 for $0.0000, 1707 from the cache
+  dedup_arbiter_middle: 0 for $0.0000, 478 from the cache
+billed $0.0000
+time: 20.5s; asking the first model 10.8s, the second 3.2s
+```
+
+A throwaway script read `canon_v6.cluster_news` after each build: 1,566 rows, one per item,
+in 1,052 clusters. The clusters of the two builds, as sets of items with their
+`join_reason` and similarity, are the same. The cluster numbers differ, as at every build.
+
+1,277 tests pass (1 new), and 2 are deselected.
+
 ## 2026-10-14 — The trial build in the two-model mode, and its file
 
 ADR-172, ADR-186 to ADR-190, `two-model-arbiter.md`, "After it is built" and "The owner's

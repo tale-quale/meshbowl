@@ -9,7 +9,8 @@ holds the objections of the review and their outcome. Built on 2026-10-14, from 
 pair gets its answer" to "Testing" (`CHANGELOG.md`). The trial build ran on 2026-10-14:
 1,052 clusters, and 478 of the 1,707 pairs Jev answered were in the middle (28%, against
 18% of the labelled pairs). Its file is `eval/clusters/canon_v6_2026-10-14.md`. The owner
-has not decided yet.
+said yes on the same day (ADR-191): the settings hold `dedup_arbiter` and
+`dedup_arbiter_middle`, and `canon_v6` is built from them with no flag.
 
 This file adds to `clustering.md`, "The arbiter" and "Joining", and to
 `arbiter-candidates.md`, "The build with a decision model". It designs the mode that

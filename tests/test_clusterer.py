@@ -235,10 +235,17 @@ def signals_of(
 def test_the_committed_config_holds_the_settings_of_the_design() -> None:
     config = ClusteringConfig.load()
 
-    assert config == SETTINGS
-    # The two-model arbiter: no cut, no middle stage, and the zone of ADR-187 (ADR-190).
+    # The owner's values (ADR-191), and the two-model arbiter with no cut (ADR-190).
+    assert config == replace(
+        SETTINGS,
+        t_high=0.85,
+        t_low=0.60,
+        measured_on=LABEL,
+        arbiter_stage="dedup_arbiter",
+        middle_stage="dedup_arbiter_middle",
+    )
     assert config.arbiter_cut is None
-    assert (config.middle_stage, config.middle_low, config.middle_high) == (None, 0.2, 0.8)
+    assert (config.middle_low, config.middle_high) == (0.2, 0.8)
     assert config.max_gap == timedelta(days=10)
     assert config.auto_gap == timedelta(hours=72)
 
@@ -1850,7 +1857,8 @@ def test_the_parser_takes_the_two_cluster_commands() -> None:
 # arbiter is a fake that answers a pair by its two sentences.
 
 T_HIGH, T_LOW = 0.85, 0.60
-ARBITER_STAGE = "dedup_arbiter"
+#: A chat arbiter for the tests of one model: `dedup_arbiter` is Jev since ADR-191.
+ARBITER_STAGE = "arbiter_probe_deepseek41"
 ARBITER = Routing.load().stage(ARBITER_STAGE)
 DAY = 24.0
 
@@ -3027,7 +3035,7 @@ async def test_the_ceiling_leaves_the_same_pairs_unasked_on_two_runs(
     committing_session: AsyncSession,
 ) -> None:
     await many_pairs(committing_session, 20)
-    # One call costs $0.000266 on the price row of the stage, so the fifth one is over.
+    # One call costs $0.000224 on the price row of the stage, so the sixth one is over.
     ceiling = Decimal("0.0012")
 
     runs = []
@@ -3285,9 +3293,19 @@ class _Transport:
 
 
 def run_build_over(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, arbiter: FakeProvider
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    arbiter: FakeProvider,
+    config: ClusteringConfig = SETTINGS,
 ) -> None:
-    """Point `cmd_cluster_build` at the test session and at a fake arbiter."""
+    """Point `cmd_cluster_build` at the test session, at a fake arbiter, and at ``config``
+    in place of `configs/clustering.yaml`. The committed file holds the two-model arbiter
+    (ADR-191), and a build of one model needs a file without a middle stage (ADR-190)."""
+
+    def load(cls: type[ClusteringConfig], path: Path | None = None) -> ClusteringConfig:
+        return config
+
+    monkeypatch.setattr(ClusteringConfig, "load", classmethod(load))
 
     @asynccontextmanager
     async def scope() -> AsyncIterator[AsyncSession]:
@@ -3320,9 +3338,9 @@ async def test_the_build_command_prints_the_report_and_exits_zero(
         "no answer: 0 failed, 0 not asked",
         'joins stopped: 1 for one post, 0 for a "no", 0 for the weakest pair, 0 for no answer',
         "clusters: 8, 4 with 2 or more items, largest 3, 3 with 2 or more channels",
-        "model calls: 4 for $0.0011, 0 from the cache",
+        "model calls: 4 for $0.0009, 0 from the cache",
         # The bill equals the table cost, so no pair is named (ADR-146).
-        "billed $0.0011",
+        "billed $0.0009",
     ]
     assert len(await stored_clusters(happenings)) == 8
 
@@ -3351,7 +3369,7 @@ async def test_the_build_command_with_no_values_is_refused_with_one_line(
     arbiter = Arbiter()
     run_build_over(happenings, monkeypatch, arbiter)
 
-    # The committed settings hold no threshold yet.
+    # Settings with no threshold.
     assert await cmd_cluster_build(None, None, None, None, False, None) == 1
 
     assert capsys.readouterr().out.splitlines() == [
@@ -4348,6 +4366,27 @@ async def test_the_build_command_takes_the_middle_flags(
     )
 
 
+async def test_the_build_command_with_the_committed_settings_asks_the_two_models_of_the_owner(
+    happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    provider = TwoModels(PROBABILITY)
+    run_build_over(happenings, monkeypatch, provider, ClusteringConfig.load())
+
+    # No flag: the values, the arbiter and the zone come from the file (ADR-191).
+    assert await cmd_cluster_build(None, None, None, None, False, None) == 0
+
+    lines = [line for line in capsys.readouterr().out.splitlines() if "cluster_" not in line]
+    assert lines[1] == (
+        "merges: 1 forward, 3 vector, 2 of 3 by the arbiter (zone 0.20 to 0.80; second model: "
+        "1 in the middle, 1 after a failed first call), 1 of 1 by a link"
+    )
+    assert {request.stage for request in provider.requests} == {
+        "dedup_arbiter",
+        "dedup_arbiter_middle",
+    }
+    assert set(await stored_clusters(happenings)) == EXPECTED_CLUSTERS
+
+
 async def test_the_build_command_refuses_a_zone_flag_with_no_middle_stage(
     happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -5019,8 +5058,10 @@ def test_the_candidate_stages_have_the_settings_of_the_design() -> None:
         assert routing.stage(STORY_STAGES[stage]) == replace(found, stage=STORY_STAGES[stage])
         price = routing.prices[model]
         assert (price.input_per_mtok, price.output_per_mtok) == (Decimal("0.042"), Decimal(0))
-    # `dedup_arbiter` keeps its placeholder until the owner decides.
-    assert routing.stage("dedup_arbiter").model == "deepseek/deepseek-v4-flash-0731"
+    # The owner's arbiter (ADR-191): the settings of Jev and of Qwen3.8 thinking, key for
+    # key, under the names of the build, so the cache answers them.
+    assert routing.stage("dedup_arbiter") == replace(routing.stage(JEV), stage="dedup_arbiter")
+    assert routing.stage("dedup_arbiter_middle") == replace(thinking, stage="dedup_arbiter_middle")
 
 
 # ------------------------------------------------------------- the decision candidates

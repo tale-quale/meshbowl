@@ -7,28 +7,6 @@ on more arbiter candidates: `docs/epics/arbiter-candidates.md`. Design for the t
 arbiter: `docs/epics/two-model-arbiter.md`. Before any command that calls a model, the key
 check of `CLAUDE.md` must print `8c8`.
 
-- [ ] **[phase 5]** The owner's values go into the settings, and `canon_v6` is built with
-  them (ADR-172, ADR-186). It waits for the decision of the first item.
-  - `configs/clustering.yaml`: `t_high` and `t_low` as the owner gave them, `measured_on`
-    with the embedder label of `canon_v6`, `arbiter_stage: dedup_arbiter`,
-    `middle_stage: dedup_arbiter_middle`, and the zone 0.2 to 0.8 (ADR-187)
-  - `configs/models.yaml`: `dedup_arbiter` takes the settings of `arbiter_probe_jev113`,
-    and a new stage `dedup_arbiter_middle` those of `arbiter_probe_qwen38_thinking`, key
-    for key, so the cache answers them. The `arbiter_probe_*` and `story_probe_*` stages
-    stay, like the `probe_*` stages
-  - if the owner asked for another number of calls in flight: stop and report. No setting
-    holds it yet, so it needs a design (ADR-190)
-  - if the owner picked another model, zone or value than the trial build used: a new
-    trial build and a new file come first, and the owner says yes or no again (ADR-182)
-  - `uv run python -m meshbowl.cli cluster build --schema canon_v6` with no flag, and once
-    more: the second build must ask no model and write the same clusters
-  - `docs/epics/clustering.md`: the status line, and a part "Measured" with the values, the
-    labels behind them and the counts of the build. `PLAN.md`, phase 5: one line with the
-    values and the number of clusters
-  - if the owner said no to the clusters, nothing of this item is done: stop and report
-  **Done when:** the four checks of `CLAUDE.md` pass; `canon_v6.cluster_news` has one row
-  per item; the second build reports 0 paid calls; and `CHANGELOG.md` has the entry.
-
 ## Discovered
 
 - [phase 5] [owner] `cluster build`, `cluster study` and `cluster sample` compare every item

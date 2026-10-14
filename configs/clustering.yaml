@@ -2,7 +2,7 @@
 # Design: docs/epics/clustering.md, "Settings".
 #
 # `cluster sample` and `cluster label` read the first block and `sample`. The four values
-# in the middle are empty until the owner decides them after the study.
+# in the middle are the owner's, of 2026-10-14 (ADR-191).
 
 version: 1
 
@@ -11,11 +11,11 @@ auto_gap_hours: 72            # only a pair inside it merges by similarity alone
 link_max_posts_per_channel: 2
 max_unanswered_share: 0.02    # over it a build writes nothing (ADR-173)
 
-# Set by the owner after the study (ADR-172). Empty until then.
-t_high: null
-t_low: null
-measured_on: null             # the embedder label the two values were measured with
-arbiter_stage: null           # `dedup_arbiter` after the decision
+# Set by the owner after the study (ADR-172), on the two-model trial build (ADR-191).
+t_high: 0.85
+t_low: 0.60
+measured_on: Qwen/Qwen3-Embedding-0.6B@97b0c614be4d   # the embedder label of the two values
+arbiter_stage: dedup_arbiter  # Jev 1.13, a decision model (ADR-186)
 
 # Read only when one decision model is the arbiter, with no middle stage (ADR-182,
 # ADR-190): a probability at this value or over it is a "yes". Above 0 and under 1.
@@ -28,7 +28,7 @@ arbiter_cut: null
 # the chat model of `middle_stage` answers. The zone is checked at every load:
 # 0 < middle_low < middle_high < 1. `--middle-stage`, `--middle-low` and `--middle-high`
 # replace them for a run.
-middle_stage: null            # `dedup_arbiter_middle` after the decision
+middle_stage: dedup_arbiter_middle   # Qwen3.8 Flash with thinking (ADR-188)
 middle_low: 0.2
 middle_high: 0.8
 

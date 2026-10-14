@@ -259,18 +259,31 @@ stages:
     allow_fallbacks: false
     total_timeout_s: 60
 
-  # The three stages below, `dedup_arbiter`, `editor` and `channel_profiler`, are not
-  # built yet. Their model `deepseek/deepseek-v4-flash-0731` is a placeholder from
-  # before ADR-069. Each stage picks its model by measurement when it is built
-  # (ADR-113).
-  # `dedup_arbiter` takes the candidate of the study the owner picks (ADR-172).
+  # The arbiter of `cluster build`: two models (ADR-186, ADR-191). `dedup_arbiter` has the
+  # settings of `arbiter_probe_jev113`, and `dedup_arbiter_middle` those of
+  # `arbiter_probe_qwen38_thinking`, key for key: the cache key holds the model and its
+  # settings, not the stage name, so the answers of the trial build are reused.
   dedup_arbiter:
-    model: deepseek/deepseek-v4-flash-0731
-    provider_order: [DeepInfra, OpenInference]
+    api: decisions
+    model: typesafe/jev-1.13
+    provider_order: [TypeSafe]
+    allow_fallbacks: false
+    total_timeout_s: 60
+
+  dedup_arbiter_middle:
+    model: qwen/qwen3.8-flash
+    provider_order: [Alibaba]
     allow_fallbacks: false
     structured_outputs: true
     temperature: 0.0
+    reasoning: true
+    max_output_tokens: 6000
+    timeout_s: 240
+    total_timeout_s: 240
 
+  # The two stages below, `editor` and `channel_profiler`, are not built yet. Their model
+  # `deepseek/deepseek-v4-flash-0731` is a placeholder from before ADR-069. Each stage
+  # picks its model by measurement when it is built (ADR-113).
   editor:
     model: deepseek/deepseek-v4-flash-0731
     provider_order: [DeepInfra, OpenInference]

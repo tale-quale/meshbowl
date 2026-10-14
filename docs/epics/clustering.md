@@ -37,8 +37,12 @@ of 2026-10-11 is gone. The owner has not decided yet, and the settings are still
 (`two-model-arbiter.md`, ADR-186 to ADR-190), and it is built. Its trial build of
 `canon_v6`, with Jev 1.13, Qwen3.8 Flash with thinking and the zone 0.2 to 0.8 as flags:
 1,052 clusters, 276 of them with two or more items. Its file replaces the file of the same
-name, `eval/clusters/canon_v6_2026-10-14.md`. The owner has not decided yet, and the
-settings are still empty.
+name, `eval/clusters/canon_v6_2026-10-14.md`.
+
+**Decided and built, 2026-10-14:** the owner took `t_high` 0.85 and `t_low` 0.60, said yes
+to these clusters and kept 8 calls in flight (ADR-191). The settings hold the values and
+the two models, and `canon_v6` is built from them with no flag: 1,052 clusters. See
+"Measured, 2026-10-14".
 
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
 vectors come from the local embedding model (`embedder.md`). The ranker of phase 5 is not
@@ -656,6 +660,8 @@ sample:
 
 `dedup_arbiter` in `configs/models.yaml` keeps its placeholder model until the decision.
 Nothing reads it before: with `arbiter_stage` empty, a build needs `--arbiter-stage`.
+Since 2026-10-14 the file holds the owner's values and the two-model arbiter: see
+"Measured, 2026-10-14" below, and `two-model-arbiter.md`, "The settings".
 
 ### Running it again
 
@@ -863,6 +869,40 @@ Then `configs/clustering.yaml` gets the two values, the embedder label and
 `arbiter_stage: dedup_arbiter`; `dedup_arbiter` in `configs/models.yaml` gets its model;
 and the build runs once more without flags. A changed value is a new build. The arbiter
 answers are cached, so it costs only the pairs that are new to the band.
+
+## Measured, 2026-10-14 — the owner's values (ADR-191)
+
+The owner decided on the file of the two-model trial build,
+`eval/clusters/canon_v6_2026-10-14.md`.
+
+| Setting | Value |
+|---|---|
+| `t_high` | 0.85 |
+| `t_low` | 0.60 |
+| `measured_on` | `Qwen/Qwen3-Embedding-0.6B@97b0c614be4d` |
+| `arbiter_stage` | `dedup_arbiter`: Jev 1.13, a decision model |
+| `middle_stage` | `dedup_arbiter_middle`: Qwen3.8 Flash with thinking |
+| The zone | 0.2 to 0.8 |
+| Calls in flight | 8, as before |
+
+The labels behind them, from the study of 2026-10-14 (220 pairs of both rounds):
+
+- `t_high` 0.85: 57 of the 60 labels of the stratum `high` are `same`, 0.95 (0.86 to 0.98).
+- `t_low` 0.60: the band just under it, `band_0.55`, has 0 `same` of 24, 0.00 (0.00 to
+  0.14). `band_0.60` has 4 of 26.
+- The two models, on the labelled pairs: under 0.85, 42 "yes", 2 of them wrong (both
+  `story`), 40 of 49 `same` found; on all pairs, 135 "yes", 3 wrong, 132 of 143 found.
+
+The build of `canon_v6` with these settings and no flag, twice:
+
+- 1,566 items, 2,020 pairs at 0.60 or more, 1,685 sent to the arbiter and 22 weakest pairs.
+- Merges: 9 forward, 334 vector, 558 of 1,567 by the arbiter, 108 of 118 by a link. 478
+  pairs went to the middle stage, none after a failed first call. No pair has no answer.
+- Joins stopped: 1 for one post, 79 for a "no", 3 for the weakest pair.
+- 1,052 clusters, 276 of them with two or more items, the largest of 9, 267 with two or
+  more channels. `cluster_news` has one row per item.
+- Both builds read all 2,185 answers from the cache, paid nothing, and wrote the same
+  clusters. Each took about 20 seconds.
 
 ---
 
