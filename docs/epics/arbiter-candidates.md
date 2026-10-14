@@ -542,7 +542,10 @@ built, and `CHANGELOG.md` says so.
 - **The cut.** `configs/clustering.yaml` gets `arbiter_cut: 0.5`, and `cluster build` gets
   `--arbiter-cut`. A value that is not above 0 and under 1 raises at load time. Both are
   read only when the arbiter stage is a `decisions` stage. With a chat stage,
-  `--arbiter-cut` is refused with one line, and the build stops at its start.
+  `--arbiter-cut` is refused with one line, and the build stops at its start. ADR-190
+  changed this: the committed value is `null`, one decision model with no cut in the file
+  or the flag is refused, and a cut is refused with a middle stage
+  (`two-model-arbiter.md`, "The settings").
 - The report of a build with a decision stage names the cut in its line of merges.
   `clusters` gets no column for it.
 - A failed call is a pair with no answer, as today (ADR-173). The joining rules do not

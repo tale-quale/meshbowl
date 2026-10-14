@@ -5,7 +5,8 @@ pair, and a chat model answers the pairs where the decision model is not sure.
 
 **Status, 2026-10-14:** designed with the owner, reviewed, and confirmed by the owner
 after the review. The decisions are ADR-186 to ADR-190 in `decision-log.md`; ADR-190
-holds the objections of the review and their outcome. Nothing here is built.
+holds the objections of the review and their outcome. Built on 2026-10-14, from "How a
+pair gets its answer" to "Testing" (`CHANGELOG.md`). The trial build has not run yet.
 
 This file adds to `clustering.md`, "The arbiter" and "Joining", and to
 `arbiter-candidates.md`, "The build with a decision model". It designs the mode that

@@ -1,5 +1,45 @@
 # Changelog
 
+## 2026-10-14 — The two-model arbiter is built
+
+ADR-186 to ADR-190, `two-model-arbiter.md`, from "How a pair gets its answer" to
+"Testing". No model was called. The joining rules, ADR-173 and the study do not change.
+
+- **`cluster build` can ask two models.** With a middle stage, the arbiter stage must be a
+  decision model. Its probability at the high number or over it is a "yes", at the low
+  number or under it a "no". In between, and after a failed first call, the middle stage
+  answers. A failed or cut-off second answer is no answer. All first calls come first,
+  then the second calls, in the same order. A weakest pair asks the first model, then the
+  second; the ceiling is checked before each call.
+- **Settings.** `configs/clustering.yaml` has `middle_stage: null`, `middle_low: 0.2`,
+  `middle_high: 0.8`, and `arbiter_cut: null` instead of 0.5. The zone is checked at every
+  load. `cluster build` has `--middle-stage`, `--middle-low` and `--middle-high`. Refused
+  at the start with one line: a chat arbiter or a decision middle stage; a cut from the
+  flag or the file with a middle stage; one decision model with no cut anywhere; a zone
+  flag with no middle stage; a zone outside `0 < low < high < 1`.
+- **The report.** The line of merges names the zone and the pairs the second model was
+  asked about, "in the middle" and "after a failed first call". These two counts hold the
+  link pairs and the weakest pairs too. The line of no answers counts by step. In this
+  mode "failed at the first model" is always 0, as a failed first call goes to the second
+  model. One cost line per stage. A new last line gives the time of the build, and in this
+  mode the time of each step. A build with one model also prints its time now.
+- **The dry run** prices a first call per pair, plus a second call for the share in the
+  middle. The share comes from the cached first answers of the pairs from `t_low` up to
+  `t_high`. With none, it comes from the labelled pairs of that range, whose probabilities
+  are also read from the cache: this differs only for a labelled pair the build never
+  asks, such as a forward pair. With neither, the second model is not priced, and the line
+  says so. The line names the source and how many pairs the share rests on.
+- `BuildOutcome` keeps each first probability and why the second model answered a pair,
+  for the owner's file of the next item.
+- The existing tests of ADR-182 now give the cut in the settings or the flag.
+
+**The dry run on `canon_v6`**, with the flags of the trial build: 1,685 pairs to the arbiter.
+First model $0.0668 (the mean of 440 paid Jev calls). Middle share 19.6%, from the 92 pairs
+of the build from 0.60 to 0.85 with a cached Jev answer. Second model $0.1255 (the mean of
+1,824 paid Qwen3.8 thinking calls). Estimate $0.1922.
+
+1,276 tests pass (53 new), and 2 are deselected.
+
 ## 2026-10-14 — The trial build with the new proposal, and the file for the owner
 
 ADR-172, ADR-180 to ADR-182, `arbiter-candidates.md`, "After the study". No code changed.

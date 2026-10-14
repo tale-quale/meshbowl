@@ -175,6 +175,17 @@ def cache_path(root: Path, key: str) -> Path:
     return root / key[:SHARD_LEN] / f"{key}.json"
 
 
+def stored_answer(routing: Routing, request: LLMRequest, root: Path | None = None) -> str | None:
+    """The stored content for ``request``, or nothing. Reads the disk and calls no model.
+
+    For a step that wants an answer the cache already holds and has no provider: the dry
+    run of the two-model arbiter (ADR-190, objection 7).
+    """
+    path = cache_path(CACHE_ROOT if root is None else root, cache_key(routing, request))
+    stored = _read(path, request)
+    return None if stored is None else stored.content
+
+
 # ------------------------------------------------------------------------------ on disk
 
 

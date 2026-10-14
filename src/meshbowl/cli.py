@@ -41,6 +41,7 @@ from meshbowl.pipeline.canon import (
 from meshbowl.pipeline.clusterer import (
     SET_ALL,
     SET_UNDER,
+    SHARE_CACHED,
     STOP_NO,
     STOP_NO_ANSWER,
     STOP_ONE_POST,
@@ -57,6 +58,7 @@ from meshbowl.pipeline.clusterer import (
     SampleRefused,
     SampleReport,
     SetScore,
+    StageCalls,
     Study,
     StudyLine,
     StudyReport,
@@ -1165,13 +1167,16 @@ async def cmd_cluster_build(
     dry_run: bool,
     max_usd: Decimal | None,
     arbiter_cut: float | None = None,
+    middle_stage: str | None = None,
+    middle_low: float | None = None,
+    middle_high: float | None = None,
 ) -> int:
     """Make the clusters of one schema from nothing (ADR-167 to ADR-170, ADR-173).
 
-    A build changes no item. The four flags replace the values of
-    ``configs/clustering.yaml`` for one run; ``--arbiter-cut`` only for a decision
-    arbiter (ADR-182). With ``--dry-run`` nothing is written and no model is asked, so
-    no provider is built at all.
+    A build changes no item. The flags replace the values of ``configs/clustering.yaml``
+    for one run; ``--arbiter-cut`` only for one decision arbiter (ADR-182), and the three
+    ``--middle-*`` flags for the two-model arbiter (ADR-186, ADR-190). With ``--dry-run``
+    nothing is written and no model is asked, so no provider is built at all.
     """
     config = ClusteringConfig.load()
     label = EmbedderConfig.load().label
@@ -1193,6 +1198,9 @@ async def cmd_cluster_build(
                 t_low=t_low,
                 arbiter_stage=arbiter_stage,
                 arbiter_cut=arbiter_cut,
+                middle_stage=middle_stage,
+                middle_low=middle_low,
+                middle_high=middle_high,
                 max_usd=max_usd,
             ).run(dry_run=dry_run)
     except BuildRefused as exc:
@@ -1207,6 +1215,15 @@ async def cmd_cluster_build(
     return 0 if report.ok else 1
 
 
+def _duration(seconds: float) -> str:
+    """``4.2s``, ``3m 05s`` or ``2h 14m 09s``."""
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    hours, rest = divmod(round(seconds), 3600)
+    minutes, whole = divmod(rest, 60)
+    return f"{hours}h {minutes:02d}m {whole:02d}s" if hours else f"{minutes}m {whole:02d}s"
+
+
 def _print_cluster_build(report: ClusterReport) -> None:
     print(
         f"items: {report.items} with a vector; pairs within {report.max_gap_days} days: "
@@ -1215,13 +1232,26 @@ def _print_cluster_build(report: ClusterReport) -> None:
     if report.dry_run:
         _print_cluster_dry_run(report)
         return
+    two = report.middle_stage is not None
     cut = "" if report.cut is None else f" at the cut {report.cut:.2f}"
+    if two:
+        cut = (
+            f" (zone {report.middle_low:.2f} to {report.middle_high:.2f}; second model: "
+            f"{report.middle} in the middle, {report.fallback} after a failed first call)"
+        )
     print(
         f"merges: {report.forward} forward, {report.vector} vector, "
         f"{report.arbiter_yes} of {report.arbiter_sent} by the arbiter{cut}, "
         f"{report.link_yes} of {report.link_sent} by a link"
     )
-    print(f"no answer: {report.failed} failed, {report.not_asked} not asked")
+    if two:
+        print(
+            f"no answer: {report.failed} failed, {report.not_asked} not asked at the first "
+            f"model; {report.second_failed} failed, {report.second_not_asked} not asked "
+            "at the second"
+        )
+    else:
+        print(f"no answer: {report.failed} failed, {report.not_asked} not asked")
     stopped = report.stopped
     print(
         f"joins stopped: {stopped.get(STOP_ONE_POST, 0)} for one post, "
@@ -1238,7 +1268,21 @@ def _print_cluster_build(report: ClusterReport) -> None:
         f"model calls: {report.calls} for ${report.cost_usd:.4f}, "
         f"{report.from_cache} from the cache"
     )
+    if two:
+        for stage in (report.stage, report.middle_stage):
+            calls = report.stages.get(str(stage), StageCalls())
+            print(
+                f"  {stage}: {calls.calls} for ${calls.cost_usd:.4f}, "
+                f"{calls.from_cache} from the cache"
+            )
     _print_billed(report.billed)
+    if two:
+        print(
+            f"time: {_duration(report.seconds)}; asking the first model "
+            f"{_duration(report.first_seconds)}, the second {_duration(report.second_seconds)}"
+        )
+    else:
+        print(f"time: {_duration(report.seconds)}")
     if report.budget_exceeded:
         print("stopped asking: the dollar ceiling for this run is spent — raise --max-usd")
     if not report.written:
@@ -1250,6 +1294,15 @@ def _print_cluster_build(report: ClusterReport) -> None:
         )
 
 
+def _priced(per_call: Decimal, measured: int, stage: str) -> str:
+    """Where the cost of one call of a dry run comes from."""
+    if measured:
+        return (
+            f"at ${per_call:.6f} a call: the mean of {measured} paid calls of {stage} in llm_calls"
+        )
+    return f"from the price table: no paid call of {stage} is in llm_calls"
+
+
 def _print_cluster_dry_run(report: ClusterReport) -> None:
     to_arbiter = report.arbiter_sent + report.link_sent
     print(f"merges: {report.forward} forward, {report.vector} vector")
@@ -1257,19 +1310,51 @@ def _print_cluster_dry_run(report: ClusterReport) -> None:
         f"to the arbiter: {to_arbiter} pairs, "
         f"{report.arbiter_sent} by similarity and {report.link_sent} by a link"
     )
-    if report.measured_calls:
+    priced = _priced(report.per_call_usd, report.measured_calls, report.stage)
+    if report.middle_stage is None:
+        print(f"estimated cost: ${report.estimate_usd:.4f}, {priced}")
+        if report.thinks and not report.measured_calls:
+            print(f"{report.stage} thinks, and its thinking tokens are not in this estimate")
+        print("the calls of the weakest-pair check come on top")
+        return
+
+    second = report.second_estimate_usd
+    first = report.estimate_usd - (second or Decimal(0))
+    print(f"first model: ${first:.4f} for {to_arbiter} calls, {priced}")
+    if report.thinks and not report.measured_calls:
+        print(f"{report.stage} thinks, and its thinking tokens are not in this estimate")
+    span = f"from {report.t_low:.2f} to {report.t_high:.2f}"
+    zone = f"the zone {report.middle_low:.2f} to {report.middle_high:.2f}"
+    if report.share is None:
         print(
-            f"estimated cost: ${report.estimate_usd:.4f}, at ${report.per_call_usd:.6f} a call: "
-            f"the mean of {report.measured_calls} paid calls of {report.stage} in llm_calls"
+            f"middle share: not known: no pair {span} has a cached first answer, "
+            "of the build or labelled"
+        )
+    elif report.share_source == SHARE_CACHED:
+        print(
+            f"middle share: {report.share:.1%} in {zone}, of the {report.share_pairs} pairs "
+            f"of the build {span} with a cached first answer"
         )
     else:
         print(
-            f"estimated cost: ${report.estimate_usd:.4f}, from the price table: "
-            f"no paid call of {report.stage} is in llm_calls"
+            f"middle share: {report.share:.1%} in {zone}, of the {report.share_pairs} "
+            f"labelled pairs {span} with a cached first answer: no pair of the build in "
+            "that range has one"
         )
-        if report.thinks:
-            print(f"{report.stage} thinks, and its thinking tokens are not in this estimate")
-    print("the calls of the weakest-pair check come on top")
+    second_priced = _priced(
+        report.second_per_call_usd, report.second_measured_calls, str(report.middle_stage)
+    )
+    if second is None:
+        print(f"second model: not priced, as the share is not known; {second_priced}")
+    else:
+        print(
+            f"second model: ${second:.4f} for {report.share:.1%} of the {to_arbiter} pairs, "
+            f"{second_priced}"
+        )
+    if report.second_thinks and not report.second_measured_calls:
+        print(f"{report.middle_stage} thinks, and its thinking tokens are not in this estimate")
+    print(f"estimated cost: ${report.estimate_usd:.4f}")
+    print("the calls of the weakest-pair check and of the fallback come on top")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1539,6 +1624,24 @@ def build_parser() -> argparse.ArgumentParser:
         "(default: the file)",
     )
     cluster_build.add_argument(
+        "--middle-stage",
+        metavar="NAME",
+        help="the chat stage that answers the pairs a decision arbiter is not sure of "
+        "(default: the file)",
+    )
+    cluster_build.add_argument(
+        "--middle-low",
+        type=float,
+        metavar="X",
+        help="with a middle stage: a probability at it or under it is a no (default: the file)",
+    )
+    cluster_build.add_argument(
+        "--middle-high",
+        type=float,
+        metavar="X",
+        help="with a middle stage: a probability at it or over it is a yes (default: the file)",
+    )
+    cluster_build.add_argument(
         "--dry-run",
         action="store_true",
         help="count the pairs the arbiter would get and price them; asks and writes nothing",
@@ -1600,6 +1703,9 @@ def main(argv: list[str] | None = None) -> int:
                         args.dry_run,
                         args.max_usd,
                         args.arbiter_cut,
+                        args.middle_stage,
+                        args.middle_low,
+                        args.middle_high,
                     )
                 return cmd_cluster_label()
             return await cmd_sweep(args.channels, args.pages, args.backfill)

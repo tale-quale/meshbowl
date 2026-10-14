@@ -1987,3 +1987,18 @@ Search it by keyword and read only the matching item. Never read it whole.
   the report of the build, the cost per stage from `llm_calls` and how each new part of
   the file was computed. The owner then decides: see the first item.
 
+- [x] **[phase 5]** The two-model arbiter (ADR-186 to ADR-190).
+  `docs/epics/two-model-arbiter.md`, from "How a pair gets its answer" to "Testing".
+  - `pipeline/clusterer.py`: the answer of a pair through both models; the order of asking,
+    with the weakest pair one at a time and the ceiling before each call; the refusals at
+    the start; the report: the zone, middle and fallback counts, no-answer counts by step,
+    and the time of the build; the dry run's middle share, from cached first answers or
+    the labels, and which
+  - `configs/clustering.yaml`: `middle_stage: null`, `middle_low: 0.2`, `middle_high: 0.8`,
+    and `arbiter_cut: null` (ADR-190, objection 6); the zone checked at every load
+  - `cluster build`: `--middle-stage`, `--middle-low`, `--middle-high`, and their refusals
+  - the tests of "Testing", and the existing tests of ADR-182 changed for `arbiter_cut:
+    null`. No test calls a model
+  - the joining rules, ADR-173 and the study do not change
+  **Done when:** the four checks of `CLAUDE.md` pass and `CHANGELOG.md` has the entry.
+

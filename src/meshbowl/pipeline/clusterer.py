@@ -38,9 +38,10 @@ import hashlib
 import json
 import os
 import re
+import time
 from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import batched
@@ -76,6 +77,7 @@ from meshbowl.llm.base import (
     LLMUsage,
     parse_answer,
 )
+from meshbowl.llm.cache import stored_answer
 from meshbowl.llm.log import record_calls
 from meshbowl.llm.routing import (
     CHAT,
@@ -149,6 +151,13 @@ def checked_cut(value: float, name: str) -> float:
     return value
 
 
+def checked_zone(low: float, high: float) -> tuple[float, float]:
+    """The middle zone of the two-model arbiter: ``0 < low < high < 1`` (ADR-190)."""
+    if not 0 < low < high < 1:
+        raise ValueError(f"the middle zone {low:g} to {high:g} is not 0 < low < high < 1")
+    return low, high
+
+
 @dataclass(frozen=True, slots=True)
 class ClusteringConfig:
     """Everything in ``configs/clustering.yaml``."""
@@ -169,8 +178,15 @@ class ClusteringConfig:
     #: The lower edge of the lowest band of round 1.
     sample_floor: float
     #: The probability from which a decision arbiter's answer is a "yes" (ADR-182). Read
-    #: only when the arbiter stage is a decision stage.
-    arbiter_cut: float = 0.5
+    #: only for one decision arbiter with no middle stage, and refused with one (ADR-190).
+    arbiter_cut: float | None = None
+    #: The chat stage that answers the pairs of the middle zone (ADR-186). With it set the
+    #: arbiter is two models.
+    middle_stage: str | None = None
+    #: The middle zone: a first probability strictly between the two goes to the middle
+    #: stage (ADR-187). Checked at every load, also with no middle stage.
+    middle_low: float = 0.2
+    middle_high: float = 0.8
 
     @classmethod
     def load(cls, path: Path | None = None) -> ClusteringConfig:
@@ -180,8 +196,11 @@ class ClusteringConfig:
             value = raw[key]
             return None if value is None else kind(value)
 
+        def cut(value: Any) -> float:
+            return checked_cut(float(value), "arbiter_cut")
+
         try:
-            return cls(
+            config = cls(
                 max_gap_days=int(raw["max_gap_days"]),
                 auto_gap_hours=int(raw["auto_gap_hours"]),
                 link_max_posts_per_channel=int(raw["link_max_posts_per_channel"]),
@@ -191,10 +210,15 @@ class ClusteringConfig:
                 measured_on=optional("measured_on", str),
                 arbiter_stage=optional("arbiter_stage", str),
                 sample_floor=float(raw["sample"]["floor"]),
-                arbiter_cut=checked_cut(float(raw["arbiter_cut"]), "arbiter_cut"),
+                arbiter_cut=optional("arbiter_cut", cut),
+                middle_stage=optional("middle_stage", str),
+                middle_low=float(raw["middle_low"]),
+                middle_high=float(raw["middle_high"]),
             )
         except (KeyError, TypeError) as exc:
             raise ValueError(f"configs/clustering.yaml lacks a setting: {exc}") from exc
+        checked_zone(config.middle_low, config.middle_high)
+        return config
 
     @property
     def max_gap(self) -> timedelta:
@@ -1591,6 +1615,24 @@ def cluster_rows(
 
 # -------------------------------------------------------------------------- the report
 
+#: Why the middle stage was asked about a pair (ADR-186): its first probability was in the
+#: middle zone, or its first call failed.
+MIDDLE = "middle"
+FALLBACK = "fallback"
+
+#: Where the dry run took the share of the middle from (ADR-190, objection 7).
+SHARE_CACHED = "cached"
+SHARE_LABELS = "labels"
+
+
+@dataclass(slots=True)
+class StageCalls:
+    """The calls of one stage in a build, as ``llm_calls`` holds them."""
+
+    calls: int = 0
+    from_cache: int = 0
+    cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+
 
 @dataclass(slots=True)
 class ClusterReport:
@@ -1603,8 +1645,13 @@ class ClusterReport:
     max_gap_days: int
     max_unanswered_share: float
     dry_run: bool = False
-    #: The cut of a decision arbiter (ADR-182). Nothing for a chat arbiter.
+    #: The cut of one decision arbiter (ADR-182). Nothing for a chat arbiter and for two
+    #: models, where the zone decides (ADR-190).
     cut: float | None = None
+    #: The chat stage of the middle and its zone (ADR-186). Nothing with one model.
+    middle_stage: str | None = None
+    middle_low: float | None = None
+    middle_high: float | None = None
     items: int = 0
     #: The pairs at ``t_low`` or more.
     pairs: int = 0
@@ -1618,9 +1665,17 @@ class ClusterReport:
     link_yes: int = 0
     #: The pairs the weakest-pair check sent to the arbiter.
     weakest_sent: int = 0
-    #: Pairs with no answer: the call failed, or the ceiling was reached before it.
+    #: The pairs the middle stage was asked about: in the middle, or after a failed first
+    #: call. Pairs of the table and of the weakest-pair check alike.
+    middle: int = 0
+    fallback: int = 0
+    #: Pairs with no answer at the first model: the call failed, or the ceiling was reached
+    #: before it. With two models a failed first call goes to the middle stage instead.
     failed: int = 0
     not_asked: int = 0
+    #: Pairs with no answer at the middle stage, in the same two ways.
+    second_failed: int = 0
+    second_not_asked: int = 0
     stopped: dict[str, int] = field(default_factory=dict)
     clusters: int = 0
     clusters_of_many: int = 0
@@ -1630,12 +1685,19 @@ class ClusterReport:
     calls: int = 0
     from_cache: int = 0
     cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    #: The same three numbers for each stage.
+    stages: dict[str, StageCalls] = field(default_factory=dict)
     #: The table cost of the charged calls against what OpenRouter billed (ADR-146).
     billed: BilledCheck = field(default_factory=BilledCheck)
     budget_exceeded: bool = False
     #: False for a dry run, and for a build with too many pairs without an answer.
     written: bool = False
+    #: The time of the build, and the time spent asking each model, in seconds.
+    seconds: float = 0.0
+    first_seconds: float = 0.0
+    second_seconds: float = 0.0
     # A dry run only.
+    #: Every model together.
     estimate_usd: Decimal = field(default_factory=lambda: Decimal(0))
     per_call_usd: Decimal = field(default_factory=lambda: Decimal(0))
     #: The calls of the stage in ``llm_calls`` the cost of one call is the mean of. With
@@ -1643,6 +1705,17 @@ class ClusterReport:
     measured_calls: int = 0
     #: True when the stage thinks: the price table cannot estimate its thinking tokens.
     thinks: bool = False
+    #: Two models: the middle stage in the same four numbers. Its estimate is nothing when
+    #: the share of the middle is not known.
+    second_estimate_usd: Decimal | None = None
+    second_per_call_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    second_measured_calls: int = 0
+    second_thinks: bool = False
+    #: The share of the pairs from ``t_low`` up to ``t_high`` with a first probability in
+    #: the middle, where it was taken from, and the pairs it rests on.
+    share: float | None = None
+    share_source: str | None = None
+    share_pairs: int = 0
 
     @property
     def sent(self) -> int:
@@ -1651,7 +1724,7 @@ class ClusterReport:
 
     @property
     def no_answer(self) -> int:
-        return self.failed + self.not_asked
+        return self.failed + self.not_asked + self.second_failed + self.second_not_asked
 
     @property
     def too_many_unanswered(self) -> bool:
@@ -1673,6 +1746,28 @@ class BuildOutcome:
     answers: Mapping[Spot, bool | None]
     joined: Joined
     rows: tuple[ClusterRow, ...]
+    #: Two models: the first probability of each pair that has one, and why the middle
+    #: stage was asked about a pair. Empty with one model.
+    probabilities: Mapping[Spot, float] = field(default_factory=dict)
+    second: Mapping[Spot, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Middle:
+    """The second model of the two-model arbiter, and its zone (ADR-186, ADR-187)."""
+
+    stage: str
+    low: float
+    high: float
+
+    def answer(self, probability: float) -> bool | None:
+        """ "Yes" at the high number or over it, "no" at the low number or under it, and
+        nothing in between, where the middle stage answers."""
+        if probability >= self.high:
+            return True
+        if probability <= self.low:
+            return False
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1682,6 +1777,10 @@ class BuildValues:
     t_high: float
     t_low: float
     arbiter_stage: str
+    #: The cut of one decision arbiter. Nothing for a chat arbiter and for two models.
+    cut: float | None = None
+    #: The second model and its zone. Nothing with one model.
+    middle: Middle | None = None
 
 
 def resolve_values(
@@ -1727,16 +1826,24 @@ def resolve_values(
 class ClusterBuild:
     """Runs one build: read, refuse or plan, ask, join, write.
 
-    Every build starts from nothing. The same items, the same settings and the same
-    model answers give the same clusters. The arbiter is asked through the provider the
-    command wraps in the cache, so a second build pays for nothing, and a failed call is
-    asked again by the next build.
+    Every build starts from nothing. The same items, the same settings and the same model
+    answers give the same clusters. The arbiter is asked through the provider the command
+    wraps in the cache, so a second build pays for nothing, and a failed call is asked
+    again by the next build.
 
     The pairs of the table are asked first, in chunks, in a fixed order. At the dollar
     ceiling no further chunk starts, so the same pairs get an answer on every run. The
     calls of the weakest-pair check come during the joining, one at a time.
 
-    A dry run needs no provider: it asks nothing and writes nothing.
+    With a middle stage the arbiter is two models (ADR-186). The first, a decision model,
+    answers every pair. The middle stage, a chat model, answers the pairs whose
+    probability is in the middle zone, and those whose first call failed. Every first
+    call of the table comes before its second calls; a weakest pair asks the first model,
+    then the second when needed, and the ceiling is checked before each call.
+
+    A dry run needs no provider: it asks nothing and writes nothing. With two models it
+    reads the cache under ``cache_root`` for first answers it already has, else the gold
+    file, to price the middle.
     """
 
     def __init__(
@@ -1751,9 +1858,14 @@ class ClusterBuild:
         t_low: float | None = None,
         arbiter_stage: str | None = None,
         arbiter_cut: float | None = None,
+        middle_stage: str | None = None,
+        middle_low: float | None = None,
+        middle_high: float | None = None,
         max_usd: Decimal | None = None,
         now: datetime | None = None,
         concurrency: int = DEFAULT_CONCURRENCY,
+        cache_root: Path | None = None,
+        gold_file: Path | None = None,
     ) -> None:
         self._session = session
         self._provider = provider
@@ -1762,9 +1874,14 @@ class ClusterBuild:
         self._routing = routing or Routing.load()
         self._flags = (t_high, t_low, arbiter_stage)
         self._cut_flag = arbiter_cut
+        self._middle_flags = (middle_stage, middle_low, middle_high)
         self._budget = CostBudget.from_routing(self._routing, max_usd)
         self._now = now
         self._concurrency = max(1, concurrency)
+        self._cache_root = cache_root
+        self._gold_file = gold_file
+        self._probabilities: dict[Spot, float] = {}
+        self._second: dict[Spot, str] = {}
         #: What the last run decided. Empty after a dry run and after a refusal.
         self.outcome: BuildOutcome | None = None
 
@@ -1772,7 +1889,9 @@ class ClusterBuild:
         return self._now or datetime.now(UTC)
 
     async def run(self, *, dry_run: bool = False) -> ClusterReport:
+        started = time.perf_counter()
         self.outcome = None
+        self._probabilities, self._second = {}, {}
         corpus = await read_corpus(self._session, self._label)
         values = await self._values(corpus)
         space = Space.of(corpus, self._config)
@@ -1782,10 +1901,14 @@ class ClusterBuild:
             values.t_low,
             self._config,
         )
+        middle = values.middle
         report = ClusterReport(
             label=self._label,
             stage=values.arbiter_stage,
-            cut=self._cut(values.arbiter_stage),
+            cut=values.cut,
+            middle_stage=None if middle is None else middle.stage,
+            middle_low=None if middle is None else middle.low,
+            middle_high=None if middle is None else middle.high,
             t_high=values.t_high,
             t_low=values.t_low,
             max_gap_days=self._config.max_gap_days,
@@ -1799,15 +1922,16 @@ class ClusterBuild:
             link_sent=len(plan.link),
         )
         if dry_run:
-            await self._estimate(space, plan, report)
+            await self._estimate(space, plan, values, report)
             return report
 
-        answers = await self._ask_table(space, plan, report)
+        answers = await self._ask_pairs(space, plan.to_arbiter, values, report)
         report.arbiter_yes = sum(answers[space.spot(pair)] is True for pair in plan.arbiter)
         report.link_yes = sum(answers[space.spot(pair)] is True for pair in plan.link)
 
         async def ask(pair: Pair) -> bool | None:
-            return await self._ask_weakest(space, pair, report)
+            report.weakest_sent += 1
+            return (await self._ask_pairs(space, [pair], values, report))[space.spot(pair)]
 
         joined = await join_pairs(space, plan, answers, self._config, values.t_low, ask)
         for stop in joined.stopped:
@@ -1821,7 +1945,13 @@ class ClusterBuild:
             )
         rows = cluster_rows(space, joined.clusters, merged_pairs(space, plan, answers))
         self.outcome = BuildOutcome(
-            space=space, plan=plan, answers=answers, joined=joined, rows=tuple(rows)
+            space=space,
+            plan=plan,
+            answers=answers,
+            joined=joined,
+            rows=tuple(rows),
+            probabilities=dict(self._probabilities),
+            second=dict(self._second),
         )
         report.clusters = len(rows)
         report.clusters_of_many = sum(row.size >= 2 for row in rows)
@@ -1830,13 +1960,15 @@ class ClusterBuild:
         if not report.too_many_unanswered:
             await self._write(rows)
             report.written = True
+        report.seconds = time.perf_counter() - started
         return report
 
     async def _values(self, corpus: Corpus) -> BuildValues:
         """The refusals of the start, in the order of the design, or the values.
 
-        A cut passed as a flag is refused with a chat arbiter, and outside 0 to 1
-        (ADR-182)."""
+        After the values of :func:`resolve_values`: the arbiter stage must exist; then the
+        middle stage and its zone (ADR-190); then the cut (ADR-182, ADR-190); then the
+        shape of the schema."""
         if corpus.without_vector:
             raise BuildRefused(
                 f"{corpus.without_vector} item(s) have no vector under {self._label}: "
@@ -1846,20 +1978,9 @@ class ClusterBuild:
         values = resolve_values(
             self._config, self._label, t_high=t_high, t_low=t_low, arbiter_stage=arbiter_stage
         )
-        try:
-            stage = self._routing.stage(values.arbiter_stage)
-        except KeyError as exc:
-            raise BuildRefused(str(exc.args[0])) from None
-        if self._cut_flag is not None:
-            if stage.api != DECISIONS:
-                raise BuildRefused(
-                    f"--arbiter-cut is read only for a decision model, and {stage.stage} "
-                    "calls a chat model"
-                )
-            try:
-                checked_cut(self._cut_flag, "--arbiter-cut")
-            except ValueError as exc:
-                raise BuildRefused(str(exc)) from None
+        stage = self._stage(values.arbiter_stage)
+        middle = self._middle(stage)
+        cut = self._cut(stage, middle)
         column = (
             await self._session.execute(
                 text(
@@ -1875,13 +1996,89 @@ class ClusterBuild:
                 f'"{column[0]}".clusters still has the column {column[1]}: '
                 'see docs/epics/clustering.md, "The two window columns"'
             )
-        return values
+        return replace(values, cut=cut, middle=middle)
 
-    def _cut(self, stage_name: str) -> float | None:
-        """The cut of a decision arbiter: the flag, else the file. Nothing for a chat one."""
-        if self._routing.stage(stage_name).api != DECISIONS:
+    def _stage(self, name: str) -> StageRouting:
+        try:
+            return self._routing.stage(name)
+        except KeyError as exc:
+            raise BuildRefused(str(exc.args[0])) from None
+
+    def _middle(self, stage: StageRouting) -> Middle | None:
+        """The middle stage and its zone: a flag, else the file (ADR-186, ADR-190).
+
+        A zone flag with no middle stage is refused, and so is a zone outside
+        ``0 < low < high < 1``. With a middle stage the arbiter must be a decision model
+        and the middle stage a chat model."""
+        name_flag, low_flag, high_flag = self._middle_flags
+        name = name_flag or self._config.middle_stage
+        if name is None:
+            given = [
+                flag
+                for flag, value in (("--middle-low", low_flag), ("--middle-high", high_flag))
+                if value is not None
+            ]
+            if given:
+                raise BuildRefused(
+                    f"{' and '.join(given)} {'is' if len(given) == 1 else 'are'} read only "
+                    "with a middle stage: put middle_stage into configs/clustering.yaml, "
+                    "or pass --middle-stage"
+                )
             return None
-        return self._config.arbiter_cut if self._cut_flag is None else self._cut_flag
+        low = self._config.middle_low if low_flag is None else low_flag
+        high = self._config.middle_high if high_flag is None else high_flag
+        try:
+            checked_zone(low, high)
+        except ValueError as exc:
+            raise BuildRefused(str(exc)) from None
+        second = self._stage(name)
+        if stage.api != DECISIONS:
+            raise BuildRefused(
+                f"with a middle stage the arbiter must call a decision model, and {stage.stage} "
+                "calls a chat model"
+            )
+        if second.api != CHAT:
+            raise BuildRefused(
+                f"the middle stage must call a chat model, and {second.stage} calls a "
+                "decision model"
+            )
+        return Middle(stage=second.stage, low=low, high=high)
+
+    def _cut(self, stage: StageRouting, middle: Middle | None) -> float | None:
+        """The cut of one decision arbiter: the flag, else the file (ADR-182).
+
+        Refused with a chat arbiter as a flag, and outside 0 to 1. With a middle stage the
+        zone decides, so a cut from the flag or the file is refused; one decision model
+        needs one (ADR-190)."""
+        if middle is not None:
+            if self._cut_flag is not None:
+                raise BuildRefused(
+                    "--arbiter-cut is not read with a middle stage, where the zone decides"
+                )
+            if self._config.arbiter_cut is not None:
+                raise BuildRefused(
+                    "arbiter_cut of configs/clustering.yaml is not read with a middle stage, "
+                    "where the zone decides: set it to null"
+                )
+            return None
+        if stage.api != DECISIONS:
+            if self._cut_flag is not None:
+                raise BuildRefused(
+                    f"--arbiter-cut is read only for a decision model, and {stage.stage} "
+                    "calls a chat model"
+                )
+            return None
+        if self._cut_flag is not None:
+            try:
+                return checked_cut(self._cut_flag, "--arbiter-cut")
+            except ValueError as exc:
+                raise BuildRefused(str(exc)) from None
+        if self._config.arbiter_cut is None:
+            raise BuildRefused(
+                f"{stage.stage} calls a decision model and no cut is set: put arbiter_cut "
+                "into configs/clustering.yaml, or pass --arbiter-cut or --middle-stage"
+            )
+        return self._config.arbiter_cut
 
     def _charge(self, result: LLMResult, report: ClusterReport) -> None:
         """Count one call against the dollar ceiling and in the report."""
@@ -1892,72 +2089,183 @@ class ClusterBuild:
             log.warning("cluster_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
         report.cost_usd = self._budget.spent
         report.billed.add(result)
+        stage = report.stages.setdefault(result.stage, StageCalls())
+        stage.cost_usd += result.cost_usd
         if result.from_cache:
             report.from_cache += 1
+            stage.from_cache += 1
         else:
             report.calls += 1
+            stage.calls += 1
 
-    async def _account(
-        self, space: Space, pair: Pair, result: LLMResult, report: ClusterReport
-    ) -> bool | None:
-        """Log one call against item 1 of its pair, charge it, and read its answer."""
-        first, _second = arbiter_items(pair, space.posts)
-        await record_calls(self._session, [result], "news", first.id)
-        self._charge(result, report)
-        stage = self._routing.stage(report.stage)
-        cut = STUDY_CUT if report.cut is None else report.cut
-        answer = read_arbiter(result.content, stage, cut) if result.ok else None
-        if answer is None:
-            report.failed += 1
-            log.warning("cluster_arbiter_failed", news_id=first.id, error=result.error)
-        return answer
+    async def _ask_stage(
+        self, space: Space, pairs: Sequence[Pair], stage: StageRouting, report: ClusterReport
+    ) -> dict[Spot, LLMResult]:
+        """Ask ``stage`` about each pair, in chunks, in the order given.
 
-    async def _ask_table(
-        self, space: Space, plan: Plan, report: ClusterReport
-    ) -> dict[Spot, bool | None]:
-        """Ask the arbiter about every pair the table sends to it, in the fixed order."""
+        Each call is logged against item 1 of its pair and charged. At the dollar ceiling
+        no further chunk starts, and a pair it leaves has no result.
+        """
         if self._provider is None:
             raise RuntimeError("a build that is not a dry run needs a provider")
-        answers: dict[Spot, bool | None] = {}
-        stage = self._routing.stage(report.stage)
-        for chunk in batched(plan.to_arbiter, self._concurrency):
+        results: dict[Spot, LLMResult] = {}
+        for chunk in batched(pairs, self._concurrency):
             if report.budget_exceeded:
-                report.not_asked += len(chunk)
-                answers.update((space.spot(pair), None) for pair in chunk)
                 continue
-            results = await self._provider.complete_many(
+            answered = await self._provider.complete_many(
                 [arbiter_request(pair, space.posts, stage) for pair in chunk]
             )
-            for pair, result in zip(chunk, results, strict=True):
-                answers[space.spot(pair)] = await self._account(space, pair, result, report)
+            for pair, result in zip(chunk, answered, strict=True):
+                first, _second = arbiter_items(pair, space.posts)
+                await record_calls(self._session, [result], "news", first.id)
+                self._charge(result, report)
+                results[space.spot(pair)] = result
             await self._session.commit()
+        return results
+
+    async def _ask_pairs(
+        self, space: Space, pairs: Sequence[Pair], values: BuildValues, report: ClusterReport
+    ) -> dict[Spot, bool | None]:
+        """The answers of the arbiter about ``pairs``, asked in the order given.
+
+        With one model each pair has the answer of its call. With two, every first call
+        comes first; then the middle stage is asked about the pairs in the middle and
+        those whose first call failed, in the same order (ADR-186). A pair the ceiling
+        leaves unasked at either step has no answer.
+        """
+        started = time.perf_counter()
+        first = self._routing.stage(values.arbiter_stage)
+        results = await self._ask_stage(space, pairs, first, report)
+        report.first_seconds += time.perf_counter() - started
+        answers: dict[Spot, bool | None] = {}
+        second: list[tuple[Pair, str]] = []
+        for pair in pairs:
+            spot = space.spot(pair)
+            result = results.get(spot)
+            if result is None:
+                report.not_asked += 1
+                answers[spot] = None
+                continue
+            answers[spot], why = self._first_answer(space, pair, result, values, report)
+            if why is not None:
+                second.append((pair, why))
+        if values.middle is None or not second:
+            return answers
+
+        started = time.perf_counter()
+        middle = self._routing.stage(values.middle.stage)
+        results = await self._ask_stage(space, [pair for pair, _why in second], middle, report)
+        report.second_seconds += time.perf_counter() - started
+        for pair, why in second:
+            spot = space.spot(pair)
+            self._second[spot] = why
+            if why == MIDDLE:
+                report.middle += 1
+            else:
+                report.fallback += 1
+            result = results.get(spot)
+            if result is None:
+                report.second_not_asked += 1
+                answers[spot] = None
+                continue
+            answers[spot] = self._read(space, pair, result, middle, report, second=True)
         return answers
 
-    async def _ask_weakest(self, space: Space, pair: Pair, report: ClusterReport) -> bool | None:
-        """Ask about one weakest pair. At the ceiling no call starts, and it has no answer."""
-        if self._provider is None:
-            raise RuntimeError("a build that is not a dry run needs a provider")
-        report.weakest_sent += 1
-        if report.budget_exceeded:
-            report.not_asked += 1
-            return None
-        stage = self._routing.stage(report.stage)
-        result = await self._provider.complete(arbiter_request(pair, space.posts, stage))
-        answer = await self._account(space, pair, result, report)
-        await self._session.commit()
+    def _first_answer(
+        self,
+        space: Space,
+        pair: Pair,
+        result: LLMResult,
+        values: BuildValues,
+        report: ClusterReport,
+    ) -> tuple[bool | None, str | None]:
+        """The answer of a first call, and why the middle stage must answer instead.
+
+        With one model a failed call, or an answer off the schema, is no answer. With two
+        it goes to the middle stage as a fallback, and so does a probability in the middle.
+        """
+        stage = self._routing.stage(values.arbiter_stage)
+        if values.middle is None:
+            return self._read(space, pair, result, stage, report, cut=values.cut), None
+        probability = read_probability(result.content) if result.ok else None
+        if probability is None:
+            self._failed(space, pair, result, stage)
+            return None, FALLBACK
+        self._probabilities[space.spot(pair)] = probability
+        answer = values.middle.answer(probability)
+        return (None, MIDDLE) if answer is None else (answer, None)
+
+    def _read(
+        self,
+        space: Space,
+        pair: Pair,
+        result: LLMResult,
+        stage: StageRouting,
+        report: ClusterReport,
+        *,
+        cut: float | None = None,
+        second: bool = False,
+    ) -> bool | None:
+        """The answer of a call that decides alone: the one model, or the middle stage.
+
+        A failed call, or an answer cut off or off the schema, is no answer (ADR-190,
+        objection 4), counted at the step of the call.
+        """
+        cut = STUDY_CUT if cut is None else cut
+        answer = read_arbiter(result.content, stage, cut) if result.ok else None
+        if answer is None:
+            if second:
+                report.second_failed += 1
+            else:
+                report.failed += 1
+            self._failed(space, pair, result, stage)
         return answer
 
-    async def _estimate(self, space: Space, plan: Plan, report: ClusterReport) -> None:
+    @staticmethod
+    def _failed(space: Space, pair: Pair, result: LLMResult, stage: StageRouting) -> None:
+        first, _second = arbiter_items(pair, space.posts)
+        log.warning(
+            "cluster_arbiter_failed", stage=stage.stage, news_id=first.id, error=result.error
+        )
+
+    async def _estimate(
+        self, space: Space, plan: Plan, values: BuildValues, report: ClusterReport
+    ) -> None:
         """Price the pairs the table sends to the arbiter, calling nothing.
 
-        The cost of one call is the mean table cost of the paid calls of this stage in
+        The cost of one call is the mean table cost of the paid calls of the stage in
         ``llm_calls``, when there are any: that number holds the thinking tokens of a
         stage that thinks. With no such call the prompts are built for real and priced
         from the table, with :data:`ARBITER_OUTPUT_TOKENS` for the answer.
+
+        With two models the middle stage is priced the same way, for the share of the
+        pairs that :meth:`_share` finds in the middle.
         """
-        stage = self._routing.stage(report.stage)
-        report.thinks = bool(stage.reasoning)
         pairs = plan.to_arbiter
+        stage = self._routing.stage(values.arbiter_stage)
+        report.thinks = bool(stage.reasoning)
+        report.estimate_usd, report.per_call_usd, report.measured_calls = await self._price(
+            space, pairs, stage
+        )
+        if values.middle is None:
+            return
+        middle = self._routing.stage(values.middle.stage)
+        report.second_thinks = bool(middle.reasoning)
+        every, report.second_per_call_usd, report.second_measured_calls = await self._price(
+            space, pairs, middle
+        )
+        report.share, report.share_source, report.share_pairs = self._share(
+            space, pairs, values, stage
+        )
+        if report.share is not None:
+            report.second_estimate_usd = every * Decimal(str(report.share))
+            report.estimate_usd += report.second_estimate_usd
+
+    async def _price(
+        self, space: Space, pairs: Sequence[Pair], stage: StageRouting
+    ) -> tuple[Decimal, Decimal, int]:
+        """The cost of asking ``stage`` about every pair, the cost of one call, and the
+        paid calls of ``llm_calls`` it rests on: 0 for the price table."""
         measured, mean = (
             await self._session.execute(
                 select(func.count(), func.avg(LLMCall.cost_usd)).where(
@@ -1968,10 +2276,8 @@ class ClusterBuild:
             )
         ).one()
         if measured:
-            report.measured_calls = measured
-            report.per_call_usd = Decimal(str(mean))
-            report.estimate_usd = report.per_call_usd * len(pairs)
-            return
+            per_call = Decimal(str(mean))
+            return per_call * len(pairs), per_call, int(measured)
         total = Decimal(0)
         for pair in pairs:
             request = arbiter_request(pair, space.posts, stage)
@@ -1980,8 +2286,47 @@ class ClusterBuild:
                 output_tokens=ARBITER_OUTPUT_TOKENS,
             )
             total += self._routing.price(stage.model, usage)
-        report.estimate_usd = total
-        report.per_call_usd = total / len(pairs) if pairs else Decimal(0)
+        return total, (total / len(pairs) if pairs else Decimal(0)), 0
+
+    def _share(
+        self, space: Space, pairs: Sequence[Pair], values: BuildValues, stage: StageRouting
+    ) -> tuple[float | None, str | None, int]:
+        """The share of the middle, where it comes from, and the pairs it rests on.
+
+        The pairs from ``t_low`` up to ``t_high`` the table sends to the arbiter that have
+        a first answer in the cache; with no such pair, the labelled pairs of that range
+        that have one (ADR-190, objection 7). Nothing when neither has one. Reads the
+        cache and calls nothing.
+        """
+        assert values.middle is not None
+        middle = values.middle
+
+        def cached(pair: Pair) -> float | None:
+            request = arbiter_request(pair, space.posts, stage)
+            content = stored_answer(self._routing, request, self._cache_root)
+            return None if content is None else read_probability(content)
+
+        def inside(pair: Pair) -> bool:
+            return values.t_low <= pair.similarity < values.t_high
+
+        found = [cached(pair) for pair in pairs if inside(pair)]
+        probabilities = [probability for probability in found if probability is not None]
+        if probabilities:
+            in_middle = sum(middle.answer(probability) is None for probability in probabilities)
+            return in_middle / len(probabilities), SHARE_CACHED, len(probabilities)
+
+        judged, _gone = judged_pairs(read_gold(self._gold_file or gold_path()), space)
+        labelled: dict[PairKey, float] = {}
+        for entry in judged:
+            if entry.label == "unsure" or not inside(entry.pair):
+                continue
+            probability = cached(entry.pair)
+            if probability is not None:
+                labelled[entry.pair.key] = probability
+        share = middle_share(judged, labelled, middle.low, middle.high, values.t_low, values.t_high)
+        if share is None:
+            return None, None, 0
+        return share, SHARE_LABELS, len(labelled)
 
     async def _write(self, rows: Sequence[ClusterRow]) -> None:
         """Replace every row of ``clusters`` and ``cluster_news`` in one transaction.

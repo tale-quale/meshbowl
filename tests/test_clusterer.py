@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 import random
+import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -50,7 +51,9 @@ from meshbowl.pipeline.clusterer import (
     ANSWERS,
     ARBITER_SCHEMA,
     CANDIDATE_STAGES,
+    FALLBACK,
     LABELS,
+    MIDDLE,
     NEVER_PROPOSED,
     REASON_ORDER,
     ROUND1_QUOTAS,
@@ -61,6 +64,8 @@ from meshbowl.pipeline.clusterer import (
     SET_ALL,
     SET_LINK,
     SET_UNDER,
+    SHARE_CACHED,
+    SHARE_LABELS,
     STOP_NO,
     STOP_NO_ANSWER,
     STOP_ONE_POST,
@@ -88,6 +93,7 @@ from meshbowl.pipeline.clusterer import (
     Signal,
     Space,
     Stability,
+    StageCalls,
     Study,
     StudyLine,
     Tally,
@@ -154,7 +160,7 @@ from meshbowl.pipeline.clusterer import (
     write_sample,
 )
 from meshbowl.pipeline.embedder import EmbedderConfig
-from tests.conftest import FakeAnswer, FakeProvider
+from tests.conftest import FAKE_USAGE, FakeAnswer, FakeProvider
 
 SETTINGS = ClusteringConfig(
     max_gap_days=10,
@@ -230,7 +236,9 @@ def test_the_committed_config_holds_the_settings_of_the_design() -> None:
     config = ClusteringConfig.load()
 
     assert config == SETTINGS
-    assert config.arbiter_cut == 0.5
+    # The two-model arbiter: no cut, no middle stage, and the zone of ADR-187 (ADR-190).
+    assert config.arbiter_cut is None
+    assert (config.middle_stage, config.middle_low, config.middle_high) == (None, 0.2, 0.8)
     assert config.max_gap == timedelta(days=10)
     assert config.auto_gap == timedelta(hours=72)
 
@@ -241,6 +249,7 @@ def test_the_four_values_of_the_owner_are_read_when_they_are_set(tmp_path: Path)
         "max_gap_days: 7\nauto_gap_hours: 48\nlink_max_posts_per_channel: 3\n"
         "max_unanswered_share: 0.05\nt_high: 0.9\nt_low: 0.65\n"
         "measured_on: some/model@abc\narbiter_stage: dedup_arbiter\narbiter_cut: 0.7\n"
+        "middle_stage: dedup_arbiter_middle\nmiddle_low: 0.3\nmiddle_high: 0.7\n"
         "sample:\n  floor: 0.6\n",
         encoding="utf-8",
     )
@@ -251,20 +260,55 @@ def test_the_four_values_of_the_owner_are_read_when_they_are_set(tmp_path: Path)
     assert (config.measured_on, config.arbiter_stage) == ("some/model@abc", "dedup_arbiter")
     assert (config.max_gap_days, config.sample_floor) == (7, 0.6)
     assert config.arbiter_cut == 0.7
+    assert (config.middle_stage, config.middle_low, config.middle_high) == (
+        "dedup_arbiter_middle",
+        0.3,
+        0.7,
+    )
 
 
 @pytest.mark.parametrize("cut", ["0", "1", "1.5"])
 def test_a_cut_that_is_not_above_0_and_under_1_fails_at_load(tmp_path: Path, cut: str) -> None:
     committed = clusterer_module.CLUSTERING_CONFIG.read_text(encoding="utf-8")
     path = tmp_path / "clustering.yaml"
-    path.write_text(committed.replace("arbiter_cut: 0.5", f"arbiter_cut: {cut}"), encoding="utf-8")
+    path.write_text(committed.replace("arbiter_cut: null", f"arbiter_cut: {cut}"), encoding="utf-8")
 
     with pytest.raises(ValueError, match="not above 0 and under 1"):
         ClusteringConfig.load(path)
 
 
+@pytest.mark.parametrize("middle_stage", ["null", "dedup_arbiter_middle"])
 @pytest.mark.parametrize(
-    "missing", ["max_gap_days", "t_high", "arbiter_stage", "arbiter_cut", "sample"]
+    ("low", "high"), [("0.8", "0.2"), ("0.5", "0.5"), ("0", "0.8"), ("0.2", "1"), ("-0.1", "0.8")]
+)
+def test_a_zone_that_is_not_inside_0_and_1_in_order_fails_at_every_load(
+    tmp_path: Path, middle_stage: str, low: str, high: str
+) -> None:
+    committed = clusterer_module.CLUSTERING_CONFIG.read_text(encoding="utf-8")
+    changed = (
+        committed.replace("middle_stage: null", f"middle_stage: {middle_stage}")
+        .replace("middle_low: 0.2", f"middle_low: {low}")
+        .replace("middle_high: 0.8", f"middle_high: {high}")
+    )
+    path = tmp_path / "clustering.yaml"
+    path.write_text(changed, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"is not 0 < low < high < 1"):
+        ClusteringConfig.load(path)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "max_gap_days",
+        "t_high",
+        "arbiter_stage",
+        "arbiter_cut",
+        "middle_stage",
+        "middle_low",
+        "middle_high",
+        "sample",
+    ],
 )
 def test_a_config_that_lacks_a_setting_fails_at_load(tmp_path: Path, missing: str) -> None:
     lines = {
@@ -276,7 +320,10 @@ def test_a_config_that_lacks_a_setting_fails_at_load(tmp_path: Path, missing: st
         "t_low": "t_low: null",
         "measured_on": "measured_on: null",
         "arbiter_stage": "arbiter_stage: null",
-        "arbiter_cut": "arbiter_cut: 0.5",
+        "arbiter_cut": "arbiter_cut: null",
+        "middle_stage": "middle_stage: null",
+        "middle_low": "middle_low: 0.2",
+        "middle_high": "middle_high: 0.8",
         "sample": "sample:\n  floor: 0.55",
     }
     del lines[missing]
@@ -3261,11 +3308,13 @@ async def test_the_build_command_prints_the_report_and_exits_zero(
 
     lines = capsys.readouterr().out.splitlines()
     # A join that was stopped goes to the log, with its reason and the two sentences.
-    (logged,) = lines[:-7]
+    (logged,) = lines[:-8]
     assert "cluster_join_stopped" in logged
     assert "reason='one post'" in logged
     assert "similarity=0.88" in logged
-    assert lines[-7:] == [
+    # The time of the build is the last line, and it changes from run to run.
+    assert re.fullmatch(r"time: \d+\.\ds", lines[-1])
+    assert lines[-8:-1] == [
         "items: 13 with a vector; pairs within 10 days: 7 at 0.60 or more",
         "merges: 1 forward, 3 vector, 2 of 3 by the arbiter, 1 of 1 by a link",
         "no answer: 0 failed, 0 not asked",
@@ -3287,7 +3336,7 @@ async def test_the_build_command_says_when_nothing_was_written_and_exits_one(
 
     # The log lines of the failed call and of the stopped join come first.
     report = [line for line in capsys.readouterr().out.splitlines() if "cluster_" not in line]
-    lines = report[-8:]
+    lines = report[-9:]
     assert lines[1] == "merges: 1 forward, 3 vector, 2 of 3 by the arbiter, 0 of 1 by a link"
     assert lines[2] == "no answer: 1 failed, 0 not asked"
     assert lines[-1] == (
@@ -3362,9 +3411,16 @@ async def test_a_build_with_a_decision_arbiter_writes_the_clusters_and_replays_f
     arbiter = DecisionArbiter(SAID)
     cached = CachedProvider(arbiter, routing=Routing.load(), root=tmp_path / "cache")
 
-    first = await cluster_build(happenings, cached, arbiter_stage=DECISION_STAGE).run()
+    # The committed file holds no cut (ADR-190), so this one does.
+    config = replace(SETTINGS, arbiter_cut=0.5)
+
+    first = await cluster_build(
+        happenings, cached, config=config, arbiter_stage=DECISION_STAGE
+    ).run()
     clusters = await stored_clusters(happenings)
-    second = await cluster_build(happenings, cached, arbiter_stage=DECISION_STAGE).run()
+    second = await cluster_build(
+        happenings, cached, config=config, arbiter_stage=DECISION_STAGE
+    ).run()
 
     # The cut of the file, 0.5: the same answers, so the same clusters as a chat arbiter.
     assert first.cut == second.cut == 0.5
@@ -3381,7 +3437,17 @@ async def test_another_cut_on_the_same_cache_asks_no_model(
 ) -> None:
     arbiter = DecisionArbiter(SAID)
     cached = CachedProvider(arbiter, routing=Routing.load(), root=tmp_path / "cache")
-    await cluster_build(happenings, cached, arbiter_stage=DECISION_STAGE).run()
+    await ClusterBuild(
+        happenings,
+        cached,
+        SETTINGS,
+        LABEL,
+        t_high=T_HIGH,
+        t_low=T_LOW,
+        arbiter_stage=DECISION_STAGE,
+        arbiter_cut=0.5,
+        now=NOW,
+    ).run()
 
     report = await ClusterBuild(
         happenings,
@@ -3488,6 +3554,7 @@ def test_the_report_lines_of_a_build_read_as_the_design_shows_them(
         "clusters: 1104, 231 with 2 or more items, largest 9, 180 with 2 or more channels",
         "model calls: 880 for $0.0421, 0 from the cache",
         "billed $0.0000",
+        "time: 0.0s",
         "nothing was written: 31 of 880 pairs have no answer (3.5%), and the limit is 2%",
     ]
 
@@ -3553,6 +3620,770 @@ def test_the_parser_takes_the_options_of_cluster_build() -> None:
     assert (full.cluster_command, full.schema) == ("build", "canon_v6")
     assert (full.t_high, full.t_low, full.arbiter_stage) == (0.9, 0.65, "dedup_arbiter")
     assert (full.dry_run, full.max_usd) == (True, Decimal("3.5"))
+
+
+async def test_one_decision_model_with_no_cut_anywhere_is_refused(
+    happenings: AsyncSession,
+) -> None:
+    arbiter = DecisionArbiter(SAID)
+
+    # The committed file holds no cut, and no flag gives one (ADR-190).
+    with pytest.raises(BuildRefused) as refused:
+        await cluster_build(happenings, arbiter, arbiter_stage=DECISION_STAGE).run()
+
+    assert str(refused.value) == (
+        f"{DECISION_STAGE} calls a decision model and no cut is set: put arbiter_cut into "
+        "configs/clustering.yaml, or pass --arbiter-cut or --middle-stage"
+    )
+    assert arbiter.calls == 0
+
+
+# ------------------------------------------------------------------ the two-model arbiter
+#
+# docs/epics/two-model-arbiter.md, "Testing" (ADR-186 to ADR-190). The decision model
+# and the chat model are one fake provider, which tells them apart by the schema.
+
+FIRST_STAGE = "arbiter_probe_jev113"
+SECOND_STAGE = "arbiter_probe_qwen38_thinking"
+#: A chat answer that the output cap cut off.
+CUT_OFF = "cut off"
+
+
+class TwoModels(FakeProvider):
+    """A fake decision model and a fake chat model.
+
+    ``probability`` maps two sentences to the probability of the decision model, or to
+    ``None`` for a failed call; every other pair gets ``default``. ``said`` maps two
+    sentences to the answer of the chat model: ``True``, ``False``, ``None`` for a failed
+    call, or :data:`CUT_OFF`; every other pair gets a "yes".
+    """
+
+    def __init__(
+        self,
+        probability: Mapping[tuple[str, str], float | None] | None = None,
+        said: Mapping[tuple[str, str], bool | str | None] | None = None,
+        *,
+        default: float = 0.9,
+    ) -> None:
+        super().__init__()
+        self._probability = {frozenset(pair): value for pair, value in (probability or {}).items()}
+        self._said = {frozenset(pair): verdict for pair, verdict in (said or {}).items()}
+        self._default = default
+
+    def asked(self, stage: str | None = None) -> list[frozenset[str]]:
+        return [
+            Arbiter.sentences(request)
+            for request in self.requests
+            if stage is None or request.stage == stage
+        ]
+
+    @property
+    def order(self) -> list[tuple[str, frozenset[str]]]:
+        return [(request.stage, Arbiter.sentences(request)) for request in self.requests]
+
+    async def complete(self, request: LLMRequest) -> LLMResult:
+        self.requests.append(request)
+        pair = Arbiter.sentences(request)
+        if request.schema == DECISION_SCHEMA:
+            value = self._probability.get(pair, self._default)
+            if value is None:
+                return self.result_for(request, FakeAnswer(content="", status="error", error="502"))
+            return self.result_for(request, FakeAnswer(content=json.dumps({"noul": value})))
+        verdict = self._said.get(pair, True)
+        if verdict is None:
+            return self.result_for(request, FakeAnswer(content="", status="error", error="502"))
+        if verdict == CUT_OFF:
+            cut_off = FakeAnswer(
+                content='{"same": tr', status="error", error="response hit the 6000-token cap"
+            )
+            return self.result_for(request, cut_off)
+        return self.result_for(request, FakeAnswer(content=json.dumps({"same": verdict})))
+
+
+#: The first answers of the happenings: the dates "no", the first two release pairs in the
+#: middle and over it, and the call about the statement fails.
+PROBABILITY: dict[tuple[str, str], float | None] = {
+    DATES: 0.1,
+    (RELEASE[0], RELEASE[2]): 0.5,
+    (RELEASE[1], RELEASE[2]): 0.85,
+    STATEMENT: None,
+}
+
+
+def two_models(
+    session: AsyncSession,
+    provider: FakeProvider | CachedProvider | None = None,
+    *,
+    config: ClusteringConfig = SETTINGS,
+    t_low: float | None = T_LOW,
+    arbiter_stage: str | None = FIRST_STAGE,
+    arbiter_cut: float | None = None,
+    middle_stage: str | None = SECOND_STAGE,
+    middle_low: float | None = None,
+    middle_high: float | None = None,
+    max_usd: Decimal | None = None,
+    concurrency: int = 8,
+    cache_root: Path | None = None,
+    gold_file: Path | None = None,
+) -> ClusterBuild:
+    return ClusterBuild(
+        session,
+        provider,
+        config,
+        LABEL,
+        routing=Routing.load(),
+        t_high=T_HIGH,
+        t_low=t_low,
+        arbiter_stage=arbiter_stage,
+        arbiter_cut=arbiter_cut,
+        middle_stage=middle_stage,
+        middle_low=middle_low,
+        middle_high=middle_high,
+        max_usd=max_usd,
+        now=NOW,
+        concurrency=concurrency,
+        cache_root=cache_root,
+        gold_file=gold_file,
+    )
+
+
+def answer_of(build: ClusterBuild, sentences: tuple[str, str]) -> bool | None:
+    """The answer the last run of ``build`` holds for the pair of two sentences."""
+    outcome = build.outcome
+    assert outcome is not None
+    wanted = frozenset(sentences)
+    for spot, answer in outcome.answers.items():
+        pair = outcome.space.pair(spot)
+        if frozenset({pair.a.sentence, pair.b.sentence}) == wanted:
+            return answer
+    raise AssertionError(f"no answer for {sentences}")
+
+
+def call_cost(stage: str) -> Decimal:
+    """What one call of the fakes costs on the price row of ``stage``."""
+    routing = Routing.load()
+    return routing.price(routing.stage(stage).model, FAKE_USAGE)
+
+
+async def test_two_models_answer_by_the_zone_and_write_the_clusters(
+    happenings: AsyncSession,
+) -> None:
+    provider = TwoModels(PROBABILITY)
+    build = two_models(happenings, provider)
+
+    report = await build.run()
+
+    assert set(await stored_clusters(happenings)) == EXPECTED_CLUSTERS
+    # Every first call, in the fixed order of the build, then the second calls in the
+    # same order: the pair in the middle, and the pair whose first call failed.
+    assert provider.order == [
+        (FIRST_STAGE, frozenset(DATES)),
+        (FIRST_STAGE, frozenset({RELEASE[0], RELEASE[2]})),
+        (FIRST_STAGE, frozenset({RELEASE[1], RELEASE[2]})),
+        (FIRST_STAGE, frozenset(STATEMENT)),
+        (SECOND_STAGE, frozenset({RELEASE[0], RELEASE[2]})),
+        (SECOND_STAGE, frozenset(STATEMENT)),
+    ]
+    assert (report.middle_stage, report.middle_low, report.middle_high, report.cut) == (
+        SECOND_STAGE,
+        0.2,
+        0.8,
+        None,
+    )
+    assert (report.arbiter_yes, report.arbiter_sent, report.link_yes, report.link_sent) == (
+        2,
+        3,
+        1,
+        1,
+    )
+    assert (report.middle, report.fallback) == (1, 1)
+    assert (report.failed, report.not_asked, report.second_failed, report.second_not_asked) == (
+        0,
+        0,
+        0,
+        0,
+    )
+    assert (report.written, report.ok) == (True, True)
+    assert report.calls == 6
+    assert {stage: calls.calls for stage, calls in report.stages.items()} == {
+        FIRST_STAGE: 4,
+        SECOND_STAGE: 2,
+    }
+    assert report.stages[FIRST_STAGE].cost_usd == 4 * call_cost(FIRST_STAGE)
+    assert report.stages[SECOND_STAGE].cost_usd == 2 * call_cost(SECOND_STAGE)
+    assert report.seconds > 0
+    assert report.seconds >= report.first_seconds + report.second_seconds
+    # Each call is a row of its own stage.
+    stages = (await happenings.execute(select(LLMCall.stage).order_by(LLMCall.id))).scalars().all()
+    assert stages == [FIRST_STAGE] * 4 + [SECOND_STAGE] * 2
+
+    # What the owner's file needs: the probability of each first answer, and why the
+    # second model answered a pair.
+    outcome = build.outcome
+    assert outcome is not None
+    by_sentences = {
+        frozenset({outcome.space.pair(spot).a.sentence, outcome.space.pair(spot).b.sentence}): (
+            value
+        )
+        for spot, value in outcome.probabilities.items()
+    }
+    assert by_sentences == {
+        frozenset(DATES): 0.1,
+        frozenset({RELEASE[0], RELEASE[2]}): 0.5,
+        frozenset({RELEASE[1], RELEASE[2]}): 0.85,
+    }
+    second = {
+        frozenset({outcome.space.pair(spot).a.sentence, outcome.space.pair(spot).b.sentence}): why
+        for spot, why in outcome.second.items()
+    }
+    assert second == {
+        frozenset({RELEASE[0], RELEASE[2]}): MIDDLE,
+        frozenset(STATEMENT): FALLBACK,
+    }
+
+
+@pytest.mark.parametrize(
+    ("probability", "answer", "asks_second"),
+    [
+        (0.8, True, False),
+        (0.95, True, False),
+        (0.2, False, False),
+        (0.05, False, False),
+        (0.79, False, True),
+        (0.21, False, True),
+        (0.5, False, True),
+    ],
+)
+async def test_the_high_number_is_a_yes_the_low_a_no_and_only_the_middle_asks_the_chat_model(
+    happenings: AsyncSession, probability: float, answer: bool, asks_second: bool
+) -> None:
+    pair = (RELEASE[0], RELEASE[2])
+    # The chat model says "no", so a "yes" can only come from the first model.
+    provider = TwoModels({**PROBABILITY, STATEMENT: 0.9, pair: probability}, {pair: False})
+    build = two_models(happenings, provider)
+
+    report = await build.run()
+
+    assert answer_of(build, pair) is answer
+    assert (frozenset(pair) in provider.asked(SECOND_STAGE)) is asks_second
+    assert report.middle == int(asks_second)
+
+
+@pytest.mark.parametrize("said", [False, True])
+async def test_a_failed_first_call_asks_the_chat_model(
+    happenings: AsyncSession, said: bool
+) -> None:
+    provider = TwoModels(PROBABILITY, {STATEMENT: said})
+    build = two_models(happenings, provider)
+
+    report = await build.run()
+
+    assert answer_of(build, STATEMENT) is said
+    assert (report.fallback, report.link_yes) == (1, int(said))
+    assert (report.failed, report.second_failed) == (0, 0)
+
+
+@pytest.mark.parametrize("verdict", [None, CUT_OFF])
+async def test_a_failed_or_cut_off_chat_answer_is_no_answer(
+    happenings: AsyncSession, verdict: str | None
+) -> None:
+    pair = (RELEASE[0], RELEASE[2])
+    provider = TwoModels({**PROBABILITY, STATEMENT: 0.9}, {pair: verdict})
+    build = two_models(happenings, provider)
+
+    report = await build.run()
+
+    assert answer_of(build, pair) is None
+    assert (report.failed, report.not_asked, report.second_failed, report.second_not_asked) == (
+        0,
+        0,
+        1,
+        0,
+    )
+    # 1 of 4 pairs with no answer is over the 2% of the settings (ADR-173).
+    assert (report.no_answer, report.written, report.ok) == (1, False, False)
+    assert await stored_clusters(happenings) == {}
+
+
+async def three_posts(session: AsyncSession) -> tuple[str, str, str]:
+    """Three posts of three channels: 0.90 for the first two, 0.75 for the last two, and
+    0.45 for the first and the last, the weakest pair under ``t_low``."""
+    alpha = await add_channel(session, "alpha")
+    beta = await add_channel(session, "beta")
+    gamma = await add_channel(session, "gamma")
+    vectors = shaped(3, {(0, 1): 0.90, (1, 2): 0.75, (0, 2): 0.45})
+    sentences = ("Первое сообщение.", "Второе сообщение.", "Третье сообщение.")
+    await add_post(session, alpha, 1, (sentences[0], vectors[0]))
+    await add_post(session, beta, 1, (sentences[1], vectors[1]), hours=1)
+    await add_post(session, gamma, 1, (sentences[2], vectors[2]), hours=2)
+    await session.commit()
+    return sentences
+
+
+async def test_a_weakest_pair_asks_the_first_model_then_the_second(
+    committing_session: AsyncSession,
+) -> None:
+    first, second, third = await three_posts(committing_session)
+    provider = TwoModels({(second, third): 0.5, (first, third): 0.5}, {(first, third): False})
+
+    report = await two_models(committing_session, provider).run()
+
+    # Both steps of the table come before the weakest pair, which is asked one at a time.
+    assert provider.order == [
+        (FIRST_STAGE, frozenset({second, third})),
+        (SECOND_STAGE, frozenset({second, third})),
+        (FIRST_STAGE, frozenset({first, third})),
+        (SECOND_STAGE, frozenset({first, third})),
+    ]
+    assert (report.weakest_sent, report.middle, report.fallback) == (1, 2, 0)
+    assert report.stopped == {STOP_WEAKEST: 1}
+    assert (report.written, report.ok) == (True, True)
+
+
+async def test_a_weakest_pair_asks_no_second_model_outside_the_middle(
+    committing_session: AsyncSession,
+) -> None:
+    first, second, third = await three_posts(committing_session)
+    provider = TwoModels({(first, third): 0.9})
+
+    report = await two_models(committing_session, provider).run()
+
+    assert provider.asked(SECOND_STAGE) == []
+    assert report.stopped == {}
+    assert set(await stored_clusters(committing_session)) == {frozenset({first, second, third})}
+
+
+async def test_the_ceiling_between_the_two_calls_of_a_weakest_pair_leaves_it_with_no_answer(
+    committing_session: AsyncSession,
+) -> None:
+    first, second, third = await three_posts(committing_session)
+    provider = TwoModels({(first, third): 0.5})
+    # The call of the table fits under it. The first call of the weakest pair starts,
+    # because the ceiling is not reached before it, and spends it.
+    ceiling = call_cost(FIRST_STAGE) * Decimal("1.5")
+
+    report = await two_models(committing_session, provider, max_usd=ceiling).run()
+
+    assert provider.order == [
+        (FIRST_STAGE, frozenset({second, third})),
+        (FIRST_STAGE, frozenset({first, third})),
+    ]
+    assert report.budget_exceeded is True
+    assert (report.middle, report.second_not_asked, report.not_asked) == (1, 1, 0)
+    assert report.stopped == {STOP_NO_ANSWER: 1}
+    assert report.written is False
+
+
+@pytest.mark.parametrize(
+    ("ceiling", "first_asked", "second_asked"),
+    [
+        # The second chunk of first calls passes it: 12 pairs get no first call, and the
+        # 8 in the middle no second call.
+        (lambda first, second: first * 6, 8, 0),
+        # Every first call fits; the first chunk of second calls passes it.
+        (lambda first, second: first * 20 + second * 2, 20, 4),
+    ],
+)
+async def test_the_ceiling_leaves_pairs_with_no_answer_at_either_step(
+    committing_session: AsyncSession,
+    ceiling: Callable[[Decimal, Decimal], Decimal],
+    first_asked: int,
+    second_asked: int,
+) -> None:
+    await many_pairs(committing_session, 20)
+    provider = TwoModels(default=0.5)
+    limit = ceiling(call_cost(FIRST_STAGE), call_cost(SECOND_STAGE))
+
+    report = await two_models(committing_session, provider, max_usd=limit, concurrency=4).run()
+
+    assert len(provider.asked(FIRST_STAGE)) == first_asked
+    assert len(provider.asked(SECOND_STAGE)) == second_asked
+    assert report.not_asked == 20 - first_asked
+    assert report.middle == first_asked
+    assert report.second_not_asked == first_asked - second_asked
+    assert report.no_answer == 20 - second_asked
+    assert (report.budget_exceeded, report.written) == (True, False)
+
+
+async def test_a_second_build_in_two_models_asks_no_model(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    provider = TwoModels({**PROBABILITY, STATEMENT: 0.9})
+    cached = CachedProvider(provider, routing=Routing.load(), root=tmp_path / "cache")
+    await two_models(happenings, cached).run()
+    before = await stored_clusters(happenings)
+
+    second = await two_models(happenings, cached).run()
+
+    assert provider.calls == 5
+    assert (second.calls, second.from_cache, second.cost_usd) == (0, 5, Decimal(0))
+    assert {stage: calls.from_cache for stage, calls in second.stages.items()} == {
+        FIRST_STAGE: 4,
+        SECOND_STAGE: 1,
+    }
+    after = await stored_clusters(happenings)
+    assert {key: value["members"] for key, value in after.items()} == {
+        key: value["members"] for key, value in before.items()
+    }
+
+
+async def test_a_build_after_a_failed_call_asks_that_call_again(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    provider = TwoModels(PROBABILITY)
+    cached = CachedProvider(provider, routing=Routing.load(), root=tmp_path / "cache")
+    await two_models(happenings, cached).run()
+    asked = provider.calls
+
+    again = await two_models(happenings, cached).run()
+
+    # The failed first call is not cached, so it is asked again; its fallback answer is.
+    assert provider.order[asked:] == [(FIRST_STAGE, frozenset(STATEMENT))]
+    assert (again.calls, again.from_cache, again.fallback) == (1, 5, 1)
+
+
+async def test_a_wider_zone_asks_only_the_chat_model_and_only_about_the_new_middle_pairs(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    provider = TwoModels({**PROBABILITY, STATEMENT: 0.9, (RELEASE[1], RELEASE[2]): 0.75})
+    cached = CachedProvider(provider, routing=Routing.load(), root=tmp_path / "cache")
+    narrow = await two_models(happenings, cached, middle_low=0.3, middle_high=0.7).run()
+    asked = provider.calls
+
+    wide = await two_models(happenings, cached).run()
+
+    assert narrow.middle == 1
+    assert provider.order[asked:] == [(SECOND_STAGE, frozenset({RELEASE[1], RELEASE[2]}))]
+    assert (wide.middle, wide.calls, wide.from_cache) == (2, 1, 5)
+
+
+async def test_the_middle_stage_and_its_zone_can_come_from_the_file(
+    happenings: AsyncSession,
+) -> None:
+    config = replace(SETTINGS, middle_stage=SECOND_STAGE, middle_low=0.3, middle_high=0.7)
+    provider = TwoModels(PROBABILITY)
+
+    report = await two_models(happenings, provider, config=config, middle_stage=None).run()
+
+    assert (report.middle_stage, report.middle_low, report.middle_high) == (
+        SECOND_STAGE,
+        0.3,
+        0.7,
+    )
+    assert (report.middle, report.fallback) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("flags", "refusal"),
+    [
+        (
+            {"arbiter_stage": ARBITER_STAGE},
+            "with a middle stage the arbiter must call a decision model, and "
+            f"{ARBITER_STAGE} calls a chat model",
+        ),
+        (
+            {"middle_stage": "arbiter_probe_msdecision1"},
+            "the middle stage must call a chat model, and arbiter_probe_msdecision1 calls a "
+            "decision model",
+        ),
+        (
+            {"middle_stage": "no_such_stage"},
+            "no stage 'no_such_stage' in configs/models.yaml",
+        ),
+        (
+            {"arbiter_cut": 0.5},
+            "--arbiter-cut is not read with a middle stage, where the zone decides",
+        ),
+        (
+            {"config": replace(SETTINGS, arbiter_cut=0.5)},
+            "arbiter_cut of configs/clustering.yaml is not read with a middle stage, where "
+            "the zone decides: set it to null",
+        ),
+        (
+            {"middle_stage": None, "middle_low": 0.3},
+            "--middle-low is read only with a middle stage: put middle_stage into "
+            "configs/clustering.yaml, or pass --middle-stage",
+        ),
+        (
+            {"middle_stage": None, "middle_low": 0.3, "middle_high": 0.7},
+            "--middle-low and --middle-high are read only with a middle stage: put "
+            "middle_stage into configs/clustering.yaml, or pass --middle-stage",
+        ),
+        (
+            {"middle_high": 0.1},
+            "the middle zone 0.2 to 0.1 is not 0 < low < high < 1",
+        ),
+        (
+            {"middle_low": 0.0},
+            "the middle zone 0 to 0.8 is not 0 < low < high < 1",
+        ),
+        (
+            {"middle_low": 0.5, "middle_high": 1.0},
+            "the middle zone 0.5 to 1 is not 0 < low < high < 1",
+        ),
+    ],
+)
+async def test_the_settings_of_two_models_are_refused_at_the_start(
+    happenings: AsyncSession, flags: dict[str, Any], refusal: str
+) -> None:
+    provider = TwoModels(PROBABILITY)
+
+    with pytest.raises(BuildRefused) as refused:
+        await two_models(happenings, provider, **flags).run()
+    with pytest.raises(BuildRefused):
+        await two_models(happenings, None, **flags).run(dry_run=True)
+
+    assert str(refused.value) == refusal
+    assert provider.calls == 0
+    assert await stored_clusters(happenings) == {}
+
+
+async def test_the_dry_run_takes_the_middle_share_from_cached_first_answers(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    cache = tmp_path / "cache"
+    provider = TwoModels(PROBABILITY)
+    await two_models(happenings, CachedProvider(provider, routing=Routing.load(), root=cache)).run()
+
+    report = await two_models(happenings, None, cache_root=cache).run(dry_run=True)
+
+    # From 0.60 to 0.85 the build sends three pairs. Two have a cached first answer, 0.5
+    # and 0.85; the third failed, and a failed call is not cached.
+    assert (report.share, report.share_source, report.share_pairs) == (0.5, SHARE_CACHED, 2)
+    assert (report.measured_calls, report.second_measured_calls) == (3, 2)
+    assert report.per_call_usd == call_cost(FIRST_STAGE)
+    assert report.second_per_call_usd == call_cost(SECOND_STAGE)
+    assert report.second_estimate_usd == 4 * call_cost(SECOND_STAGE) * Decimal("0.5")
+    assert report.estimate_usd == 4 * call_cost(FIRST_STAGE) + report.second_estimate_usd
+    assert (report.thinks, report.second_thinks) == (False, True)
+    assert provider.calls == 6
+
+
+async def test_the_dry_run_takes_the_middle_share_from_the_labels_when_no_pair_has_one(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    cache = tmp_path / "cache"
+    # From 0.25 the forward pair at 0.30 is in the range. It is labelled, and it merges
+    # by its forward, so the build never asks about it: only the labels can price it.
+    space = Space.of(await read_corpus(happenings, LABEL), SETTINGS)
+    (origin,) = [pair for pair in space.pairs(SETTINGS, floor=0.25) if pair.signal.forward]
+    request = arbiter_request(origin, space.posts, Routing.load().stage(FIRST_STAGE))
+    cached = CachedProvider(TwoModels(default=0.4), routing=Routing.load(), root=cache)
+    await cached.complete(request)
+    gold = tmp_path / "pairs.jsonl"
+    a, b = origin.key
+    gold.write_text(json.dumps({"a": a, "b": b, "label": "same"}) + "\n", encoding="utf-8")
+
+    report = await two_models(happenings, None, t_low=0.25, cache_root=cache, gold_file=gold).run(
+        dry_run=True
+    )
+
+    assert (report.share, report.share_source, report.share_pairs) == (1.0, SHARE_LABELS, 1)
+    assert report.second_estimate_usd is not None
+    assert report.second_estimate_usd > 0
+
+
+async def test_the_dry_run_prices_no_second_model_when_the_share_is_not_known(
+    happenings: AsyncSession, tmp_path: Path
+) -> None:
+    report = await two_models(
+        happenings, None, cache_root=tmp_path / "cache", gold_file=tmp_path / "none.jsonl"
+    ).run(dry_run=True)
+
+    assert (report.share, report.share_source, report.share_pairs) == (None, None, 0)
+    assert report.second_estimate_usd is None
+    assert report.per_call_usd == report.estimate_usd / 4
+
+
+def test_the_report_lines_of_two_models_read_as_the_design_shows_them(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    report = ClusterReport(
+        label=LABEL,
+        stage=FIRST_STAGE,
+        t_high=0.85,
+        t_low=0.6,
+        max_gap_days=10,
+        max_unanswered_share=0.02,
+        middle_stage=SECOND_STAGE,
+        middle_low=0.2,
+        middle_high=0.8,
+        items=1566,
+        pairs=3120,
+        forward=20,
+        vector=338,
+        arbiter_sent=1567,
+        arbiter_yes=556,
+        link_sent=98,
+        link_yes=31,
+        weakest_sent=21,
+        middle=190,
+        fallback=3,
+        not_asked=2,
+        second_failed=4,
+        second_not_asked=1,
+        stopped={STOP_ONE_POST: 3},
+        clusters=1104,
+        clusters_of_many=231,
+        largest=9,
+        clusters_of_many_channels=180,
+        calls=1879,
+        cost_usd=Decimal("0.7000"),
+        stages={
+            FIRST_STAGE: StageCalls(1686, 0, Decimal("0.0700")),
+            SECOND_STAGE: StageCalls(193, 0, Decimal("0.6300")),
+        },
+        written=True,
+        seconds=1325.4,
+        first_seconds=125.0,
+        second_seconds=1190.2,
+    )
+
+    _print_cluster_build(report)
+
+    assert capsys.readouterr().out.splitlines() == [
+        "items: 1566 with a vector; pairs within 10 days: 3120 at 0.60 or more",
+        "merges: 20 forward, 338 vector, 556 of 1567 by the arbiter (zone 0.20 to 0.80; "
+        "second model: 190 in the middle, 3 after a failed first call), 31 of 98 by a link",
+        "no answer: 0 failed, 2 not asked at the first model; 4 failed, 1 not asked at the second",
+        'joins stopped: 3 for one post, 0 for a "no", 0 for the weakest pair, 0 for no answer',
+        "clusters: 1104, 231 with 2 or more items, largest 9, 180 with 2 or more channels",
+        "model calls: 1879 for $0.7000, 0 from the cache",
+        f"  {FIRST_STAGE}: 1686 for $0.0700, 0 from the cache",
+        f"  {SECOND_STAGE}: 193 for $0.6300, 0 from the cache",
+        "billed $0.0000",
+        "time: 22m 05s; asking the first model 2m 05s, the second 19m 50s",
+    ]
+
+
+def test_the_dry_run_lines_of_two_models_say_where_the_share_comes_from(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    report = ClusterReport(
+        label=LABEL,
+        stage=FIRST_STAGE,
+        t_high=0.85,
+        t_low=0.6,
+        max_gap_days=10,
+        max_unanswered_share=0.02,
+        dry_run=True,
+        middle_stage=SECOND_STAGE,
+        middle_low=0.2,
+        middle_high=0.8,
+        items=1566,
+        pairs=3120,
+        forward=20,
+        vector=338,
+        arbiter_sent=1567,
+        link_sent=98,
+        estimate_usd=Decimal("0.6460"),
+        per_call_usd=Decimal("0.000040"),
+        measured_calls=1612,
+        second_estimate_usd=Decimal("0.5794"),
+        second_per_call_usd=Decimal("0.001940"),
+        second_measured_calls=0,
+        second_thinks=True,
+        share=0.18,
+        share_source=SHARE_CACHED,
+        share_pairs=1201,
+    )
+
+    _print_cluster_build(report)
+    labelled = replace(report, share_source=SHARE_LABELS, share_pairs=39)
+    _print_cluster_build(labelled)
+    unknown = replace(
+        report, share=None, share_source=None, share_pairs=0, second_estimate_usd=None
+    )
+    _print_cluster_build(unknown)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:8] == [
+        "items: 1566 with a vector; pairs within 10 days: 3120 at 0.60 or more",
+        "merges: 20 forward, 338 vector",
+        "to the arbiter: 1665 pairs, 1567 by similarity and 98 by a link",
+        f"first model: $0.0666 for 1665 calls, at $0.000040 a call: the mean of 1612 paid "
+        f"calls of {FIRST_STAGE} in llm_calls",
+        "middle share: 18.0% in the zone 0.20 to 0.80, of the 1201 pairs of the build from "
+        "0.60 to 0.85 with a cached first answer",
+        f"second model: $0.5794 for 18.0% of the 1665 pairs, from the price table: no paid "
+        f"call of {SECOND_STAGE} is in llm_calls",
+        f"{SECOND_STAGE} thinks, and its thinking tokens are not in this estimate",
+        "estimated cost: $0.6460",
+    ]
+    assert lines[8] == "the calls of the weakest-pair check and of the fallback come on top"
+    assert lines[13] == (
+        "middle share: 18.0% in the zone 0.20 to 0.80, of the 39 labelled pairs from 0.60 to "
+        "0.85 with a cached first answer: no pair of the build in that range has one"
+    )
+    assert lines[22] == (
+        "middle share: not known: no pair from 0.60 to 0.85 has a cached first answer, of the "
+        "build or labelled"
+    )
+    assert lines[23] == (
+        "second model: not priced, as the share is not known; from the price table: no paid "
+        f"call of {SECOND_STAGE} is in llm_calls"
+    )
+
+
+async def test_the_build_command_takes_the_middle_flags(
+    happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_build_over(happenings, monkeypatch, TwoModels(PROBABILITY))
+
+    code = await cmd_cluster_build(
+        None, T_HIGH, T_LOW, FIRST_STAGE, False, None, None, SECOND_STAGE, 0.3, 0.7
+    )
+
+    assert code == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if "cluster_" not in line]
+    assert lines[1] == (
+        "merges: 1 forward, 3 vector, 2 of 3 by the arbiter (zone 0.30 to 0.70; second model: "
+        "1 in the middle, 1 after a failed first call), 1 of 1 by a link"
+    )
+    assert lines[2] == (
+        "no answer: 0 failed, 0 not asked at the first model; 0 failed, 0 not asked at the second"
+    )
+    assert re.fullmatch(
+        r"time: \d+\.\ds; asking the first model \d+\.\ds, the second \d+\.\ds", lines[-1]
+    )
+
+
+async def test_the_build_command_refuses_a_zone_flag_with_no_middle_stage(
+    happenings: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arbiter = Arbiter(SAID)
+    run_build_over(happenings, monkeypatch, arbiter)
+
+    code = await cmd_cluster_build(
+        None, T_HIGH, T_LOW, ARBITER_STAGE, False, None, None, None, None, 0.7
+    )
+
+    assert code == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "--middle-high is read only with a middle stage: put middle_stage into "
+        "configs/clustering.yaml, or pass --middle-stage"
+    ]
+    assert arbiter.calls == 0
+
+
+def test_the_parser_takes_the_middle_flags_of_cluster_build() -> None:
+    parser = build_parser()
+
+    bare = parser.parse_args(["cluster", "build"])
+    assert (bare.middle_stage, bare.middle_low, bare.middle_high) == (None, None, None)
+    full = parser.parse_args(
+        [
+            "cluster",
+            "build",
+            "--middle-stage",
+            SECOND_STAGE,
+            "--middle-low",
+            "0.2",
+            "--middle-high",
+            "0.8",
+        ]
+    )
+    assert (full.middle_stage, full.middle_low, full.middle_high) == (SECOND_STAGE, 0.2, 0.8)
 
 
 # =========================================================== round 2 and `cluster study`

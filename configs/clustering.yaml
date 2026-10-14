@@ -17,9 +17,20 @@ t_low: null
 measured_on: null             # the embedder label the two values were measured with
 arbiter_stage: null           # `dedup_arbiter` after the decision
 
-# Read only when the arbiter stage calls a decision model (ADR-182): a probability at this
-# value or over it is a "yes". Above 0 and under 1. `--arbiter-cut` replaces it for a run.
-arbiter_cut: 0.5
+# Read only when one decision model is the arbiter, with no middle stage (ADR-182,
+# ADR-190): a probability at this value or over it is a "yes". Above 0 and under 1.
+# `--arbiter-cut` replaces it for a run. With a middle stage it must be null.
+arbiter_cut: null
+
+# The two-model arbiter (ADR-186 to ADR-190, docs/epics/two-model-arbiter.md). With
+# `middle_stage` set, `arbiter_stage` is a decision model and its probability decides:
+# at `middle_high` or over it a "yes", at `middle_low` or under it a "no", and in between
+# the chat model of `middle_stage` answers. The zone is checked at every load:
+# 0 < middle_low < middle_high < 1. `--middle-stage`, `--middle-low` and `--middle-high`
+# replace them for a run.
+middle_stage: null            # `dedup_arbiter_middle` after the decision
+middle_low: 0.2
+middle_high: 0.8
 
 sample:
   floor: 0.55
