@@ -1,5 +1,133 @@
 # Changelog
 
+## 2026-10-14 — Decision models can be called, and the study ran with seven candidates
+
+ADR-178 to ADR-181, ADR-183. 1,212 tests pass (45 new).
+
+**The model layer.** A stage of `configs/models.yaml` can say `api: decisions`. Such a
+stage posts to `/api/v1/systemone` with `state`, one question `q` of type `noul` and the
+provider pin. The probability comes back as the content `{"noul": 0.89}`, so the cache,
+`llm_calls`, the dollar ceiling and the billed-cost check needed no change. An answer with
+no probability from 0 to 1 fails after one attempt. `LLMRequest` has `repeat`. The cache
+key gains `api` only for a decision stage and `repeat` only above 0: a test pins the key of
+a chat request as it was before. A decision stage that names `temperature`,
+`structured_outputs`, `reasoning` or `max_output_tokens`, and an unknown `api`, raise at
+load.
+
+**The settings.** Six new stages: `arbiter_probe_jev113`, `arbiter_probe_msdecision1`,
+`arbiter_probe_qwen38`, `arbiter_probe_qwen38_thinking`, `story_probe_jev113` and
+`story_probe_msdecision1`. Two price rows: `typesafe/jev-1.13` and
+`microsoft/microsoft-decision-1`, both $0.042 in and $0 out. The router's stage
+`arbiter_probe_jev` and its price row are gone. Its rows stay in `llm_calls`.
+
+**The study.** `cluster study --arbiters` asks seven candidates in the order of the epic.
+Then each measured decision candidate answers once more (`repeat` 1) and answers the story
+question. A ceiling cuts from the end. The report now prints the totals of the sets, the
+line of stability, the table of cuts, the table of the two-model mode and the story table.
+A candidate with no paid call in the run takes its billed cost from `llm_calls`. Jev can be
+the proposal; Microsoft-Decision-1 cannot. The stop rules lose "other than Jev".
+
+### The run on `canon_v6`
+
+`uv run python -m meshbowl.cli cluster study --schema canon_v6 --arbiters`, exit code 0.
+The key ended with `8c8`. No stop rule fired. The proposals are `t_high` 0.85 (57 of 60
+`high` labels are `same`) and `t_low` 0.60, as on 2026-10-11.
+
+The sets, by label:
+
+```
+all labelled pairs: 220 pair(s): 143 same, 38 story, 39 different
+under the proposed t_high: 119 pair(s): 49 same, 31 story, 39 different
+stratum link: 10 pair(s): 9 same, 0 story, 1 different
+```
+
+The comparison table, under the proposed `t_high`. A decision candidate is counted at 0.5.
+No call failed.
+
+| Candidate | Billed a call | Yes | Wrong: story | Wrong: different | Found of 49 `same` |
+|---|---|---|---|---|---|
+| `arbiter_probe_qwen37` | $0.000015, from `llm_calls` | 53 | 6 | 0 | 47 |
+| `arbiter_probe_deepseek41` | $0.000066, from `llm_calls` | 51 | 5 | 0 | 46 |
+| `arbiter_probe_gemini38` | $0.001100, from `llm_calls` | 43 | 3 | 0 | 40 |
+| `arbiter_probe_jev113` | $0.000040 | 48 | 5 | 0 | 43 |
+| `arbiter_probe_msdecision1` | $0.000020 | 57 | 11 | 1 | 45 |
+| `arbiter_probe_qwen38` | $0.000068 | 50 | 4 | 0 | 46 |
+| `arbiter_probe_qwen38_thinking` | $0.000309 | 42 | 2 | 0 | 40 |
+
+On all 220 pairs the same order holds: Qwen3.8 with thinking has 3 wrong merges and found
+132 of 143, Gemini 4 and 133, Jev 6 and 135, Microsoft-Decision-1 18 and 139. Every
+answer of a decision model named the dated release: `typesafe/jev-1.13-20260917` (220) and
+`microsoft/microsoft-decision-1-20261009` (220).
+
+**The proposal is `arbiter_probe_qwen38_thinking`**: the fewest wrong merges under the
+proposed `t_high`, 2, and it found 40 of 49, so more than half. The proposal rule picks on
+a difference of one wrong merge against Gemini, which the epic calls noise (Risks, 2).
+
+**Whether each decision candidate is usable.** Both are measured and found at least half
+of the 49 at 0.5, so both are usable by the definition of the epic: Jev found 43,
+Microsoft-Decision-1 45. Microsoft-Decision-1 is never the proposal (ADR-179). So the item
+"The build takes one decision model as its arbiter" is to be built.
+
+**Stability.** Jev: 220 pairs with two answers, 1 changes side at 0.5, largest difference
+0.08, mean 0.0071. Microsoft-Decision-1: 220 pairs, 2 change side, largest 0.2135, mean
+0.0080.
+
+**The table of cuts**, under the proposed `t_high` (all pairs in the epic's report):
+
+| Cut | Jev: yes, wrong, found | Microsoft-Decision-1: yes, wrong, found |
+|---|---|---|
+| 0.5 | 48, 5, 43 | 57, 12, 45 |
+| 0.6 | 45, 3, 42 | 55, 10, 45 |
+| 0.7 | 41, 2, 39 | 52, 9, 43 |
+| 0.8 | 36, 1, 35 | 47, 6, 41 |
+| 0.9 | 19, 1, 18 | 44, 3, 41 |
+
+**The two-model mode.** The second model is `arbiter_probe_qwen38_thinking`, the proposal
+among the chat candidates. No pair was left out. Under the proposed `t_high`, with the
+rough cost of a build of 1,685 pairs:
+
+| Decision model, middle zone | In the middle | Yes, wrong, found | Rough cost |
+|---|---|---|---|
+| Jev, 0.3 to 0.7 | 21 | 43, 2, 41 | $0.1459 |
+| Jev, 0.2 to 0.8 | 39 | 42, 2, 40 | $0.1685 |
+| Jev, 0.1 to 0.9 | 96 | 42, 2, 40 | $0.3551 |
+| Microsoft-Decision-1, 0.3 to 0.7 | 11 | 52, 9, 43 | $0.0735 |
+| Microsoft-Decision-1, 0.2 to 0.8 | 20 | 47, 6, 41 | $0.1187 |
+| Microsoft-Decision-1, 0.1 to 0.9 | 31 | 44, 3, 41 | $0.1639 |
+
+The labelled pairs are not a random sample of the pairs of a build, so the rough cost is
+rough.
+
+**The story question**, on all pairs, for phase 6. A "yes" is right on `same` and `story`:
+
+| Cut | Jev: yes; wrong of 39 different; found of 38 story; found of 143 same | Microsoft-Decision-1 |
+|---|---|---|
+| 0.5 | 177; 9; 25; 143 | 187; 11; 33; 143 |
+| 0.7 | 171; 4; 24; 143 | 183; 9; 31; 143 |
+| 0.9 | 90; 0; 12; 78 | 167; 3; 24; 140 |
+
+The full report also has the lines for 0.6 and 0.8.
+
+**Cost per stage**, from `canon_v6.llm_calls`, rows from 2026-10-14 13:13 UTC on. Every
+billed sum equals the table sum.
+
+| Stage | Paid calls | From the cache | Billed |
+|---|---|---|---|
+| `arbiter_probe_qwen37` | 0 | 220 | $0 |
+| `arbiter_probe_deepseek41` | 0 | 220 | $0 |
+| `arbiter_probe_gemini38` | 0 | 220 | $0 |
+| `arbiter_probe_jev113`, both passes | 440 | 0 | $0.0174 |
+| `arbiter_probe_msdecision1`, both passes | 440 | 0 | $0.0088 |
+| `arbiter_probe_qwen38` | 220 | 0 | $0.0150 |
+| `arbiter_probe_qwen38_thinking` | 220 | 0 | $0.0679 |
+| `story_probe_jev113` | 220 | 0 | $0.0085 |
+| `story_probe_msdecision1` | 220 | 0 | $0.0042 |
+| all | 1,760 | 660 | $0.1219 |
+
+Seventeen calls were retried and all answered: ten HTTP 429 "server overloaded" from
+Azure for Microsoft-Decision-1, and seven dropped connections for Qwen3.8 with thinking.
+Qwen3.8 with thinking used 111,825 output tokens for 220 answers. The run took 26 minutes.
+
 ## 2026-10-14 — The first two calls to a decision model
 
 ADR-183. No code changed. A throwaway script, not committed, took the key from

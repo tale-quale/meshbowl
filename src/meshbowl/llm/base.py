@@ -54,6 +54,18 @@ class LLMRequest:
     user: str
     schema: dict[str, Any]
     max_output_tokens: int | None = None
+    #: 0, or the number of a further answer to the same request (ADR-183). It is never
+    #: sent; it only gives that answer its own place in the cache.
+    repeat: int = 0
+
+
+DECISION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["noul"],
+    "properties": {"noul": {"type": "number", "minimum": 0, "maximum": 1}},
+}
+"""The content of a decision answer: the probability of "yes", ``{"noul": 0.93}``."""
 
 
 @dataclass(frozen=True, slots=True)

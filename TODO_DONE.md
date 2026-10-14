@@ -1931,3 +1931,30 @@ Search it by keyword and read only the matching item. Never read it whole.
   has the entry with the billed cost of each call; and Jev 1.13 gave a good answer, or the
   stop is reported.
 
+- [x] **[phase 5]** The decision path, the new stages, and the study with seven candidates
+  (ADR-178 to ADR-181, ADR-183). Sections "The candidates", "Calling a decision model",
+  "The arbiter with a decision model" and "The study". It waits for the item above. Run
+  `llm-evaluation` first (ADR-176).
+  - `llm/`: the key `api` of a stage and its refusals at load, the body and the path of a
+    `decisions` stage, the answer as content, `repeat` on `LLMRequest`, and the two new
+    fields of the cache key
+  - `configs/models.yaml`: the six stages of the epic and the two price rows. The stage
+    `arbiter_probe_jev` and the price row `typesafe/jev-router` are removed, with their
+    comments
+  - `pipeline/clusterer.py`: the decision instruction and the story instruction, word for
+    word; the request and the reading of an answer by the `api` of the stage;
+    `CANDIDATE_STAGES` in the order of the epic; Jev can be the proposal and
+    Microsoft-Decision-1 cannot; the billed cost of a cached candidate from `llm_calls`;
+    the second pass; the totals of the sets, the line of stability, the table of cuts, the
+    table of the two-model mode and the story table; the order of asking; the three stop
+    rules
+  - the tests of "Testing", all but its last point
+  - `uv run python -m meshbowl.cli cluster study --schema canon_v6 --arbiters`. When a stop
+    rule fires, stop and report; do not tune a rule, an instruction, a cut or a setting
+  - `docs/epics/llm-layer.md`, "A second kind of call": the status says built
+  **Done when:** the four checks of `CLAUDE.md` pass; the study ran with every candidate
+  the first two calls left; and `CHANGELOG.md` has its report: the comparison table, the
+  line of stability, the tables of cuts and of the two-model mode, the story table, the
+  cost per stage from `llm_calls`, the proposal, and for each decision candidate whether
+  it is usable.
+

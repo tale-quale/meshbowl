@@ -53,7 +53,7 @@ from meshbowl.llm.base import (
     parse_answer,
     prompt_sha256,
 )
-from meshbowl.llm.routing import Routing, output_cap
+from meshbowl.llm.routing import DECISIONS, Routing, output_cap
 
 log = structlog.get_logger(__name__)
 
@@ -143,26 +143,32 @@ class CachedProvider:
 
 
 def cache_key(routing: Routing, request: LLMRequest) -> str:
-    """sha256 over canonical JSON of everything that can change the answer."""
+    """sha256 over canonical JSON of everything that can change the answer.
+
+    ``api`` enters only for a decision model, and ``repeat`` only above 0 (ADR-183). So
+    the key of every chat request is the key it had before either existed, and
+    ``CACHE_VERSION`` stays.
+    """
     stage = routing.stage(request.stage)
-    return hashlib.sha256(
-        canonical_json(
-            {
-                "v": CACHE_VERSION,
-                "model": stage.model,
-                "provider_order": list(stage.provider_order),
-                "temperature": stage.temperature,
-                "system": request.system,
-                "user": request.user,
-                "schema": request.schema,
-                "max_output_tokens": output_cap(stage, request),
-                # Unconditional, ``None`` included: the same model with the same prompt
-                # answers differently with thinking on, so two stages that differ only
-                # here must not share an answer (ADR-072).
-                "reasoning": stage.reasoning,
-            }
-        ).encode("utf-8")
-    ).hexdigest()
+    fields: dict[str, Any] = {
+        "v": CACHE_VERSION,
+        "model": stage.model,
+        "provider_order": list(stage.provider_order),
+        "temperature": stage.temperature,
+        "system": request.system,
+        "user": request.user,
+        "schema": request.schema,
+        "max_output_tokens": output_cap(stage, request),
+        # Unconditional, ``None`` included: the same model with the same prompt
+        # answers differently with thinking on, so two stages that differ only
+        # here must not share an answer (ADR-072).
+        "reasoning": stage.reasoning,
+    }
+    if stage.api == DECISIONS:
+        fields["api"] = stage.api
+    if request.repeat > 0:
+        fields["repeat"] = request.repeat
+    return hashlib.sha256(canonical_json(fields).encode("utf-8")).hexdigest()
 
 
 def cache_path(root: Path, key: str) -> Path:

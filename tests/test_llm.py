@@ -31,6 +31,7 @@ from meshbowl.config import Settings
 from meshbowl.db.models import LLMCall
 from meshbowl.llm.base import (
     BILLED_TOLERANCE,
+    DECISION_SCHEMA,
     BilledCheck,
     LLMRequest,
     LLMResult,
@@ -1365,6 +1366,233 @@ async def test_an_empty_key_stops_a_command_and_a_key_gives_the_two_providers(
         assert provider.inner is transport
     finally:
         await transport.aclose()
+
+
+# ---------------------------------------------------------------------- decision models
+
+DECISION = "arbiter_probe_jev113"
+
+#: The key of ``make_request()`` before ``api`` and ``repeat`` existed, read on 2026-10-14.
+CHAT_KEY_BEFORE = "60dde436565123d428b21c24a342493a0d56ce6d295162d27e1cecb2357d7fd8"
+
+
+def decision_request(**overrides: Any) -> LLMRequest:
+    request = LLMRequest(
+        stage=DECISION,
+        system="Do both items report the same happening?",
+        user="Item 1: Вышла модель.\nItem 2: Модель вышла.",
+        schema=DECISION_SCHEMA,
+    )
+    return replace(request, **overrides) if overrides else request
+
+
+def _decision_envelope(
+    answers: dict[str, Any] | None = None,
+    *,
+    input_tokens: int = 639,
+    output_tokens: int = 20,
+    cost: float = 0.000026838,
+) -> dict[str, Any]:
+    """An answer of a decision model, in the shape of the first real call of 2026-10-14."""
+    return {
+        "model": "typesafe/jev-1.13-20260917",
+        "answers": {"q": {"type": "noul", "noul": 0.89}} if answers is None else answers,
+        "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens, "cost": cost},
+        "id": "gen-dec-1",
+        "provider": "TypeSafe",
+    }
+
+
+def _models_file(tmp_path: Path, stage: str) -> Path:
+    path = tmp_path / "models.yaml"
+    path.write_text(
+        f"version: 1\nprices:\n  known/model: {{in: 1.0, out: 0}}\nstages:\n  judge: {stage}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_stage_calls_a_chat_model_unless_it_says_otherwise(routing: Routing) -> None:
+    assert routing.stage(CANONICALIZER).api == "chat"
+    assert routing.stage(DECISION).api == "decisions"
+
+
+def test_an_api_that_is_neither_chat_nor_decisions_raises_at_load(tmp_path: Path) -> None:
+    path = _models_file(tmp_path, "{model: known/model, api: completions}")
+
+    with pytest.raises(ValueError, match="judge"):
+        Routing.load(path)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["temperature: 0.0", "structured_outputs: true", "reasoning: false", "max_output_tokens: 100"],
+)
+def test_a_decision_stage_that_names_a_key_it_cannot_use_raises_at_load(
+    tmp_path: Path, key: str
+) -> None:
+    path = _models_file(tmp_path, f"{{model: known/model, api: decisions, {key}}}")
+
+    with pytest.raises(ValueError, match=key.split(":")[0]):
+        Routing.load(path)
+
+
+def test_a_decision_stage_that_names_none_of_them_loads(tmp_path: Path) -> None:
+    path = _models_file(
+        tmp_path, "{model: known/model, api: decisions, provider_order: [P], total_timeout_s: 60}"
+    )
+
+    stage = Routing.load(path).stage("judge")
+
+    # The defaults of the loader are not keys written in the file.
+    assert (stage.api, stage.provider_order, stage.total_timeout_s) == ("decisions", ("P",), 60)
+    assert (stage.temperature, stage.reasoning, stage.max_output_tokens) == (0.0, None, None)
+
+
+def test_the_body_of_a_decision_request_holds_one_question_and_the_pin(routing: Routing) -> None:
+    request = decision_request(repeat=1)
+
+    body = build_body(routing.stage(DECISION), request)
+
+    # No messages, temperature, output limit, response format or repeat.
+    assert body == {
+        "model": "typesafe/jev-1.13",
+        "state": request.user,
+        "questions": {"q": {"type": "noul", "instructions": request.system}},
+        "provider": {"order": ["TypeSafe"], "allow_fallbacks": False},
+    }
+
+
+async def test_a_decision_stage_posts_to_its_path_and_a_chat_stage_to_chat_completions(
+    routing: Routing,
+) -> None:
+    paths: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/systemone"):
+            return httpx.Response(200, json=_decision_envelope())
+        return httpx.Response(200, json=_envelope(ANSWER))
+
+    async with _provider(routing, handler) as provider:
+        decided = await provider.complete(decision_request())
+        chatted = await provider.complete(make_request())
+
+    assert (decided.ok, chatted.ok) == (True, True)
+    assert paths == ["/api/v1/systemone", "/api/v1/chat/completions"]
+
+
+async def test_the_probability_becomes_the_content_with_its_tokens_bill_and_names(
+    routing: Routing,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_decision_envelope())
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(decision_request())
+
+    assert (result.status, result.content) == ("ok", '{"noul": 0.89}')
+    assert parse_answer(result.content, DECISION_SCHEMA).payload == {"noul": 0.89}
+    assert result.usage == LLMUsage(input_tokens=639, output_tokens=20)
+    # The price row gives the bill of the real call to the last digit.
+    assert result.billed_usd == Decimal("0.000026838")
+    assert result.cost_usd == Decimal("0.000026838")
+    assert (result.provider, result.answered_model) == ("TypeSafe", "typesafe/jev-1.13-20260917")
+    assert (result.model, result.paid_attempts) == ("typesafe/jev-1.13", 1)
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        pytest.param({}, id="no answer"),
+        pytest.param({"q": {"type": "noul"}}, id="no number"),
+        pytest.param({"q": {"noul": 1.5}}, id="over 1"),
+        pytest.param({"q": {"noul": -0.1}}, id="under 0"),
+        pytest.param({"q": {"noul": "0.5"}}, id="a string"),
+        pytest.param({"q": {"noul": True}}, id="a boolean"),
+    ],
+)
+async def test_an_answer_with_no_probability_from_0_to_1_fails_after_one_attempt(
+    routing: Routing, answers: dict[str, Any]
+) -> None:
+    attempts = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(200, json=_decision_envelope(answers))
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(decision_request())
+
+    # The same body would be billed for the same answer, so it is not sent again.
+    assert attempts == 1
+    assert not result.ok
+    assert "answers.q.noul" in (result.error or "")
+    assert (result.paid_attempts, result.billed_usd) == (1, Decimal("0.000026838"))
+
+
+async def test_an_http_error_of_a_decision_call_is_retried(routing: Routing) -> None:
+    replies = [
+        httpx.Response(502, text="bad gateway"),
+        httpx.Response(200, json=_decision_envelope()),
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    async with _provider(routing, handler) as provider:
+        result = await provider.complete(decision_request())
+
+    assert result.ok
+    assert replies == []
+
+
+def test_the_key_of_a_chat_request_is_the_key_it_had_before(routing: Routing) -> None:
+    assert cache_key(routing, make_request()) == CHAT_KEY_BEFORE
+    assert cache_key(routing, make_request(repeat=0)) == CHAT_KEY_BEFORE
+
+
+def test_a_decision_request_and_a_chat_request_with_the_same_text_have_two_keys(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "models.yaml"
+    path.write_text(
+        "version: 1\nprices:\n  known/model: {in: 1.0, out: 0}\nstages:\n"
+        "  chat: {model: known/model, provider_order: [P]}\n"
+        "  judge: {model: known/model, provider_order: [P], api: decisions}\n",
+        encoding="utf-8",
+    )
+    twins = Routing.load(path)
+    request = decision_request(stage="chat")
+
+    assert cache_key(twins, request) != cache_key(twins, replace(request, stage="judge"))
+
+
+def test_a_repeat_has_a_key_of_its_own(routing: Routing) -> None:
+    assert cache_key(routing, decision_request(repeat=1)) != cache_key(routing, decision_request())
+    assert cache_key(routing, make_request(repeat=1)) != CHAT_KEY_BEFORE
+
+
+async def test_a_decision_answer_is_cached_and_its_repeat_is_asked(
+    routing: Routing, cache_root: Path
+) -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=_decision_envelope())
+
+    async with _provider(routing, handler) as inner:
+        provider = CachedProvider(inner, routing=routing, root=cache_root)
+        first = await provider.complete(decision_request())
+        again = await provider.complete(decision_request())
+        repeated = await provider.complete(decision_request(repeat=1))
+
+    assert calls == 2
+    assert (again.from_cache, again.content) == (True, first.content)
+    assert repeated.from_cache is False
 
 
 # ------------------------------------------------------------------------------ helpers

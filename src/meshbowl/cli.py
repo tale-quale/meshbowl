@@ -28,7 +28,7 @@ from meshbowl.db.session import dispose_engine, session_scope
 from meshbowl.llm.base import DEFAULT_CONCURRENCY, BilledCheck
 from meshbowl.llm.cache import CachedProvider
 from meshbowl.llm.openrouter import OpenRouterProvider
-from meshbowl.llm.routing import Routing
+from meshbowl.llm.routing import DECISIONS, Routing
 from meshbowl.pipeline.canon import (
     Canonicalize,
     CanonReport,
@@ -39,13 +39,15 @@ from meshbowl.pipeline.canon import (
     write_export,
 )
 from meshbowl.pipeline.clusterer import (
-    JEV_STAGE,
+    SET_ALL,
+    SET_UNDER,
     STOP_NO,
     STOP_NO_ANSWER,
     STOP_ONE_POST,
     STOP_WEAKEST,
     T_HIGH_RATE,
     BuildRefused,
+    CandidateScore,
     ClusterBuild,
     ClusteringConfig,
     ClusterReport,
@@ -54,9 +56,11 @@ from meshbowl.pipeline.clusterer import (
     SampleExists,
     SampleRefused,
     SampleReport,
+    SetScore,
     Study,
     StudyLine,
     StudyReport,
+    Tally,
     gold_path,
     label_pairs,
     read_samples,
@@ -1015,33 +1019,117 @@ def _print_proposals(report: StudyReport) -> None:
         print(f"t_low: the proposal is {report.t_low:.2f}")
 
 
+def _score_text(score: SetScore) -> str:
+    return (
+        f"{score.yes} yes, wrong merges {score.wrong_story} story and "
+        f"{score.wrong_different} different; found {score.found} of {score.same} same"
+    )
+
+
+def _totals_text(found: Tally) -> str:
+    return (
+        f"{found.judged} pair(s): {found.same} same, {found.story} story, "
+        f"{found.different} different"
+    )
+
+
+def _billed_text(candidate: CandidateScore) -> str:
+    per_call = candidate.billed_per_call
+    if per_call is None:
+        return "billed cost of a call not known"
+    where = "" if candidate.calls else ", from llm_calls"
+    return f"${per_call:.6f} a call as billed{where}"
+
+
 def _print_candidates(report: StudyReport) -> None:
+    print("\nthe sets, labelled pairs by label; a pair labelled unsure is asked of no candidate")
+    for name, found in report.totals.items():
+        print(f"  {name}: {_totals_text(found)}")
     print("\nthe candidates, on the same labelled pairs; counts, not the precision of a build")
+    print("a decision candidate is counted at the cut 0.5 here, so the proposal is not the best")
+    print("line of all tables")
     for candidate in report.candidates:
-        per_call = candidate.billed_per_call
-        billed = "every answer from the cache" if per_call is None else f"${per_call:.6f} a call"
         state = "" if candidate.measured else "  NOT MEASURED"
         print(
             f"{candidate.stage} ({candidate.model}): {candidate.pairs} pair(s), "
             f"{candidate.failed} failed, {candidate.not_asked} not asked, "
-            f"{billed} as billed{state}"
+            f"{_billed_text(candidate)}{state}"
         )
         for name, score in candidate.sets.items():
-            print(
-                f"  {name}: {score.yes} yes, wrong merges {score.wrong_story} story and "
-                f"{score.wrong_different} different; found {score.found} of {score.same} same"
-            )
-        if candidate.stage == JEV_STAGE:
-            # A router picks a model for each request, so the report names them (ADR-177).
+            print(f"  {name}: {_score_text(score)}")
+        if candidate.api == DECISIONS:
+            # The dated release that answered, so a change during the run shows (ADR-177).
             print(f"  models that answered: {candidate.models_shown}")
+        if candidate.never_proposed is not None:
+            print(f"  never the proposal: {candidate.never_proposed}")
     if report.candidate is None:
         print("proposal among the candidates: none")
     else:
         print(f"proposal among the candidates: {report.candidate}")
-    print(f"model calls for ${report.cost_usd:.4f}")
+    _print_decision_tables(report)
+    print(f"\nmodel calls for ${report.cost_usd:.4f}")
     _print_billed(report.billed)
     if report.budget_exceeded:
         print("stopped asking: the dollar ceiling for this run is spent — raise --max-usd")
+
+
+def _print_decision_tables(report: StudyReport) -> None:
+    """The line of stability, the table of cuts, the two-model mode and the story table.
+
+    Printed for the decision candidates that are measured, and for information only
+    (ADR-180, ADR-181).
+    """
+    if not report.cuts:
+        return
+    by_stage = {candidate.stage: candidate for candidate in report.candidates}
+    print("\nstability: the same question a second time; every other table uses the first answer")
+    for stage, found in report.stability.items():
+        candidate = by_stage[stage]
+        print(
+            f"  {stage}: {found.pairs} pair(s) with two answers, {found.changed} change side "
+            f"at 0.5, largest difference {found.largest:.4f}, mean {found.mean:.4f}; "
+            f"{candidate.second_failed} failed, {candidate.second_not_asked} not asked"
+        )
+
+    print("\nthe table of cuts, for information; it names no best cut")
+    for stage, lines in report.cuts.items():
+        print(f"  {stage}:")
+        for line in lines:
+            print(f"    {line.cut:.2f}  {SET_UNDER}: {_score_text(line.under)}")
+            print(f"          {SET_ALL}: {_score_text(line.every)}")
+
+    print("\nthe two-model mode, for information; the mix is never the proposal")
+    if report.second_model is None:
+        print("no chat candidate can be the second model, so the table is not printed")
+    else:
+        print(f"second model: {report.second_model}, which answers the pairs in the middle")
+        for stage, mixes in report.mixes.items():
+            print(f"  {stage}:")
+            for mix in mixes:
+                rough = "not known" if mix.rough_usd is None else f"${mix.rough_usd:.4f}"
+                print(
+                    f"    middle {mix.low:.2f} to {mix.high:.2f}: {mix.middle} labelled pair(s) "
+                    f"in the middle, {mix.left_out} left out, rough cost of a build {rough}"
+                )
+                print(f"      {SET_UNDER}: {_score_text(mix.under)}")
+                print(f"      {SET_ALL}: {_score_text(mix.every)}")
+        print(
+            "the share in the middle is counted on labelled pairs from the proposed t_low to "
+            "the proposed t_high,"
+        )
+        print("and the labelled pairs are not a random sample of the pairs of a build")
+
+    print('\nthe question "the same story?", for phase 6; nothing in phase 5 reads it')
+    print("a yes is right on same and story, and wrong on different")
+    for stage, stories in report.stories.items():
+        candidate = by_stage[stage]
+        print(f"  {stage}: {candidate.story_failed} failed, {candidate.story_not_asked} not asked")
+        for story in stories:
+            print(
+                f"    {story.cut:.2f}: {story.yes} yes; wrong {story.wrong} of {story.different} "
+                f"different; found {story.found_story} of {story.story} story and "
+                f"{story.found_same} of {story.same} same"
+            )
 
 
 def cmd_cluster_label() -> int:
@@ -1406,7 +1494,7 @@ def build_parser() -> argparse.ArgumentParser:
     cluster_study.add_argument(
         "--arbiters",
         action="store_true",
-        help="also ask the four candidate models about every labelled pair",
+        help="also ask the seven candidate models about every labelled pair",
     )
     cluster_study.add_argument(
         "--max-usd",

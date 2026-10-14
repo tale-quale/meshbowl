@@ -38,6 +38,16 @@ PER_MILLION = Decimal(1_000_000)
 
 DEFAULT_MAX_USD_PER_RUN = Decimal("2.0")
 
+#: The two kinds of call a stage can make (ADR-183). A chat model answers with text; a
+#: decision model returns the probability of "yes" and writes no text.
+CHAT = "chat"
+DECISIONS = "decisions"
+APIS = (CHAT, DECISIONS)
+
+#: Keys a `decisions` stage may not name. The API takes none of them, and a key that does
+#: nothing would read as if it did.
+NOT_FOR_DECISIONS = ("structured_outputs", "temperature", "reasoning", "max_output_tokens")
+
 
 class BudgetExceeded(RuntimeError):
     """The dollar ceiling for this run is spent."""
@@ -100,6 +110,8 @@ class StageRouting:
     #: though they never come back as content, which is what ADR-069 measured. Keeping
     #: it a plain tri-state is what makes the thinking on/off A/B a config flip.
     reasoning: bool | None = None
+    #: ``chat`` when the entry names none, ``decisions`` for a decision model (ADR-183).
+    api: str = CHAT
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +184,16 @@ def _price(model: str, entry: Any) -> Price:
 def _stage(name: str, entry: Any) -> StageRouting:
     if not isinstance(entry, dict) or "model" not in entry:
         raise ValueError(f"stage {name!r} needs a `model`")
+    api = entry.get("api", CHAT)
+    if api not in APIS:
+        raise ValueError(f"stage {name!r} has `api: {api}`, and it can be chat or decisions")
+    if api == DECISIONS:
+        # Only a key written in the file counts, not a default of this loader.
+        named = [key for key in NOT_FOR_DECISIONS if key in entry]
+        if named:
+            raise ValueError(
+                f"stage {name!r} calls a decision model, which takes no {', '.join(named)}"
+            )
     timeout = entry.get("timeout_s")
     total_timeout = entry.get("total_timeout_s")
     cap = entry.get("max_output_tokens")
@@ -187,6 +209,7 @@ def _stage(name: str, entry: Any) -> StageRouting:
         total_timeout_s=None if total_timeout is None else float(total_timeout),
         max_output_tokens=None if cap is None else int(cap),
         reasoning=None if reasoning is None else bool(reasoning),
+        api=str(api),
     )
 
 

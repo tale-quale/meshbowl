@@ -56,11 +56,11 @@ prices:                                    # USD per million tokens
   # small call of 2026-10-07 paid this row. The trials did not read which row answered,
   # and a call can be billed at another: the check of ADR-146 then names it.
   google/gemini-3.8-flash:         {in: 0.75,  out: 3.75,  cached: 0.075}
-  # A ceiling and not a price. Jev is a router, and its list of endpoints is empty, so
-  # there is no price to read (2026-10-10). This is the dearest row of the table, so the
-  # dollar ceiling of a run errs on the safe side. The cost of a call is the billed one
-  # (ADR-146), and the check of that decision will name this row on every run.
-  typesafe/jev-router:             {in: 2.0,   out: 10.0}
+  # The two decision models (ADR-183), read on 2026-10-12 from the endpoint lists:
+  # TypeSafe and Azure, the one endpoint of each. Output tokens are free. The first two
+  # calls of 2026-10-14 were billed these rows to the last digit.
+  typesafe/jev-1.13:               {in: 0.042, out: 0}
+  microsoft/microsoft-decision-1:  {in: 0.042, out: 0}
 
 budget:
   # The ceiling for one command that calls a model, overridable with --max-usd.
@@ -169,10 +169,10 @@ stages:
     timeout_s: 240
     total_timeout_s: 240
 
-  # The four candidates of `cluster study --arbiters` (ADR-171). Each answers every
-  # labelled pair once, with the prompt of the build, and nothing they say is written to
-  # `clusters`. The two Flash stages take the settings of `group_namer`, and the Gemini
-  # stage those of `group_judge`.
+  # The seven candidates of `cluster study --arbiters` (ADR-171, ADR-178, ADR-179). Each
+  # answers every labelled pair once, with the prompt of the build, and nothing they say
+  # is written to `clusters`. The Flash stages take the settings of `group_namer`, and
+  # the two stages that think those of `group_judge`.
   arbiter_probe_qwen37:
     model: qwen/qwen3.7-flash
     provider_order: [Alibaba]
@@ -204,22 +204,66 @@ stages:
     timeout_s: 240
     total_timeout_s: 240
 
-  arbiter_probe_jev:
-    # A router: it picks a model and a reasoning effort for each request, so there is no
-    # provider to pin and no `reasoning` key to send (ADR-122). It is asked last and is
-    # never the proposal of the study. The settings are those of the two Flash stages.
-    model: typesafe/jev-router
+  # The two decision models (ADR-183): they return the probability of "yes" and write
+  # no text, so the API takes no temperature, output limit or structured outputs.
+  arbiter_probe_jev113:
+    api: decisions
+    model: typesafe/jev-1.13
+    provider_order: [TypeSafe]
+    allow_fallbacks: false
+    total_timeout_s: 60
+
+  arbiter_probe_msdecision1:
+    # Never the proposal of the study: its page says its weights change under one name,
+    # which ADR-033 cannot pin (ADR-179).
+    api: decisions
+    model: microsoft/microsoft-decision-1
+    provider_order: [Azure]
+    allow_fallbacks: false
+    total_timeout_s: 60
+
+  arbiter_probe_qwen38:
+    model: qwen/qwen3.8-flash
+    provider_order: [Alibaba]
     allow_fallbacks: false
     structured_outputs: true
     temperature: 0.0
+    reasoning: false
     max_output_tokens: 100
+    total_timeout_s: 60
+
+  arbiter_probe_qwen38_thinking:
+    model: qwen/qwen3.8-flash
+    provider_order: [Alibaba]
+    allow_fallbacks: false
+    structured_outputs: true
+    temperature: 0.0
+    reasoning: true
+    max_output_tokens: 6000
+    timeout_s: 240
+    total_timeout_s: 240
+
+  # Copies of the two decision stages for the question "the same story?" (ADR-181), so
+  # its rows in `llm_calls` have their own stage name.
+  story_probe_jev113:
+    api: decisions
+    model: typesafe/jev-1.13
+    provider_order: [TypeSafe]
+    allow_fallbacks: false
+    total_timeout_s: 60
+
+  story_probe_msdecision1:
+    api: decisions
+    model: microsoft/microsoft-decision-1
+    provider_order: [Azure]
+    allow_fallbacks: false
     total_timeout_s: 60
 
   # The three stages below, `dedup_arbiter`, `editor` and `channel_profiler`, are not
   # built yet. Their model `deepseek/deepseek-v4-flash-0731` is a placeholder from
   # before ADR-069. Each stage picks its model by measurement when it is built
   # (ADR-113).
-  # Jev is a candidate to measure for `dedup_arbiter` when the arbiter is built (ADR-122).
+  # `dedup_arbiter` takes the candidate of the study the owner picks (ADR-172).
   dedup_arbiter:
     model: deepseek/deepseek-v4-flash-0731
     provider_order: [DeepInfra, OpenInference]

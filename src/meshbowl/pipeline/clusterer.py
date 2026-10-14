@@ -2,7 +2,9 @@
 
 Design in ``docs/epics/clustering.md``, "Signals", "Step 1 — labels" and "Step 2 — the
 build"; the decisions are ADR-164 to ADR-174. This module holds what ``cluster sample``,
-``cluster label`` and ``cluster build`` need. The study and round 2 are not here yet.
+``cluster label``, ``cluster build`` and ``cluster study`` need. The arbiter candidates
+of the study, and the decision models among them, are in ``docs/epics/arbiter-candidates.md``
+(ADR-178 to ADR-183).
 
 Six rules govern it.
 
@@ -65,6 +67,7 @@ from meshbowl.db.models import (
     Post,
 )
 from meshbowl.llm.base import (
+    DECISION_SCHEMA,
     DEFAULT_CONCURRENCY,
     BilledCheck,
     LLMProvider,
@@ -74,7 +77,14 @@ from meshbowl.llm.base import (
     parse_answer,
 )
 from meshbowl.llm.log import record_calls
-from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
+from meshbowl.llm.routing import (
+    CHAT,
+    DECISIONS,
+    BudgetExceeded,
+    CostBudget,
+    Routing,
+    StageRouting,
+)
 from meshbowl.pipeline.canon import CHARS_PER_TOKEN, own_usernames_by_channel
 from meshbowl.pipeline.canonicalizer import is_promotion_link
 
@@ -1113,6 +1123,36 @@ answer false. Answer in "same" with true or false.\
 """
 # The wording of the epic, word for word, written once and not fitted to the labels.
 
+_DECISION_INSTRUCTIONS = """\
+The input is two news items from Telegram channels. Each has a one-sentence summary, a
+quote from its post, the names it mentions, and the time its post was published. Decide
+whether both items report the same happening: one thing that happened once. Two items
+that give different details of that one thing are the same happening. A late report of
+that thing is the same happening. Two items are not the same happening when one of them
+reports an earlier or a later step of the story: a leak and the release, the date of an
+event and the event itself, a plan and its cancellation, a release and a reaction to it,
+a fact and its correction. Two items about the same company, product or person are not
+the same happening for that reason alone. When the items do not give enough to decide,
+the answer is no. Do both items report the same happening?\
+"""
+# The instruction of a decision model (``arbiter-candidates.md``): the chat instruction
+# with its last two sentences replaced, and nothing else changed. Written once.
+
+_STORY_INSTRUCTIONS = """\
+The input is two news items from Telegram channels. Each has a one-sentence summary, a
+quote from its post, the names it mentions, and the time its post was published. Decide
+whether both items belong to the same story: one chain of happenings that follow each
+other, such as a leak and the release, the date of an event and the event itself, a plan
+and its cancellation, a release and a reaction to it, a fact and its correction. Two items
+that report the same happening belong to the same story. Two items about the same company,
+product or person do not belong to the same story for that reason alone. When the items do
+not give enough to decide, the answer is no. Do both items belong to the same story?\
+"""
+# The question "the same story?" for the decision models (ADR-181), word for word.
+
+#: The probability from which a decision answer is a "yes" in the study (ADR-180).
+STUDY_CUT = 0.5
+
 ARBITER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -1257,26 +1297,59 @@ def _arbiter_block(number: int, item: ClusterItem, post: ClusterPost) -> str:
     return "\n".join(lines)
 
 
-def arbiter_request(pair: Pair, posts: Mapping[int, ClusterPost], stage: str) -> LLMRequest:
-    """The call for one pair: the instruction, then the two items.
-
-    An item with no name has the line ``Names: none``, and an item with no quote has no
-    ``Quote:`` line. A quote is put on one line.
-    """
+def _arbiter_user(pair: Pair, posts: Mapping[int, ClusterPost]) -> str:
     first, second = arbiter_items(pair, posts)
-    return LLMRequest(
-        stage=stage,
-        system=_ARBITER_INSTRUCTIONS,
-        user="\n\n".join(
-            _arbiter_block(number, item, posts[item.post_id])
-            for number, item in ((1, first), (2, second))
-        ),
-        schema=ARBITER_SCHEMA,
+    return "\n\n".join(
+        _arbiter_block(number, item, posts[item.post_id])
+        for number, item in ((1, first), (2, second))
     )
 
 
-def read_arbiter(content: str) -> bool | None:
-    """``True`` for "yes", ``False`` for "no", and nothing for an answer off the schema."""
+def arbiter_request(
+    pair: Pair, posts: Mapping[int, ClusterPost], stage: StageRouting, *, repeat: int = 0
+) -> LLMRequest:
+    """The call for one pair: the instruction, then the two items.
+
+    An item with no name has the line ``Names: none``, and an item with no quote has no
+    ``Quote:`` line. A quote is put on one line. A chat stage gets the chat instruction,
+    and a decision stage the decision instruction with the schema of a probability.
+    ``repeat`` asks for a further answer to the same request (ADR-183).
+    """
+    decides = stage.api == DECISIONS
+    return LLMRequest(
+        stage=stage.stage,
+        system=_DECISION_INSTRUCTIONS if decides else _ARBITER_INSTRUCTIONS,
+        user=_arbiter_user(pair, posts),
+        schema=DECISION_SCHEMA if decides else ARBITER_SCHEMA,
+        repeat=repeat,
+    )
+
+
+def story_request(pair: Pair, posts: Mapping[int, ClusterPost], stage: StageRouting) -> LLMRequest:
+    """The question "the same story?" about one pair, for a decision stage (ADR-181)."""
+    return LLMRequest(
+        stage=stage.stage,
+        system=_STORY_INSTRUCTIONS,
+        user=_arbiter_user(pair, posts),
+        schema=DECISION_SCHEMA,
+    )
+
+
+def read_probability(content: str) -> float | None:
+    """The probability of a decision answer, or nothing for an answer off the schema."""
+    parsed = parse_answer(content, DECISION_SCHEMA)
+    return float(parsed.payload["noul"]) if parsed.ok else None
+
+
+def read_arbiter(content: str, stage: StageRouting, cut: float = STUDY_CUT) -> bool | None:
+    """``True`` for "yes", ``False`` for "no", and nothing for an answer off the schema.
+
+    A chat answer says it in ``same``. A decision answer is a "yes" when its probability
+    is at the cut or over it.
+    """
+    if stage.api == DECISIONS:
+        probability = read_probability(content)
+        return None if probability is None else probability >= cut
     parsed = parse_answer(content, ARBITER_SCHEMA)
     return bool(parsed.payload["same"]) if parsed.ok else None
 
@@ -1796,7 +1869,8 @@ class ClusterBuild:
         first, _second = arbiter_items(pair, space.posts)
         await record_calls(self._session, [result], "news", first.id)
         self._charge(result, report)
-        answer = read_arbiter(result.content) if result.ok else None
+        stage = self._routing.stage(report.stage)
+        answer = read_arbiter(result.content, stage) if result.ok else None
         if answer is None:
             report.failed += 1
             log.warning("cluster_arbiter_failed", news_id=first.id, error=result.error)
@@ -1809,13 +1883,14 @@ class ClusterBuild:
         if self._provider is None:
             raise RuntimeError("a build that is not a dry run needs a provider")
         answers: dict[Spot, bool | None] = {}
+        stage = self._routing.stage(report.stage)
         for chunk in batched(plan.to_arbiter, self._concurrency):
             if report.budget_exceeded:
                 report.not_asked += len(chunk)
                 answers.update((space.spot(pair), None) for pair in chunk)
                 continue
             results = await self._provider.complete_many(
-                [arbiter_request(pair, space.posts, report.stage) for pair in chunk]
+                [arbiter_request(pair, space.posts, stage) for pair in chunk]
             )
             for pair, result in zip(chunk, results, strict=True):
                 answers[space.spot(pair)] = await self._account(space, pair, result, report)
@@ -1830,7 +1905,8 @@ class ClusterBuild:
         if report.budget_exceeded:
             report.not_asked += 1
             return None
-        result = await self._provider.complete(arbiter_request(pair, space.posts, report.stage))
+        stage = self._routing.stage(report.stage)
+        result = await self._provider.complete(arbiter_request(pair, space.posts, stage))
         answer = await self._account(space, pair, result, report)
         await self._session.commit()
         return answer
@@ -1862,7 +1938,7 @@ class ClusterBuild:
             return
         total = Decimal(0)
         for pair in pairs:
-            request = arbiter_request(pair, space.posts, stage.stage)
+            request = arbiter_request(pair, space.posts, stage)
             usage = LLMUsage(
                 input_tokens=int((len(request.system) + len(request.user)) / CHARS_PER_TOKEN),
                 output_tokens=ARBITER_OUTPUT_TOKENS,
@@ -1929,16 +2005,30 @@ T_LOW_VALUES = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75)
 #: Round 2: each stratum and its number of pairs.
 ROUND2_QUOTAS: tuple[tuple[str, int], ...] = (("high", 60), ("low_upper", 20), ("low_lower", 20))
 
-#: The four candidates, in the order they are asked in. Jev is last.
+#: The seven candidates, in the order they are asked in (``arbiter-candidates.md``). The
+#: two decision models come before the two Qwen3.8 stages, so a ceiling cannot cut them.
 CANDIDATE_STAGES = (
     "arbiter_probe_qwen37",
     "arbiter_probe_deepseek41",
     "arbiter_probe_gemini38",
-    "arbiter_probe_jev",
+    "arbiter_probe_jev113",
+    "arbiter_probe_msdecision1",
+    "arbiter_probe_qwen38",
+    "arbiter_probe_qwen38_thinking",
 )
-JEV_STAGE = "arbiter_probe_jev"
+#: Its weights change under one name, which ADR-033 cannot pin (ADR-179).
+NEVER_PROPOSED = {"arbiter_probe_msdecision1": "its weights change under one name (ADR-179)"}
+#: The stage that asks a decision candidate "the same story?" (ADR-181).
+STORY_STAGES = {
+    "arbiter_probe_jev113": "story_probe_jev113",
+    "arbiter_probe_msdecision1": "story_probe_msdecision1",
+}
 #: A candidate with a larger share of failed calls is not measured.
 NOT_MEASURED_SHARE = 0.10
+#: The cuts of the table of cuts and of the story table (ADR-180, ADR-181).
+CUTS = (0.5, 0.6, 0.7, 0.8, 0.9)
+#: The middle zones of the table of the two-model mode (ADR-180).
+MIDDLE_ZONES = ((0.3, 0.7), (0.2, 0.8), (0.1, 0.9))
 
 
 def wilson(successes: int, total: int) -> tuple[float, float]:
@@ -2400,9 +2490,31 @@ def score_answers(
     return scores
 
 
+def set_totals(judged: Iterable[Judged], t_high: float) -> dict[str, Tally]:
+    """The labelled pairs of each set by label, so a count can be read against its total.
+
+    A pair labelled ``unsure`` is asked of no candidate and is left out.
+    """
+    totals = {name: Tally() for name in (SET_ALL, SET_UNDER, SET_LINK)}
+    for entry in judged:
+        if entry.label == "unsure":
+            continue
+        totals[SET_ALL].add(entry.label)
+        if entry.pair.similarity < t_high:
+            totals[SET_UNDER].add(entry.label)
+        if entry.stratum == "link":
+            totals[SET_LINK].add(entry.label)
+    return totals
+
+
 @dataclass(slots=True)
 class CandidateScore:
-    """One candidate of the study."""
+    """One candidate of the study.
+
+    Every count, the sets and the billed cost of a call are those of the first question.
+    A decision candidate also keeps its probabilities: those of the first question, of
+    the second pass and of the story question.
+    """
 
     stage: str
     model: str
@@ -2420,6 +2532,24 @@ class CandidateScore:
     #: that name none (ADR-177). A failed call is in neither.
     answered: dict[str, int] = field(default_factory=dict)
     unnamed: int = 0
+    api: str = CHAT
+    #: Why it is never the proposal, or nothing.
+    never_proposed: str | None = None
+    #: The mean bill of the paid rows of its stage in ``llm_calls``, for a candidate with
+    #: no paid call in this run. Nothing when there is no such row.
+    logged_per_call: Decimal | None = None
+    #: The answer of the first question per pair, "yes" at the cut 0.5 for a decision
+    #: candidate. A failed call is a pair with nothing.
+    answers: dict[PairKey, bool | None] = field(default_factory=dict)
+    probabilities: dict[PairKey, float] = field(default_factory=dict)
+    #: The second pass of the same question, and its failed and unasked pairs.
+    second: dict[PairKey, float] = field(default_factory=dict)
+    second_failed: int = 0
+    second_not_asked: int = 0
+    #: The story question, and its failed and unasked pairs.
+    story: dict[PairKey, float] = field(default_factory=dict)
+    story_failed: int = 0
+    story_not_asked: int = 0
 
     @property
     def models_shown(self) -> str:
@@ -2439,8 +2569,9 @@ class CandidateScore:
 
     @property
     def billed_per_call(self) -> Decimal | None:
-        """The cost of one call as billed. Nothing when every answer came from the cache."""
-        return self.billed_usd / self.calls if self.calls else None
+        """The cost of one call as billed: the paid calls of this run for the first
+        question, else the mean bill of its stage in ``llm_calls``, else not known."""
+        return self.billed_usd / self.calls if self.calls else self.logged_per_call
 
     @property
     def found_half(self) -> bool:
@@ -2452,27 +2583,234 @@ class CandidateScore:
 def propose_candidate(candidates: Sequence[CandidateScore]) -> str | None:
     """The proposal among the candidates, or nothing.
 
-    Among those that are measured, are not Jev, and found at least half of the pairs
+    Among those that are measured, may be proposed, and found at least half of the pairs
     labelled ``same`` under the proposed ``t_high``: the one with the fewest wrong merges
     there, as a count. On a tie the one that found more, then the one with the lower
-    billed cost of a call.
+    billed cost of a call; a cost that is not known counts as the dearest.
     """
     able = [
         candidate
         for candidate in candidates
-        if candidate.stage != JEV_STAGE and candidate.measured and candidate.found_half
+        if candidate.never_proposed is None and candidate.measured and candidate.found_half
     ]
     if not able:
         return None
-    best = min(
-        able,
-        key=lambda candidate: (
+
+    def order(candidate: CandidateScore) -> tuple[int, int, bool, Decimal]:
+        per_call = candidate.billed_per_call
+        return (
             candidate.sets[SET_UNDER].wrong,
             -candidate.sets[SET_UNDER].found,
-            candidate.billed_per_call or Decimal(0),
-        ),
+            per_call is None,
+            per_call or Decimal(0),
+        )
+
+    return min(able, key=order).stage
+
+
+@dataclass(frozen=True, slots=True)
+class Stability:
+    """The second answer of a decision candidate against its first (ADR-180)."""
+
+    #: The pairs with two answers, and how many of them change side at the cut 0.5.
+    pairs: int
+    changed: int
+    #: The largest and the mean difference between the two probabilities.
+    largest: float
+    mean: float
+
+
+def stability(first: Mapping[PairKey, float], second: Mapping[PairKey, float]) -> Stability:
+    """The line of stability. A pair that lacks one of its two answers is left out."""
+    both = [(first[key], second[key]) for key in first if key in second]
+    differences = [abs(one - two) for one, two in both]
+    return Stability(
+        pairs=len(both),
+        changed=sum((one >= STUDY_CUT) != (two >= STUDY_CUT) for one, two in both),
+        largest=max(differences, default=0.0),
+        mean=sum(differences) / len(differences) if differences else 0.0,
     )
-    return best.stage
+
+
+@dataclass(frozen=True, slots=True)
+class CutLine:
+    """A decision candidate at one cut, on two sets. For information: no best cut."""
+
+    cut: float
+    under: SetScore
+    every: SetScore
+
+
+def cut_lines(
+    judged: Iterable[Judged], probabilities: Mapping[PairKey, float], t_high: float
+) -> list[CutLine]:
+    """One line per cut from 0.5 to 0.9. A pair with no probability is left out."""
+    entries = list(judged)
+    lines: list[CutLine] = []
+    for cut in CUTS:
+        answers = {key: probability >= cut for key, probability in probabilities.items()}
+        scores = score_answers(entries, answers, t_high)
+        lines.append(CutLine(cut, scores[SET_UNDER], scores[SET_ALL]))
+    return lines
+
+
+@dataclass(frozen=True, slots=True)
+class MixLine:
+    """The two-model mode at one middle zone. For information: the mix is never proposed."""
+
+    low: float
+    high: float
+    #: The labelled pairs whose probability is in the middle.
+    middle: int
+    #: Pairs with a failed decision call, or in the middle with a failed chat call.
+    left_out: int
+    under: SetScore
+    every: SetScore
+    #: The rough cost of a build, or nothing when a number behind it is not known.
+    rough_usd: Decimal | None
+
+
+def mix_answers(
+    judged: Iterable[Judged],
+    probabilities: Mapping[PairKey, float],
+    chat: Mapping[PairKey, bool | None],
+    low: float,
+    high: float,
+) -> tuple[dict[PairKey, bool | None], int, int]:
+    """The answers of the mix, the labelled pairs in the middle, and those left out.
+
+    "Yes" at the high number or over it, "no" at the low number or under it, and the
+    answer of the chat model in between.
+    """
+    answers: dict[PairKey, bool | None] = {}
+    middle = left_out = 0
+    for entry in judged:
+        if entry.label == "unsure":
+            continue
+        key = entry.pair.key
+        probability = probabilities.get(key)
+        if probability is None:
+            left_out += 1
+            continue
+        if probability >= high:
+            answers[key] = True
+        elif probability <= low:
+            answers[key] = False
+        else:
+            middle += 1
+            answers[key] = chat.get(key)
+            left_out += answers[key] is None
+    return answers, middle, left_out
+
+
+def middle_share(
+    judged: Iterable[Judged],
+    probabilities: Mapping[PairKey, float],
+    low: float,
+    high: float,
+    t_low: float,
+    t_high: float,
+) -> float | None:
+    """The share in the middle of the labelled pairs from ``t_low`` up to ``t_high``.
+
+    Counted on the pairs with a probability. Nothing when there is no such pair.
+    """
+    inside = [
+        probabilities[entry.pair.key]
+        for entry in judged
+        if entry.label != "unsure"
+        and t_low <= entry.pair.similarity < t_high
+        and entry.pair.key in probabilities
+    ]
+    if not inside:
+        return None
+    return sum(low < probability < high for probability in inside) / len(inside)
+
+
+def mix_lines(
+    judged: Sequence[Judged],
+    decision: CandidateScore,
+    chat: CandidateScore,
+    t_high: float,
+    t_low: float | None,
+    to_arbiter: int | None,
+) -> list[MixLine]:
+    """One line per middle zone, with the rough cost of a build.
+
+    The rough cost is the pairs a build sends to the arbiter at the proposed values
+    times the billed cost of a decision call, plus that number times the share in the
+    middle times the billed cost of a chat call. No call is made for this table.
+    """
+    lines: list[MixLine] = []
+    for low, high in MIDDLE_ZONES:
+        answers, middle, left_out = mix_answers(
+            judged, decision.probabilities, chat.answers, low, high
+        )
+        scores = score_answers(judged, answers, t_high)
+        share = (
+            None
+            if t_low is None
+            else middle_share(judged, decision.probabilities, low, high, t_low, t_high)
+        )
+        per_decision, per_chat = decision.billed_per_call, chat.billed_per_call
+        rough: Decimal | None = None
+        if None not in (share, per_decision, per_chat, to_arbiter):
+            assert share is not None and per_decision is not None and per_chat is not None
+            assert to_arbiter is not None
+            rough = to_arbiter * per_decision + to_arbiter * Decimal(str(share)) * per_chat
+        lines.append(
+            MixLine(low, high, middle, left_out, scores[SET_UNDER], scores[SET_ALL], rough)
+        )
+    return lines
+
+
+@dataclass(frozen=True, slots=True)
+class StoryLine:
+    """The question "the same story?" at one cut, on all labelled pairs (ADR-181).
+
+    A "yes" is right on ``same`` and ``story``, and wrong on ``different``.
+    """
+
+    cut: float
+    yes: int
+    #: The wrong "yes" answers among the pairs labelled ``different``, and their number.
+    wrong: int
+    different: int
+    #: The pairs labelled ``story`` and ``same`` it said "yes" to, and their numbers.
+    found_story: int
+    story: int
+    found_same: int
+    same: int
+    failed: int
+
+
+def story_lines(
+    judged: Iterable[Judged], probabilities: Mapping[PairKey, float], failed: int
+) -> list[StoryLine]:
+    """One line per cut from 0.5 to 0.9. A pair with no answer is left out."""
+    answered = [
+        (entry.label, probabilities[entry.pair.key])
+        for entry in judged
+        if entry.label != "unsure" and entry.pair.key in probabilities
+    ]
+    totals = tally(label for label, _probability in answered)
+    lines: list[StoryLine] = []
+    for cut in CUTS:
+        said = [label for label, probability in answered if probability >= cut]
+        lines.append(
+            StoryLine(
+                cut=cut,
+                yes=len(said),
+                wrong=said.count("different"),
+                different=totals.different,
+                found_story=said.count("story"),
+                story=totals.story,
+                found_same=said.count("same"),
+                same=totals.same,
+                failed=failed,
+            )
+        )
+    return lines
 
 
 @dataclass(frozen=True, slots=True)
@@ -2510,6 +2848,17 @@ class StudyReport:
     t_low_is_fallback: bool = False
     candidates: list[CandidateScore] = field(default_factory=list)
     candidate: str | None = None
+    #: The labelled pairs of each set of the candidate tables, by label.
+    totals: dict[str, Tally] = field(default_factory=dict)
+    #: The pairs a build sends to the arbiter at the two proposed values.
+    to_arbiter: int | None = None
+    #: The tables of the decision candidates that are measured, by stage (ADR-180,
+    #: ADR-181). The second model of the mix is the proposal among the chat candidates.
+    stability: dict[str, Stability] = field(default_factory=dict)
+    cuts: dict[str, list[CutLine]] = field(default_factory=dict)
+    second_model: str | None = None
+    mixes: dict[str, list[MixLine]] = field(default_factory=dict)
+    stories: dict[str, list[StoryLine]] = field(default_factory=dict)
     #: Each stop rule that was checked, and whether it fired.
     rules: list[tuple[str, bool]] = field(default_factory=list)
     cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
@@ -2524,18 +2873,20 @@ class StudyReport:
 
 RULE_UNSURE = "at most 20% of the labels of a round are unsure"
 RULE_T_HIGH = "there is a proposal for t_high"
-RULE_FOUND_HALF = "a candidate other than Jev found half of the pairs labelled same"
-RULE_MEASURED = "a candidate other than Jev is measured"
+RULE_FOUND_HALF = "a candidate found half of the pairs labelled same under the proposed t_high"
+RULE_MEASURED = "a candidate is measured"
 
 
 class Study:
     """Runs one study: read the labels and the schema, compute, and ask when told to.
 
     With ``arbiters`` each candidate answers every labelled pair that is not ``unsure``,
-    once, with the prompt of the build. The calls go through the provider the command
-    wraps in the cache, get an ``llm_calls`` row each, and count against one dollar
-    ceiling. Jev is asked last, so the ceiling stops it first. No candidate is asked when
-    a stop rule has fired before: there is then no ``t_high`` to compare them under.
+    once, with the prompt of the build. Each decision candidate that is measured then
+    answers the same question once more, and the question "the same story?" (ADR-180,
+    ADR-181). The calls go through the provider the command wraps in the cache, get an
+    ``llm_calls`` row each, and count against one dollar ceiling, which cuts the work from
+    its end. No candidate is asked when a stop rule has fired before: there is then no
+    ``t_high`` to compare them under.
     """
 
     def __init__(
@@ -2595,6 +2946,11 @@ class Study:
             under = round(value - BAND_WIDTH, 2)
             band = next((line for line in report.bands if line.edge == under), None)
             report.low.append(LowLine(value, band, len(plan.to_arbiter)))
+        if report.t_low is not None:
+            plan = plan_pairs(
+                space.pairs(self._config, floor=report.t_low), t_high, report.t_low, self._config
+            )
+            report.to_arbiter = len(plan.to_arbiter)
 
         if self._arbiters and report.ok:
             await self._ask_candidates(space, judged, t_high, report)
@@ -2619,43 +2975,111 @@ class Study:
     async def _ask_candidates(
         self, space: Space, judged: Sequence[Judged], t_high: float, report: StudyReport
     ) -> None:
-        if self._provider is None:
-            raise RuntimeError("a study with --arbiters needs a provider")
+        """Ask in the order of the design, so a ceiling cuts from the end (ADR-180,
+        ADR-181): the first question for the seven candidates, then the second pass of
+        each decision candidate, then its story question. A decision candidate that is
+        not measured gets neither."""
         asked = sorted(
             (entry.pair for entry in judged if entry.label != "unsure"), key=strongest_first
         )
         for stage_name in CANDIDATE_STAGES:
             stage = self._routing.stage(stage_name)
-            candidate = CandidateScore(stage=stage.stage, model=stage.model, pairs=len(asked))
-            answers: dict[PairKey, bool | None] = {}
-            for chunk in batched(asked, self._concurrency):
-                if report.budget_exceeded:
-                    candidate.not_asked += len(chunk)
-                    continue
-                results = await self._provider.complete_many(
-                    [arbiter_request(pair, space.posts, stage.stage) for pair in chunk]
-                )
-                for pair, result in zip(chunk, results, strict=True):
-                    answers[pair.key] = await self._account(space, pair, result, candidate, report)
-                await self._session.commit()
-            candidate.sets = score_answers(judged, answers, t_high)
+            candidate = CandidateScore(
+                stage=stage.stage,
+                model=stage.model,
+                pairs=len(asked),
+                api=stage.api,
+                never_proposed=NEVER_PROPOSED.get(stage.stage),
+            )
+            requests = [arbiter_request(pair, space.posts, stage) for pair in asked]
+            results, candidate.not_asked = await self._ask(space, asked, requests, report)
+            for key, result in results.items():
+                self._first_answer(candidate, stage, key, result)
+            candidate.sets = score_answers(judged, candidate.answers, t_high)
+            if not candidate.calls:
+                candidate.logged_per_call = await self._logged_per_call(stage.stage)
             report.candidates.append(candidate)
 
-        others = [found for found in report.candidates if found.stage != JEV_STAGE]
-        measured = [found for found in others if found.measured]
+        deciding = [
+            found for found in report.candidates if found.api == DECISIONS and found.measured
+        ]
+        for candidate in deciding:
+            stage = self._routing.stage(candidate.stage)
+            requests = [arbiter_request(pair, space.posts, stage, repeat=1) for pair in asked]
+            results, candidate.second_not_asked = await self._ask(space, asked, requests, report)
+            for key, result in results.items():
+                probability = read_probability(result.content) if result.ok else None
+                if probability is None:
+                    candidate.second_failed += 1
+                else:
+                    candidate.second[key] = probability
+        for candidate in deciding:
+            stage = self._routing.stage(STORY_STAGES[candidate.stage])
+            requests = [story_request(pair, space.posts, stage) for pair in asked]
+            results, candidate.story_not_asked = await self._ask(space, asked, requests, report)
+            for key, result in results.items():
+                probability = read_probability(result.content) if result.ok else None
+                if probability is None:
+                    candidate.story_failed += 1
+                else:
+                    candidate.story[key] = probability
+
+        measured = [found for found in report.candidates if found.measured]
         report.rules.append((RULE_MEASURED, not measured))
         report.rules.append((RULE_FOUND_HALF, not any(found.found_half for found in measured)))
         report.candidate = propose_candidate(report.candidates)
+        self._tables(judged, t_high, report)
 
-    async def _account(
+    def _tables(self, judged: Sequence[Judged], t_high: float, report: StudyReport) -> None:
+        """The totals of the sets and the tables of the decision candidates. No call."""
+        report.totals = set_totals(judged, t_high)
+        chats = [found for found in report.candidates if found.api == CHAT]
+        report.second_model = propose_candidate(chats)
+        second = next((found for found in chats if found.stage == report.second_model), None)
+        for candidate in report.candidates:
+            if candidate.api != DECISIONS or not candidate.measured:
+                continue
+            report.stability[candidate.stage] = stability(candidate.probabilities, candidate.second)
+            report.cuts[candidate.stage] = cut_lines(judged, candidate.probabilities, t_high)
+            if second is not None:
+                report.mixes[candidate.stage] = mix_lines(
+                    judged, candidate, second, t_high, report.t_low, report.to_arbiter
+                )
+            report.stories[candidate.stage] = story_lines(
+                judged, candidate.story, candidate.story_failed
+            )
+
+    async def _ask(
         self,
         space: Space,
-        pair: Pair,
-        result: LLMResult,
-        candidate: CandidateScore,
+        pairs: Sequence[Pair],
+        requests: Sequence[LLMRequest],
         report: StudyReport,
-    ) -> bool | None:
-        """Log one call against item 1 of its pair, charge it, and read its answer."""
+    ) -> tuple[dict[PairKey, LLMResult], int]:
+        """Ask one request per pair, in chunks; log and charge each call.
+
+        Returns the result of each pair that was asked, and the number of pairs the
+        ceiling left unasked.
+        """
+        if self._provider is None:
+            raise RuntimeError("a study with --arbiters needs a provider")
+        results: dict[PairKey, LLMResult] = {}
+        not_asked = 0
+        for chunk in batched(zip(pairs, requests, strict=True), self._concurrency):
+            if report.budget_exceeded:
+                not_asked += len(chunk)
+                continue
+            answered = await self._provider.complete_many([request for _pair, request in chunk])
+            for (pair, _request), result in zip(chunk, answered, strict=True):
+                await self._account(space, pair, result, report)
+                results[pair.key] = result
+            await self._session.commit()
+        return results, not_asked
+
+    async def _account(
+        self, space: Space, pair: Pair, result: LLMResult, report: StudyReport
+    ) -> None:
+        """Log one call against item 1 of its pair, and charge it."""
         first, _second = arbiter_items(pair, space.posts)
         await record_calls(self._session, [result], "news", first.id)
         try:
@@ -2665,18 +3089,43 @@ class Study:
             log.warning("study_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
         report.cost_usd = self._budget.spent
         report.billed.add(result)
+
+    @staticmethod
+    def _first_answer(
+        candidate: CandidateScore, stage: StageRouting, key: PairKey, result: LLMResult
+    ) -> None:
+        """Count one answer of the first question for its candidate."""
         candidate.cost_usd += result.cost_usd
         if result.from_cache:
             candidate.from_cache += 1
         else:
             candidate.calls += 1
             candidate.billed_usd += result.billed_usd or Decimal(0)
-        answer = read_arbiter(result.content) if result.ok else None
+        answer = read_arbiter(result.content, stage) if result.ok else None
+        candidate.answers[key] = answer
         if answer is None:
             candidate.failed += 1
-        elif result.answered_model:
+            return
+        if stage.api == DECISIONS:
+            probability = read_probability(result.content)
+            assert probability is not None
+            candidate.probabilities[key] = probability
+        if result.answered_model:
             name = result.answered_model
             candidate.answered[name] = candidate.answered.get(name, 0) + 1
         else:
             candidate.unnamed += 1
-        return answer
+
+    async def _logged_per_call(self, stage: str) -> Decimal | None:
+        """The mean bill of the paid rows of a stage in ``llm_calls`` of the schema."""
+        mean = (
+            await self._session.execute(
+                select(func.avg(LLMCall.billed_usd)).where(
+                    LLMCall.stage == stage,
+                    LLMCall.from_cache.is_(False),
+                    LLMCall.status == "ok",
+                    LLMCall.billed_usd.is_not(None),
+                )
+            )
+        ).scalar_one()
+        return None if mean is None else Decimal(str(mean))

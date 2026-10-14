@@ -103,7 +103,8 @@ batch pricing is worse than its synchronous pricing, and a 24h SLA cannot serve 
 
 ## A second kind of call: decision models
 
-Designed 2026-10-12, not built (ADR-183). A decision model writes no text: it gets a text
+Designed 2026-10-12, built 2026-10-14 (ADR-183). The path is `/api/v1/systemone`, which
+answered the first two calls. A decision model writes no text: it gets a text
 and a yes/no question, and returns the probability of "yes". Jev 1.13 and
 Microsoft-Decision-1 are such models.
 

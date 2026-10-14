@@ -42,15 +42,16 @@ from meshbowl.cli import (
 from meshbowl.config import EMBEDDING_DIM
 from meshbowl.db.base import Base
 from meshbowl.db.models import Channel, ChannelAlias, Cluster, ClusterNews, LLMCall, News, Post
-from meshbowl.llm.base import LLMRequest, LLMResult, LLMUsage
+from meshbowl.llm.base import DECISION_SCHEMA, LLMRequest, LLMResult, LLMUsage
 from meshbowl.llm.cache import CachedProvider
-from meshbowl.llm.routing import Routing
+from meshbowl.llm.routing import CHAT, DECISIONS, Routing, StageRouting
 from meshbowl.pipeline.canonicalizer import content_sha256
 from meshbowl.pipeline.clusterer import (
     ANSWERS,
     ARBITER_SCHEMA,
     CANDIDATE_STAGES,
     LABELS,
+    NEVER_PROPOSED,
     REASON_ORDER,
     ROUND1_QUOTAS,
     RULE_FOUND_HALF,
@@ -64,6 +65,7 @@ from meshbowl.pipeline.clusterer import (
     STOP_NO_ANSWER,
     STOP_ONE_POST,
     STOP_WEAKEST,
+    STORY_STAGES,
     BuildRefused,
     BuildValues,
     CandidateScore,
@@ -78,12 +80,14 @@ from meshbowl.pipeline.clusterer import (
     Judged,
     LinkKey,
     Pair,
+    PairKey,
     RoughValues,
     SampleExists,
     SampleRefused,
     SetScore,
     Signal,
     Space,
+    Stability,
     Study,
     StudyLine,
     Tally,
@@ -98,6 +102,7 @@ from meshbowl.pipeline.clusterer import (
     corpus_pairs,
     cosine_matrix,
     counted_links,
+    cut_lines,
     draw_round1,
     draw_round2,
     fate,
@@ -113,6 +118,8 @@ from meshbowl.pipeline.clusterer import (
     last_answers,
     link_key,
     merged_pairs,
+    mix_answers,
+    mix_lines,
     plan_pairs,
     points_to_telegram,
     propose_candidate,
@@ -121,6 +128,7 @@ from meshbowl.pipeline.clusterer import (
     read_arbiter,
     read_corpus,
     read_gold,
+    read_probability,
     read_samples,
     render_pair,
     resolve_values,
@@ -135,6 +143,10 @@ from meshbowl.pipeline.clusterer import (
     sample_round1,
     sample_round2,
     score_answers,
+    set_totals,
+    stability,
+    story_lines,
+    story_request,
     stratum_lines,
     strongest_first,
     tally,
@@ -1776,6 +1788,7 @@ def test_the_parser_takes_the_two_cluster_commands() -> None:
 
 T_HIGH, T_LOW = 0.85, 0.60
 ARBITER_STAGE = "dedup_arbiter"
+ARBITER = Routing.load().stage(ARBITER_STAGE)
 DAY = 24.0
 
 
@@ -1971,7 +1984,7 @@ def test_the_arbiter_reads_the_earlier_post_as_item_1() -> None:
     a, b = sorted((late, early), key=lambda entry: entry.content_sha256)
     pair = Pair(a=a, b=b, similarity=0.72, one_channel=False, gap=timedelta(hours=1.1))
 
-    request = arbiter_request(pair, posts, ARBITER_STAGE)
+    request = arbiter_request(pair, posts, ARBITER)
 
     assert arbiter_items(pair, posts) == (early, late)
     assert request.user == (
@@ -1996,7 +2009,7 @@ def test_on_a_tie_item_1_is_the_item_with_the_smaller_hash_so_a_pair_has_one_pro
     pair = Pair(a=a, b=b, similarity=0.9, one_channel=False, gap=timedelta(0))
 
     assert arbiter_items(pair, posts) == (a, b)
-    assert arbiter_request(pair, posts, ARBITER_STAGE).user.splitlines()[1] == a.sentence
+    assert arbiter_request(pair, posts, ARBITER).user.splitlines()[1] == a.sentence
 
 
 def test_the_arbiter_prompt_holds_no_cyrillic_letter_and_is_the_text_of_the_design() -> None:
@@ -2009,7 +2022,7 @@ def test_the_arbiter_prompt_holds_no_cyrillic_letter_and_is_the_text_of_the_desi
         gap=timedelta(0),
     )
 
-    request = arbiter_request(pair, posts, ARBITER_STAGE)
+    request = arbiter_request(pair, posts, ARBITER)
 
     for part in (request.system, request.user):
         assert not any("Ѐ" <= char <= "ӿ" for char in part)
@@ -2038,7 +2051,7 @@ def test_the_arbiter_prompt_holds_no_cyrillic_letter_and_is_the_text_of_the_desi
     ],
 )
 def test_an_answer_of_the_arbiter_is_yes_no_or_nothing(content: str, answer: bool | None) -> None:
-    assert read_arbiter(content) is answer
+    assert read_arbiter(content, ARBITER) is answer
 
 
 # ------------------------------------------------------------------------------ joining
@@ -3147,7 +3160,7 @@ async def test_a_dry_run_counts_and_prices_the_pairs_and_asks_and_writes_nothing
     assert report.thinks is False
     routing = Routing.load()
     model = routing.stage(ARBITER_STAGE).model
-    system = arbiter_request(made_pair(0.9), {1: post(1), 2: post(2, BETA)}, ARBITER_STAGE).system
+    system = arbiter_request(made_pair(0.9), {1: post(1), 2: post(2, BETA)}, ARBITER).system
     assert Decimal("0.00005") < report.estimate_usd < Decimal("0.0005")
     assert report.estimate_usd > 4 * routing.price(
         model, LLMUsage(input_tokens=int(len(system) / 2.4), output_tokens=10)
@@ -3871,6 +3884,7 @@ def scored(
         not_asked=not_asked,
         calls=100,
         billed_usd=Decimal(billed) * 100,
+        never_proposed=NEVER_PROPOSED.get(stage),
         sets={
             SET_ALL: SetScore(),
             SET_UNDER: SetScore(yes=found + wrong, wrong_story=wrong, same=same, found=found),
@@ -3879,17 +3893,40 @@ def scored(
     )
 
 
-QWEN, DEEPSEEK, GEMINI, JEV = CANDIDATE_STAGES
+QWEN, DEEPSEEK, GEMINI, JEV, MSD, QWEN38, QWEN38T = CANDIDATE_STAGES
+STORY_JEV, STORY_MSD = STORY_STAGES[JEV], STORY_STAGES[MSD]
 
 
-def test_the_candidates_are_asked_in_the_order_of_the_design_and_jev_is_last() -> None:
+def test_the_candidates_are_asked_in_the_order_of_the_design() -> None:
     assert CANDIDATE_STAGES == (
         "arbiter_probe_qwen37",
         "arbiter_probe_deepseek41",
         "arbiter_probe_gemini38",
-        "arbiter_probe_jev",
+        "arbiter_probe_jev113",
+        "arbiter_probe_msdecision1",
+        "arbiter_probe_qwen38",
+        "arbiter_probe_qwen38_thinking",
     )
-    assert JEV == clusterer_module.JEV_STAGE
+    # Neither the router's stage nor a story stage is a candidate.
+    assert "arbiter_probe_jev" not in CANDIDATE_STAGES
+    assert not set(STORY_STAGES.values()) & set(CANDIDATE_STAGES)
+    routing = Routing.load()
+    assert [routing.stage(stage).api for stage in CANDIDATE_STAGES] == [
+        CHAT,
+        CHAT,
+        CHAT,
+        DECISIONS,
+        DECISIONS,
+        CHAT,
+        CHAT,
+    ]
+
+
+def test_the_router_has_left_the_settings() -> None:
+    routing = Routing.load()
+
+    assert "arbiter_probe_jev" not in routing.stages
+    assert "typesafe/jev-router" not in routing.prices
 
 
 def test_a_candidate_is_scored_by_counts_on_the_three_sets() -> None:
@@ -3957,24 +3994,40 @@ def test_a_candidate_that_is_not_measured_is_not_proposed() -> None:
     assert propose_candidate([failing, stopped]) is None
 
 
-def test_jev_is_never_the_proposal() -> None:
-    candidates = [scored(QWEN, wrong=6, found=5), scored(JEV, wrong=0, found=10)]
+def test_jev_can_be_the_proposal_and_microsoft_decision_1_cannot() -> None:
+    qwen = scored(QWEN, wrong=6, found=5)
+    jev = scored(JEV, wrong=0, found=10)
+    microsoft = scored(MSD, wrong=0, found=10)
 
-    assert propose_candidate(candidates) == QWEN
-    assert propose_candidate(candidates[1:]) is None
+    assert microsoft.never_proposed == NEVER_PROPOSED[MSD]
+    assert propose_candidate([qwen, jev]) == JEV
+    assert propose_candidate([qwen, microsoft]) == QWEN
+    assert propose_candidate([microsoft]) is None
 
 
-def test_the_cost_of_a_call_is_the_billed_one_and_unknown_from_the_cache() -> None:
+def test_the_cost_of_a_call_is_the_billed_one_then_the_logged_one() -> None:
     assert scored(QWEN, billed="0.0026").billed_per_call == Decimal("0.0026")
-    assert CandidateScore(stage=QWEN, model="m", pairs=10, from_cache=10).billed_per_call is None
+    cached = CandidateScore(stage=QWEN, model="m", pairs=10, from_cache=10)
+
+    assert cached.billed_per_call is None
+    cached.logged_per_call = Decimal("0.0003")
+    assert cached.billed_per_call == Decimal("0.0003")
 
 
-def test_the_four_candidate_stages_have_the_settings_of_the_design() -> None:
+def test_a_cost_that_is_not_known_loses_a_tie() -> None:
+    known = scored(DEEPSEEK, wrong=2, found=9, billed="0.9")
+    unknown = scored(QWEN, wrong=2, found=9)
+    unknown.calls, unknown.billed_usd = 0, Decimal(0)
+
+    assert unknown.billed_per_call is None
+    assert propose_candidate([unknown, known]) == DEEPSEEK
+    assert propose_candidate([known, unknown]) == DEEPSEEK
+
+
+def test_the_candidate_stages_have_the_settings_of_the_design() -> None:
     routing = Routing.load()
     namer, judge = routing.stage("group_namer"), routing.stage("group_judge")
-
-    qwen, deepseek = routing.stage(QWEN), routing.stage(DEEPSEEK)
-    gemini, jev = routing.stage(GEMINI), routing.stage(JEV)
+    qwen, deepseek, gemini = (routing.stage(stage) for stage in (QWEN, DEEPSEEK, GEMINI))
 
     assert (qwen.model, qwen.provider_order) == ("qwen/qwen3.7-flash", ("Alibaba",))
     assert replace(qwen, stage="group_namer") == namer
@@ -3987,25 +4040,252 @@ def test_the_four_candidate_stages_have_the_settings_of_the_design() -> None:
         == namer
     )
     assert replace(gemini, stage="group_judge") == judge
-    # Jev: the settings of the two Flash stages, with no provider and no reasoning key.
-    assert (jev.model, jev.provider_order, jev.reasoning) == ("typesafe/jev-router", (), None)
-    assert replace(jev, provider_order=("Alibaba",), reasoning=False) == replace(
-        qwen, stage=JEV, model="typesafe/jev-router"
+    # Qwen3.8 Flash: the settings of the Qwen3.7 stage, and with thinking those of the judge.
+    assert replace(routing.stage(QWEN38), stage=QWEN, model=qwen.model) == qwen
+    thinking = routing.stage(QWEN38T)
+    assert (thinking.model, thinking.provider_order) == ("qwen/qwen3.8-flash", ("Alibaba",))
+    assert (
+        replace(
+            thinking, stage="group_judge", model=judge.model, provider_order=("google-ai-studio",)
+        )
+        == judge
     )
-    # Its price row is the dearest of the table: a ceiling, and the file says so.
-    price = routing.prices["typesafe/jev-router"]
-    assert (price.input_per_mtok, price.output_per_mtok) == (Decimal("2.0"), Decimal("10.0"))
-    assert all(
-        row.input_per_mtok <= price.input_per_mtok and row.output_per_mtok <= price.output_per_mtok
-        for row in routing.prices.values()
-    )
-    written = clusterer_module.CLUSTERING_CONFIG.with_name("models.yaml").read_text(
-        encoding="utf-8"
-    )
-    assert "A ceiling and not a price." in written
-    assert "Jev is a candidate to measure for `dedup_arbiter`" in written
+    for stage, model, provider in (
+        (JEV, "typesafe/jev-1.13", "TypeSafe"),
+        (MSD, "microsoft/microsoft-decision-1", "Azure"),
+    ):
+        found = routing.stage(stage)
+        assert found == StageRouting(
+            stage=stage, model=model, provider_order=(provider,), total_timeout_s=60, api=DECISIONS
+        )
+        # The story stage is a copy under its own name.
+        assert routing.stage(STORY_STAGES[stage]) == replace(found, stage=STORY_STAGES[stage])
+        price = routing.prices[model]
+        assert (price.input_per_mtok, price.output_per_mtok) == (Decimal("0.042"), Decimal(0))
     # `dedup_arbiter` keeps its placeholder until the owner decides.
     assert routing.stage("dedup_arbiter").model == "deepseek/deepseek-v4-flash-0731"
+
+
+# ------------------------------------------------------------- the decision candidates
+
+
+def two_items() -> tuple[dict[int, ClusterPost], Pair]:
+    posts = {1: post(1, ALPHA), 2: post(2, BETA)}
+    pair = Pair(
+        a=ClusterItem(id=1, post_id=1, idx=0, content_sha256="a", sentence="Первое."),
+        b=ClusterItem(id=2, post_id=2, idx=0, content_sha256="b", sentence="Второе."),
+        similarity=0.9,
+        one_channel=False,
+        gap=timedelta(0),
+    )
+    return posts, pair
+
+
+def test_a_decision_stage_gets_the_decision_instruction_and_a_chat_stage_the_chat_one() -> None:
+    posts, pair = two_items()
+    routing = Routing.load()
+
+    chat = arbiter_request(pair, posts, routing.stage(QWEN))
+    decision = arbiter_request(pair, posts, routing.stage(JEV))
+
+    assert (chat.stage, chat.schema, chat.system) == (
+        QWEN,
+        ARBITER_SCHEMA,
+        arbiter_request(pair, posts, ARBITER).system,
+    )
+    assert (decision.stage, decision.schema, decision.user) == (JEV, DECISION_SCHEMA, chat.user)
+    # The two instructions differ in their last two sentences only.
+    chat_end = 'answer false. Answer in "same" with true or false.'
+    decision_end = "the answer is no. Do both items report the same happening?"
+    assert chat.system.endswith(chat_end)
+    assert decision.system.endswith(decision_end)
+    assert chat.system.removesuffix(chat_end) == decision.system.removesuffix(decision_end)
+    assert arbiter_request(pair, posts, routing.stage(JEV), repeat=1) == replace(decision, repeat=1)
+
+
+def test_the_story_question_has_its_own_instruction_and_stage() -> None:
+    posts, pair = two_items()
+    routing = Routing.load()
+
+    story = story_request(pair, posts, routing.stage(STORY_JEV))
+
+    assert (story.stage, story.schema) == (STORY_JEV, DECISION_SCHEMA)
+    assert story.user == arbiter_request(pair, posts, routing.stage(JEV)).user
+    assert story.system.endswith("Do both items belong to the same story?")
+
+
+def test_the_decision_and_story_instructions_are_the_english_text_of_the_epic() -> None:
+    posts, pair = two_items()
+    routing = Routing.load()
+    epic = (
+        Path(__file__).resolve().parents[1] / "docs" / "epics" / "arbiter-candidates.md"
+    ).read_text(encoding="utf-8")
+
+    for request in (
+        arbiter_request(pair, posts, routing.stage(JEV)),
+        story_request(pair, posts, routing.stage(STORY_MSD)),
+    ):
+        assert not any("Ѐ" <= char <= "ӿ" for char in request.system)
+        assert request.system in epic
+
+
+@pytest.mark.parametrize(
+    ("content", "answer"),
+    [
+        ('{"noul": 0.5}', True),
+        ('{"noul": 0.4999}', False),
+        ('{"noul": 1}', True),
+        ('{"noul": 0}', False),
+        ('{"noul": 1.5}', None),
+        ('{"same": true}', None),
+        ("", None),
+    ],
+)
+def test_a_probability_at_the_cut_is_a_yes_and_one_under_it_a_no(
+    content: str, answer: bool | None
+) -> None:
+    assert read_arbiter(content, Routing.load().stage(JEV)) is answer
+
+
+def test_the_cut_of_a_decision_answer_can_be_given() -> None:
+    jev = Routing.load().stage(JEV)
+
+    assert read_arbiter('{"noul": 0.6}', jev, cut=0.7) is False
+    assert read_arbiter('{"noul": 0.7}', jev, cut=0.7) is True
+    assert read_probability('{"noul": 0.6}') == 0.6
+
+
+def table_labels() -> list[Judged]:
+    """Six labels: five are asked, four of them under 0.85, one in the stratum link."""
+    return [
+        judged(0.90, "same", name="t1"),
+        judged(0.80, "same", "band_0.80", 1, name="t2"),
+        judged(0.75, "story", "band_0.75", 1, name="t3"),
+        judged(0.70, "different", "band_0.70", 1, name="t4"),
+        judged(0.60, "same", "link", 1, name="t5", link="github"),
+        judged(0.65, "unsure", "band_0.65", 1, name="t6"),
+    ]
+
+
+def by_name(entries: Sequence[Judged], values: Sequence[Any]) -> dict[PairKey, Any]:
+    """The values of the first labels of ``table_labels``, in its order."""
+    return {entry.pair.key: value for entry, value in zip(entries, values, strict=False)}
+
+
+def test_the_totals_of_the_sets_count_the_labels_that_are_asked() -> None:
+    totals = set_totals(table_labels(), 0.85)
+
+    assert totals[SET_ALL] == Tally(same=3, story=1, different=1)
+    assert totals[SET_UNDER] == Tally(same=2, story=1, different=1)
+    assert totals[SET_LINK] == Tally(same=1)
+
+
+def test_the_table_of_cuts_counts_each_cut_on_two_sets() -> None:
+    entries = table_labels()
+    probabilities = by_name(entries, [0.95, 0.65, 0.55, 0.85, 0.75, 0.99])
+
+    lines = cut_lines(entries, probabilities, 0.85)
+
+    assert [line.cut for line in lines] == [0.5, 0.6, 0.7, 0.8, 0.9]
+    low = lines[0]
+    assert (low.under.yes, low.under.wrong_story, low.under.wrong_different) == (4, 1, 1)
+    assert (low.under.found, low.under.same) == (2, 2)
+    assert (low.every.yes, low.every.found, low.every.same) == (5, 3, 3)
+    at = lines[3]
+    assert (at.under.yes, at.under.wrong_different, at.under.found) == (1, 1, 0)
+    assert (at.every.yes, at.every.found) == (2, 1)
+    assert (lines[4].under.yes, lines[4].every.yes) == (0, 1)
+
+
+def test_the_line_of_stability_counts_the_pairs_that_change_side() -> None:
+    first = {("a", "b"): 0.52, ("c", "d"): 0.90, ("e", "f"): 0.10, ("g", "h"): 0.70}
+    second = {("a", "b"): 0.48, ("c", "d"): 0.80, ("e", "f"): 0.10}
+
+    found = stability(first, second)
+
+    # The pair with one answer is left out; the first changes side at 0.5.
+    assert (found.pairs, found.changed) == (3, 1)
+    assert found.largest == pytest.approx(0.10)
+    assert found.mean == pytest.approx((0.04 + 0.10) / 3)
+    assert stability({}, {}) == Stability(pairs=0, changed=0, largest=0.0, mean=0.0)
+
+
+def test_the_mix_takes_the_decision_outside_the_middle_and_the_chat_answer_inside() -> None:
+    entries = table_labels()
+    t1, t2, t3, t4, _t5, _t6 = (entry.pair.key for entry in entries)
+    # At the high number a yes, at the low one a no; the decision call of t5 failed.
+    probabilities = {t1: 0.7, t2: 0.5, t3: 0.3, t4: 0.6}
+    chat = {t1: False, t2: True, t3: True, t4: None}
+
+    answers, middle, left_out = mix_answers(entries, probabilities, chat, 0.3, 0.7)
+
+    # t4 is in the middle with a failed chat call: left out, like t5.
+    assert answers == {t1: True, t2: True, t3: False, t4: None}
+    assert (middle, left_out) == (2, 2)
+    # A pair outside the middle is kept when its chat call failed.
+    kept, _middle, left = mix_answers(
+        entries, probabilities, {t1: None, t2: True, t3: None, t4: True}, 0.3, 0.7
+    )
+    assert (kept[t1], kept[t3], left) == (True, False, 1)
+
+
+def test_the_mix_lines_count_on_two_sets_with_a_rough_cost() -> None:
+    entries = table_labels()
+    decision = CandidateScore(
+        stage=JEV,
+        model="m",
+        calls=10,
+        billed_usd=Decimal("0.001"),
+        api=DECISIONS,
+        probabilities=by_name(entries, [0.95, 0.5, 0.25, 0.15, 0.85]),
+    )
+    chat = CandidateScore(
+        stage=DEEPSEEK,
+        model="m",
+        calls=10,
+        billed_usd=Decimal("0.02"),
+        answers=by_name(entries, [True, True, False, False, True]),
+    )
+
+    lines = mix_lines(entries, decision, chat, 0.85, 0.60, 100)
+
+    assert [(line.low, line.high, line.middle, line.left_out) for line in lines] == [
+        (0.3, 0.7, 1, 0),
+        (0.2, 0.8, 2, 0),
+        (0.1, 0.9, 4, 0),
+    ]
+    # 100 decision calls at $0.0001, and the share in the middle of the four labels from
+    # 0.60 to 0.85 times 100 chat calls at $0.002.
+    assert [line.rough_usd for line in lines] == [
+        Decimal("0.06"),
+        Decimal("0.11"),
+        Decimal("0.21"),
+    ]
+    widest = lines[2]
+    assert (widest.under.yes, widest.under.wrong_story, widest.under.found) == (2, 0, 2)
+    assert (widest.every.yes, widest.every.found) == (3, 3)
+    assert all(
+        line.rough_usd is None for line in mix_lines(entries, decision, chat, 0.85, 0.6, None)
+    )
+    unknown = CandidateScore(stage=DEEPSEEK, model="m", answers=chat.answers)
+    assert all(
+        line.rough_usd is None for line in mix_lines(entries, decision, unknown, 0.85, 0.6, 100)
+    )
+
+
+def test_the_story_table_counts_same_and_story_as_right_and_different_as_wrong() -> None:
+    entries = table_labels()
+    t1, t2, t3, t4, _t5, t6 = (entry.pair.key for entry in entries)
+    probabilities = {t1: 0.9, t2: 0.4, t3: 0.8, t4: 0.6, t6: 0.99}
+
+    lines = story_lines(entries, probabilities, failed=1)
+
+    assert [line.cut for line in lines] == [0.5, 0.6, 0.7, 0.8, 0.9]
+    low = lines[0]
+    assert (low.yes, low.wrong, low.different) == (3, 1, 1)
+    assert (low.found_story, low.story, low.found_same, low.same, low.failed) == (1, 1, 1, 2, 1)
+    assert (lines[2].yes, lines[2].wrong, lines[2].found_story) == (2, 0, 1)
+    assert (lines[4].yes, lines[4].found_same) == (1, 1)
 
 
 # -------------------------------------------------------------------- the study, stored
@@ -4223,10 +4503,12 @@ async def test_no_proposal_for_t_high_fires_a_stop_rule_and_asks_no_candidate(
 
 
 class Judges(FakeProvider):
-    """The four candidates. Each one answers a pair by its true label, in its own way.
+    """The seven candidates and the two story stages. Each answers a pair by its true label.
 
     ``ways`` gives a stage its way: ``right`` says "yes" to `same` only, ``eager`` also to
-    `story`, ``never`` says "no" to all, and ``broken`` fails every call.
+    `story`, ``never`` says "no" to all, and ``broken`` fails every call. A decision stage
+    says "yes" with the probability 0.9 and "no" with 0.1, and 0.8 and 0.2 on the second
+    pass. ``repeats`` gives a stage another way for its second pass.
 
     ``names`` gives a stage the models that answer for it, taken in turn, one per call.
     ``None`` in the list is an answer that names no model.
@@ -4237,36 +4519,51 @@ class Judges(FakeProvider):
         truth: Mapping[str, str] | None = None,
         ways: Mapping[str, str] | None = None,
         names: Mapping[str, Sequence[str | None]] | None = None,
+        repeats: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__()
         self._truth = dict(truth or {})
-        self._ways = {QWEN: "eager", DEEPSEEK: "right", GEMINI: "never", JEV: "right"} | dict(
-            ways or {}
-        )
+        self._ways = {
+            QWEN: "eager",
+            DEEPSEEK: "right",
+            GEMINI: "never",
+            JEV: "right",
+            MSD: "right",
+            QWEN38: "never",
+            QWEN38T: "never",
+            STORY_JEV: "eager",
+            STORY_MSD: "eager",
+        } | dict(ways or {})
         self._names = dict(names or {})
+        self._repeats = dict(repeats or {})
 
-    def asked_of(self, stage: str) -> int:
-        return sum(request.stage == stage for request in self.requests)
+    def asked_of(self, stage: str, repeat: int = 0) -> int:
+        return sum(request.stage == stage and request.repeat == repeat for request in self.requests)
 
     async def complete(self, request: LLMRequest) -> LLMResult:
         self.requests.append(request)
         way = self._ways[request.stage]
+        if request.repeat:
+            way = self._repeats.get(request.stage, way)
         if way == "broken":
             return self.result_for(request, FakeAnswer(content="", status="error", error="502"))
         first, second = (block.splitlines()[1] for block in request.user.split("\n\n"))
         label = self._truth[f"{first}|{second}"]
         said = {"right": label == "same", "eager": label in ("same", "story"), "never": False}[way]
+        if request.schema == DECISION_SCHEMA:
+            high, low = (0.8, 0.2) if request.repeat else (0.9, 0.1)
+            content = json.dumps({"noul": high if said else low})
+        else:
+            content = json.dumps({"same": said})
         turn = self._names.get(request.stage) or [None]
-        named = turn[(self.asked_of(request.stage) - 1) % len(turn)]
-        return self.result_for(
-            request, FakeAnswer(content=json.dumps({"same": said}), answered_model=named)
-        )
+        named = turn[(self.asked_of(request.stage, request.repeat) - 1) % len(turn)]
+        return self.result_for(request, FakeAnswer(content=content, answered_model=named))
 
 
 def test_the_models_that_answered_are_shown_by_count_and_then_by_name() -> None:
     def shown(answered: Mapping[str, int], unnamed: int = 0) -> str:
         return CandidateScore(
-            stage=JEV, model="typesafe/jev-router", answered=dict(answered), unnamed=unnamed
+            stage=JEV, model="typesafe/jev-1.13", answered=dict(answered), unnamed=unnamed
         ).models_shown
 
     assert shown({"y/beta": 87, "x/alpha": 130}) == "x/alpha (130), y/beta (87)"
@@ -4278,7 +4575,7 @@ def test_the_models_that_answered_are_shown_by_count_and_then_by_name() -> None:
     assert shown({}, 41) == "none named; 41 answers name none"
 
 
-async def test_the_study_names_the_models_that_answered_for_jev(
+async def test_the_study_names_the_models_that_answered_for_each_decision_candidate(
     committing_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -4287,6 +4584,7 @@ async def test_the_study_names_the_models_that_answered_for_jev(
     truth = await labelled_corpus(committing_session, tmp_path)
     names = {
         JEV: ["x/alpha", "x/alpha", "y/beta", None],
+        MSD: ["microsoft/microsoft-decision-1-20261009"],
         QWEN: ["qwen/qwen3.7-flash-dated"],
         DEEPSEEK: ["broken/never-counted"],
     }
@@ -4301,11 +4599,14 @@ async def test_the_study_names_the_models_that_answered_for_jev(
     lines = capsys.readouterr().out.splitlines()
     # 41 answers of Jev, the four names in turn: 11 and 10 of the first, 10 and 10.
     assert "  models that answered: x/alpha (21), y/beta (10); 10 answers name none" in lines
-    # One such line, under Jev: the three other stages are pinned to one model.
-    assert sum("models that answered" in line for line in lines) == 1
+    assert "  models that answered: microsoft/microsoft-decision-1-20261009 (41)" in lines
+    # One such line under each decision candidate, and none under a chat candidate.
+    assert sum("models that answered" in line for line in lines) == 2
     start = next(number for number, line in enumerate(lines) if line.startswith(f"{JEV} ("))
-    assert lines[start + 4].startswith("  models that answered: ")
-    assert lines[start].startswith(f"{JEV} (typesafe/jev-router): 41 pair(s), 0 failed")
+    assert lines[start].startswith(f"{JEV} (typesafe/jev-1.13): 41 pair(s), 0 failed")
+    assert lines[start + 4].startswith("  models that answered: x/alpha")
+    start = next(number for number, line in enumerate(lines) if line.startswith(f"{MSD} ("))
+    assert lines[start + 5] == f"  never the proposal: {NEVER_PROPOSED[MSD]}"
 
 
 async def test_a_candidate_counts_the_models_of_its_answers_and_not_of_a_failed_call(
@@ -4338,7 +4639,7 @@ async def test_each_candidate_answers_every_labelled_pair_and_one_is_proposed(
     report = await study(committing_session, tmp_path, judges).run()
 
     assert [candidate.stage for candidate in report.candidates] == list(CANDIDATE_STAGES)
-    assert [judges.asked_of(stage) for stage in CANDIDATE_STAGES] == [41, 41, 41, 41]
+    assert [judges.asked_of(stage) for stage in CANDIDATE_STAGES] == [41] * 7
     by_stage = {candidate.stage: candidate for candidate in report.candidates}
     assert all(candidate.measured for candidate in report.candidates)
     # Under 0.85 the labels hold 2 `same`, 2 `story` and 18 `different`.
@@ -4354,9 +4655,15 @@ async def test_each_candidate_answers_every_labelled_pair_and_one_is_proposed(
     assert (never.yes, never.found, never.same) == (0, 0, 2)
     everything = by_stage[DEEPSEEK].sets[SET_ALL]
     assert (everything.yes, everything.found, everything.same, everything.wrong) == (21, 21, 21, 0)
-    # The candidate with the fewest wrong merges among those that found half.
-    assert by_stage[GEMINI].found_half is False
-    assert report.candidate == DEEPSEEK
+    # A decision candidate is counted at 0.5: Jev answers as DeepSeek does.
+    assert by_stage[JEV].sets == by_stage[DEEPSEEK].sets
+    assert len(by_stage[JEV].probabilities) == 41
+    assert by_stage[QWEN].probabilities == {}
+    # Jev and DeepSeek tie on the wrong merges and the found pairs, and Jev's call is
+    # cheaper. Microsoft-Decision-1 ties too, and is never the proposal.
+    assert by_stage[JEV].billed_per_call == Decimal("0.000042")
+    assert report.candidate == JEV
+    assert report.second_model == DEEPSEEK
     assert report.rules == [
         (RULE_UNSURE, False),
         (RULE_T_HIGH, False),
@@ -4364,7 +4671,7 @@ async def test_each_candidate_answers_every_labelled_pair_and_one_is_proposed(
         (RULE_FOUND_HALF, False),
     ]
     assert report.ok is True
-    # Every call has its row, against item 1 of its pair.
+    # Every call has its row, against item 1 of its pair: the decision stages twice.
     logged = (
         await committing_session.execute(
             select(LLMCall.stage, func.count())
@@ -4372,11 +4679,123 @@ async def test_each_candidate_answers_every_labelled_pair_and_one_is_proposed(
             .group_by(LLMCall.stage)
         )
     ).all()
-    assert dict(tuple(row) for row in logged) == dict.fromkeys(CANDIDATE_STAGES, 41)
-    assert by_stage[QWEN].billed_per_call is not None
+    assert dict(tuple(row) for row in logged) == dict.fromkeys(CANDIDATE_STAGES, 41) | {
+        JEV: 82,
+        MSD: 82,
+        STORY_JEV: 41,
+        STORY_MSD: 41,
+    }
     assert (
         await committing_session.execute(select(func.count()).select_from(Cluster))
     ).scalar_one() == 0
+
+
+async def test_the_decision_candidates_get_their_tables(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+
+    report = await study(committing_session, tmp_path, Judges(truth)).run()
+
+    # 41 labels: 21 same, 2 story, 18 different; under 0.85 two of each but different.
+    assert report.totals[SET_ALL] == Tally(same=21, story=2, different=18)
+    assert report.totals[SET_UNDER] == Tally(same=2, story=2, different=18)
+    assert list(report.stability) == list(report.cuts) == [JEV, MSD]
+    # 0.9 and 0.8, or 0.1 and 0.2: no pair changes side, and each differs by 0.1.
+    found = report.stability[JEV]
+    assert (found.pairs, found.changed) == (41, 0)
+    assert found.largest == pytest.approx(0.1)
+    assert [line.every.yes for line in report.cuts[JEV]] == [21, 21, 21, 21, 21]
+    assert [mix.middle for mix in report.mixes[JEV]] == [0, 0, 0]
+    # Every pair is outside the middle, so a build pays the decision calls only.
+    assert report.to_arbiter == 6
+    assert report.mixes[JEV][0].rough_usd == 6 * Decimal("0.000042")
+    # The story question is eager: same and story are a yes.
+    story = report.stories[MSD][0]
+    assert (story.yes, story.wrong, story.found_story, story.found_same) == (23, 0, 2, 21)
+
+
+async def test_with_no_chat_candidate_to_propose_there_is_no_mix(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth, {QWEN: "never", DEEPSEEK: "never"})
+
+    report = await study(committing_session, tmp_path, judges).run()
+
+    assert report.candidate == JEV
+    assert report.second_model is None
+    assert report.mixes == {}
+    assert list(report.cuts) == [JEV, MSD]
+
+
+async def test_the_first_pass_comes_first_then_the_second_pass_then_the_story_question(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth)
+
+    await study(committing_session, tmp_path, judges).run()
+
+    asked = [(request.stage, request.repeat) for request in judges.requests]
+    expected = [(stage, 0) for stage in CANDIDATE_STAGES for _pair in range(41)]
+    expected += [(JEV, 1)] * 41 + [(MSD, 1)] * 41 + [(STORY_JEV, 0)] * 41 + [(STORY_MSD, 0)] * 41
+    assert asked == expected
+
+
+async def test_a_ceiling_cuts_the_story_question_first_and_then_the_second_pass(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth)
+    # A call costs $0.000056 for Qwen3.7, $0.000224 for DeepSeek, $0.0015 for Gemini,
+    # $0.000042 for each decision model and $0.000244 for each Qwen3.8 stage here. The
+    # first pass is 41 calls of each, $0.096432; the first chunk of the second pass of Jev
+    # passes the ceiling.
+    ceiling = Decimal("0.0966")
+
+    report = await study(committing_session, tmp_path, judges, max_usd=ceiling).run()
+
+    by_stage = {candidate.stage: candidate for candidate in report.candidates}
+    assert all(candidate.measured for candidate in report.candidates)
+    assert (judges.asked_of(JEV, 1), by_stage[JEV].second_not_asked) == (8, 33)
+    assert (judges.asked_of(MSD, 1), by_stage[MSD].second_not_asked) == (0, 41)
+    assert (judges.asked_of(STORY_JEV), by_stage[JEV].story_not_asked) == (0, 41)
+    assert by_stage[MSD].story_not_asked == 41
+    assert report.stability[JEV].pairs == 8
+    assert report.budget_exceeded is True
+    assert report.candidate == JEV
+    assert report.ok is True
+
+
+async def test_a_decision_candidate_that_is_not_measured_gets_no_second_pass_and_no_story(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth, {MSD: "broken"})
+
+    report = await study(committing_session, tmp_path, judges).run()
+
+    by_stage = {candidate.stage: candidate for candidate in report.candidates}
+    assert (by_stage[MSD].failed, by_stage[MSD].measured) == (41, False)
+    assert (judges.asked_of(MSD, 1), judges.asked_of(STORY_MSD)) == (0, 0)
+    assert list(report.stability) == list(report.stories) == [JEV]
+    assert (judges.asked_of(JEV, 1), judges.asked_of(STORY_JEV)) == (41, 41)
+
+
+async def test_a_failed_second_or_story_call_does_not_make_a_candidate_not_measured(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    truth = await labelled_corpus(committing_session, tmp_path)
+    judges = Judges(truth, {STORY_JEV: "broken"}, repeats={JEV: "broken"})
+
+    report = await study(committing_session, tmp_path, judges).run()
+
+    jev = next(candidate for candidate in report.candidates if candidate.stage == JEV)
+    assert (jev.measured, jev.failed, jev.second_failed, jev.story_failed) == (True, 0, 41, 41)
+    assert report.stability[JEV].pairs == 0
+    assert report.stories[JEV][0].failed == 41
+    assert report.candidate == JEV
 
 
 async def test_the_candidates_get_the_prompt_of_the_build_in_the_order_of_the_build(
@@ -4388,14 +4807,15 @@ async def test_the_candidates_get_the_prompt_of_the_build_in_the_order_of_the_bu
     await study(committing_session, tmp_path, judges).run()
 
     first = [request for request in judges.requests if request.stage == QWEN]
-    last = [request for request in judges.requests if request.stage == JEV]
+    last = [request for request in judges.requests if request.stage == QWEN38T]
+    decided = [request for request in judges.requests if request.stage == JEV]
     assert [request.user for request in first] == [request.user for request in last]
+    assert [request.user for request in first] == [request.user for request in decided[:41]]
     assert first[0].system == last[0].system
     assert first[0].schema == ARBITER_SCHEMA
+    assert decided[0].schema == DECISION_SCHEMA
     # Item 1 is the item of the earlier post: the post of alpha in every pair here.
     assert all(request.user.splitlines()[1].startswith("Сообщение") for request in first)
-    # Jev is asked last.
-    assert [request.stage for request in judges.requests[-41:]] == [JEV] * 41
 
 
 async def test_a_pair_labelled_unsure_is_not_put_to_a_candidate(
@@ -4408,12 +4828,13 @@ async def test_a_pair_labelled_unsure_is_not_put_to_a_candidate(
 
     # 3 of the 27 labels of round 1 are unsure: under a fifth, so the study goes on.
     assert report.rounds[1].unsure == 3
-    assert [judges.asked_of(stage) for stage in CANDIDATE_STAGES] == [38, 38, 38, 38]
+    assert [judges.asked_of(stage) for stage in CANDIDATE_STAGES] == [38] * 7
+    assert judges.asked_of(STORY_JEV) == 38
     assert all(candidate.pairs == 38 for candidate in report.candidates)
     assert report.ok is True
 
 
-async def test_a_second_study_asks_no_model(
+async def test_a_second_study_asks_no_model_and_reads_the_billed_cost_from_llm_calls(
     committing_session: AsyncSession, tmp_path: Path
 ) -> None:
     truth = await labelled_corpus(committing_session, tmp_path)
@@ -4423,37 +4844,41 @@ async def test_a_second_study_asks_no_model(
 
     second = await study(committing_session, tmp_path, cached).run()
 
-    assert judges.calls == 4 * 41
-    assert second.candidate == first.candidate == DEEPSEEK
+    # Seven first passes, and two second passes and two story questions.
+    assert judges.calls == 11 * 41
+    assert second.candidate == first.candidate == JEV
     assert second.cost_usd == Decimal(0)
     assert all(candidate.from_cache == 41 for candidate in second.candidates)
-    assert all(candidate.billed_per_call is None for candidate in second.candidates)
+    assert all(candidate.calls == 0 for candidate in second.candidates)
+    # The mean bill of the paid rows of each stage, the second pass of Jev included.
+    assert [candidate.billed_per_call for candidate in second.candidates] == [
+        candidate.billed_per_call for candidate in first.candidates
+    ]
+    assert second.stability[JEV] == first.stability[JEV]
 
 
-async def test_no_candidate_but_jev_measured_fires_two_stop_rules(
+async def test_every_candidate_not_measured_fires_two_stop_rules(
     committing_session: AsyncSession, tmp_path: Path
 ) -> None:
     truth = await labelled_corpus(committing_session, tmp_path)
-    judges = Judges(truth, {QWEN: "broken", DEEPSEEK: "broken", GEMINI: "broken"})
+    judges = Judges(truth, dict.fromkeys(CANDIDATE_STAGES, "broken"))
 
     report = await study(committing_session, tmp_path, judges).run()
 
-    by_stage = {candidate.stage: candidate for candidate in report.candidates}
-    assert [by_stage[stage].measured for stage in CANDIDATE_STAGES] == [False, False, False, True]
-    assert by_stage[QWEN].failed == 41
-    # Jev answered every pair rightly, and it is never the proposal.
-    assert by_stage[JEV].sets[SET_UNDER].found == 2
+    assert not any(candidate.measured for candidate in report.candidates)
     assert report.candidate is None
     assert (RULE_MEASURED, True) in report.rules
     assert (RULE_FOUND_HALF, True) in report.rules
     assert report.ok is False
+    # No decision candidate is measured, so nothing more is asked.
+    assert judges.calls == 7 * 41
 
 
 async def test_no_candidate_that_found_half_fires_a_stop_rule(
     committing_session: AsyncSession, tmp_path: Path
 ) -> None:
     truth = await labelled_corpus(committing_session, tmp_path)
-    judges = Judges(truth, {QWEN: "never", DEEPSEEK: "never"})
+    judges = Judges(truth, {QWEN: "never", DEEPSEEK: "never", JEV: "never", MSD: "never"})
 
     report = await study(committing_session, tmp_path, judges).run()
 
@@ -4461,25 +4886,6 @@ async def test_no_candidate_that_found_half_fires_a_stop_rule(
     assert (RULE_MEASURED, False) in report.rules
     assert (RULE_FOUND_HALF, True) in report.rules
     assert report.ok is False
-
-
-async def test_a_jev_the_ceiling_stops_is_not_measured_and_stops_nothing(
-    committing_session: AsyncSession, tmp_path: Path
-) -> None:
-    truth = await labelled_corpus(committing_session, tmp_path)
-    judges = Judges(truth)
-    # A call of Qwen costs $0.000056, of DeepSeek $0.000224 and of Gemini $0.0015 here.
-    # The three ask 123 pairs for $0.073, and the first chunk of Jev passes the ceiling.
-    ceiling = Decimal("0.074")
-
-    report = await study(committing_session, tmp_path, judges, max_usd=ceiling).run()
-
-    by_stage = {candidate.stage: candidate for candidate in report.candidates}
-    assert [judges.asked_of(stage) for stage in CANDIDATE_STAGES] == [41, 41, 41, 8]
-    assert (by_stage[JEV].not_asked, by_stage[JEV].measured) == (33, False)
-    assert report.budget_exceeded is True
-    assert report.candidate == DEEPSEEK
-    assert report.ok is True
 
 
 async def test_a_study_with_arbiters_needs_a_provider(
@@ -4614,7 +5020,31 @@ async def test_the_study_command_prints_the_tables_and_exits_zero(
         "  under the proposed t_high: 4 yes, wrong merges 2 story and 0 different; "
         "found 2 of 2 same"
     ) in lines
-    assert f"proposal among the candidates: {DEEPSEEK}" in lines
+    assert f"proposal among the candidates: {JEV}" in lines
+    # The sets with their totals, above the table of the candidates.
+    assert "  all labelled pairs: 41 pair(s): 21 same, 2 story, 18 different" in lines
+    assert (
+        "a decision candidate is counted at the cut 0.5 here, so the proposal is not the best"
+        in lines
+    )
+    assert (
+        f"{JEV} (typesafe/jev-1.13): 41 pair(s), 0 failed, 0 not asked, $0.000042 a call as billed"
+        in lines
+    )
+    # The three tables for information, and the story table.
+    assert (
+        f"  {JEV}: 41 pair(s) with two answers, 0 change side at 0.5, largest difference 0.1000, "
+        "mean 0.1000; 0 failed, 0 not asked"
+    ) in lines
+    assert "the table of cuts, for information; it names no best cut" in lines
+    assert f"second model: {DEEPSEEK}, which answers the pairs in the middle" in lines
+    assert (
+        "    middle 0.30 to 0.70: 0 labelled pair(s) in the middle, 0 left out, rough cost of a "
+        "build $0.0003"
+    ) in lines
+    assert (
+        "    0.50: 23 yes; wrong 0 of 18 different; found 2 of 2 story and 21 of 21 same" in lines
+    )
     assert "  ok     at most 20% of the labels of a round are unsure" in lines
     assert "FAILED" not in output
     assert "confirmed" not in output

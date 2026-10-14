@@ -32,6 +32,7 @@ the last attempt that named one, and null only when no attempt did (ADR-154).
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import random
 import time
@@ -55,7 +56,7 @@ from meshbowl.llm.base import (
     parse_answer,
     prompt_sha256,
 )
-from meshbowl.llm.routing import Routing, StageRouting, output_cap
+from meshbowl.llm.routing import DECISIONS, Routing, StageRouting, output_cap
 
 log = structlog.get_logger(__name__)
 
@@ -71,6 +72,13 @@ DEFAULT_TIMEOUT_S = 90.0
 RETRYABLE_STATUS = frozenset({408, 409, 429})
 
 SCHEMA_NAME = "meshbowl_response"
+
+CHAT_PATH = "/chat/completions"
+#: The path of a decision model, under the same base URL. The first two calls of
+#: 2026-10-14 were answered here (``arbiter-candidates.md``, "The first two calls").
+DECISIONS_PATH = "/systemone"
+#: The name of the one question of a decision request.
+QUESTION = "q"
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +110,9 @@ class _Attempt:
 
 
 class OpenRouterProvider:
-    """Calls OpenRouter's chat-completions endpoint for one stage at a time.
+    """Calls OpenRouter for one stage at a time: chat completions, or a decision model
+    for a stage with ``api: decisions`` (ADR-183). The key, the headers, the retries and
+    the bill are the same for both.
 
     ``client``, ``sleep`` and ``rng`` are injected so the tests can drive this without
     a socket or a real backoff: no test in this repository calls a real model.
@@ -208,7 +218,7 @@ class OpenRouterProvider:
         self, stage: StageRouting, request: LLMRequest, body: dict[str, Any]
     ) -> _Attempt:
         post = self._client.post(
-            "/chat/completions",
+            DECISIONS_PATH if stage.api == DECISIONS else CHAT_PATH,
             json=body,
             timeout=stage.timeout_s or DEFAULT_TIMEOUT_S,
         )
@@ -236,6 +246,9 @@ class OpenRouterProvider:
             payload = response.json()
         except ValueError as exc:
             return _Attempt(error=f"envelope is not JSON: {exc}")
+
+        if stage.api == DECISIONS:
+            return _decision_attempt(payload, request)
 
         content = _content_of(payload)
         usage = _usage_of(payload)
@@ -305,6 +318,8 @@ def build_body(stage: StageRouting, request: LLMRequest) -> dict[str, Any]:
     Kept a plain function so a test can assert what goes on the wire without standing
     up a provider or a transport.
     """
+    if stage.api == DECISIONS:
+        return build_decision_body(stage, request)
     body: dict[str, Any] = {
         "model": stage.model,
         "messages": [
@@ -331,6 +346,80 @@ def build_body(stage: StageRouting, request: LLMRequest) -> dict[str, Any]:
     if cap is not None:
         body["max_tokens"] = cap
     return body
+
+
+def build_decision_body(stage: StageRouting, request: LLMRequest) -> dict[str, Any]:
+    """The body of a decision model (ADR-183): one yes/no question about one text.
+
+    ``user`` is the ``state`` and ``system`` the instruction of the question. The API
+    takes no messages, temperature, output limit or response format, and the schema and
+    ``repeat`` of the request stay on this side.
+    """
+    return {
+        "model": stage.model,
+        "state": request.user,
+        "questions": {QUESTION: {"type": "noul", "instructions": request.system}},
+        "provider": {
+            "order": list(stage.provider_order),
+            "allow_fallbacks": stage.allow_fallbacks,
+        },
+    }
+
+
+def _decision_attempt(payload: Any, request: LLMRequest) -> _Attempt:
+    """One HTTP 200 answer of a decision model, as an attempt.
+
+    The probability becomes the content, ``{"noul": 0.93}``, so the cache and
+    ``llm_calls`` hold it like any answer. An answer with no number from 0 to 1 is not
+    tried again: the same body would be billed for the same answer.
+    """
+    usage = _decision_usage_of(payload)
+    billed = _billed_of(payload)
+    provider = _text_or_none(payload.get("provider")) if isinstance(payload, dict) else None
+    answered = _text_or_none(payload.get("model")) if isinstance(payload, dict) else None
+    probability = _probability_of(payload)
+    if probability is None:
+        return _Attempt(
+            usage=usage,
+            billed_usd=billed,
+            provider=provider,
+            answered_model=answered,
+            error=f"no probability from 0 to 1 at answers.{QUESTION}.noul",
+            retryable=False,
+        )
+    content = json.dumps({"noul": probability})
+    parsed = parse_answer(content, request.schema)
+    return _Attempt(
+        content=content,
+        usage=usage,
+        billed_usd=billed,
+        provider=provider,
+        answered_model=answered,
+        error=parsed.error,
+        retryable=False,
+    )
+
+
+def _probability_of(payload: Any) -> float | None:
+    answers = payload.get("answers") if isinstance(payload, dict) else None
+    answer = answers.get(QUESTION) if isinstance(answers, dict) else None
+    value = answer.get("noul") if isinstance(answer, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or not 0 <= value <= 1:
+        return None
+    return float(value)
+
+
+def _decision_usage_of(payload: Any) -> LLMUsage:
+    """Tokens of a decision answer: ``usage.input_tokens`` and ``usage.output_tokens``."""
+    raw = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(raw, dict):
+        return LLMUsage()
+    return LLMUsage(
+        input_tokens=_int_or_zero(raw.get("input_tokens")),
+        output_tokens=_int_or_zero(raw.get("output_tokens")),
+    )
 
 
 def _content_of(payload: Any) -> str | None:
