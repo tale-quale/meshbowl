@@ -121,6 +121,8 @@ LINK_KINDS = ("arxiv", "github", "exact_link")
 TELEGRAM_HOSTS = ("t.me", "telegram.me")
 
 LABELS = ("same", "story", "different", "unsure")
+#: The round of labels under the guide of a story (ADR-194).
+STORY_ROUND = 3
 #: The letter the owner types, and the label it writes.
 ANSWERS = {"y": "same", "s": "story", "n": "different", "u": "unsure"}
 
@@ -834,9 +836,20 @@ def pair_key(line: Mapping[str, Any]) -> PairKey:
     return (str(line["a"]), str(line["b"]))
 
 
-def last_answers(gold: Iterable[Mapping[str, Any]]) -> dict[PairKey, Mapping[str, Any]]:
-    """The answer that stands for each pair: the last line of a pair wins."""
-    return {pair_key(line): line for line in gold}
+def round_of(line: Mapping[str, Any]) -> int:
+    return int(line.get("round", 0))
+
+
+def last_answers(
+    gold: Iterable[Mapping[str, Any]], *, story: bool = False
+) -> dict[PairKey, Mapping[str, Any]]:
+    """The answer that stands for each pair: the last line of a pair wins.
+
+    The event study reads the lines of rounds 1 and 2. Round 3 asks under the guide of a
+    story (ADR-194), so its lines are read with ``story`` only, and a pair of an earlier
+    round keeps its earlier line for the event study.
+    """
+    return {pair_key(line): line for line in gold if (round_of(line) == STORY_ROUND) is story}
 
 
 @dataclass(frozen=True, slots=True)
@@ -899,6 +912,27 @@ _KEYS_LINES = (
     "[u] cannot tell      [b] back one pair                   [q] stop"
 )
 
+_STORY_KEYS_LINES = (
+    "[y] the same happening   [s] the same story, another event   [n] another story\n"
+    "[u] cannot tell          [b] back one pair                   [q] stop"
+)
+
+#: The guide of round 3: the rule of a story and the owner's five examples (ADR-194). It is
+#: shown once, before the first pair of round 3.
+STORY_GUIDE = """\
+Round 3 asks about stories. A story is one subject and its direct steps: one product, one
+plan or one event, and what follows from it. Another main actor, also in a reply, is
+another story. Another version or another instance of the subject is another story. A
+later time alone never makes another story.
+
+  "GPT-6 Sol seen in Azure", "OpenAI released GPT-6 Sol", "GPT-6 Sol API prices": one story
+  "OpenAI released GPT-6 Sol", "Anthropic cut its prices in reply": two, another actor
+  "Apple announced iPhone 18", "iPhone 18 has battery problems": one story;
+      "Apple announced iPhone 19": another story
+  "Kanye West concert confirmed", "gone from the site", "cancelled": one story, three
+      events; another concert is another story
+  "Sift released in Minecraft", "Sift set an online record": one story, two events"""
+
 
 def _shown_time(stamp: str) -> str:
     return datetime.fromisoformat(stamp).astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -912,7 +946,8 @@ def render_pair(line: Mapping[str, Any], place: int, total: int) -> str:
         f"     {line[f'{side}_sentence']}"
         for number, side in ((1, "a"), (2, "b"))
     )
-    return f"pair {place} of {total}\n\n{sides}\n\n{_KEYS_LINES}"
+    keys = _STORY_KEYS_LINES if round_of(line) == STORY_ROUND else _KEYS_LINES
+    return f"pair {place} of {total}\n\n{sides}\n\n{keys}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -941,12 +976,17 @@ def label_pairs(
     come in the order of :func:`label_order`. ``b`` goes one pair back in that order; its
     new answer is a new line, and the last line of a pair wins. ``q``, or an input that
     is closed, stops: every answer is in the file already.
+
+    A pair is open per round: a pair of round 1 or 2 that round 3 shows again gets a new
+    line with ``round: 3``, and its earlier line stays (ADR-194). The guide of round 3 is
+    shown once, before the first pair of round 3.
     """
-    by_key = {pair_key(line): line for line in samples}
-    order = sorted(by_key, key=label_order)
+    by_key = {(pair_key(line), round_of(line)): line for line in samples}
+    order = sorted(by_key, key=lambda key: (label_order(key[0]), key[1]))
     total = len(order)
-    labelled = {key for key in last_answers(read_gold(gold_file)) if key in by_key}
+    labelled = {(pair_key(line), round_of(line)) for line in read_gold(gold_file)} & set(by_key)
     answered = 0
+    guided = False
 
     def next_open(start: int) -> int | None:
         return next((place for place in range(start, total) if order[place] not in labelled), None)
@@ -954,6 +994,9 @@ def label_pairs(
     place = next_open(0)
     while place is not None:
         key = order[place]
+        if key[1] == STORY_ROUND and not guided:
+            show(STORY_GUIDE)
+            guided = True
         show(render_pair(by_key[key], place + 1, total))
         answer = _answer(ask)
         while answer not in (*ANSWERS, "b", "q"):
@@ -970,8 +1013,8 @@ def label_pairs(
         append_gold(
             gold_file,
             {
-                "a": key[0],
-                "b": key[1],
+                "a": key[0][0],
+                "b": key[0][1],
                 "label": ANSWERS[answer],
                 **{name: value for name, value in sample.items() if name not in ("a", "b")},
                 "labelled_at": _stamp(now()),
@@ -3084,6 +3127,89 @@ async def sample_round2(
         path=path,
         written=bool(lines),
         rough=rough,
+        gone=gone,
+    )
+
+
+# --------------------------------------------------------------------------- round 3
+
+#: Round 3 (ADR-194, ``stories-and-events.md``, "The labels of round 3"): pairs of two
+#: channels from 0.40 up to 0.70 with no label, and the pairs labelled ``different`` again.
+ROUND3_FROM = 0.40
+ROUND3_UNDER = 0.70
+ROUND3_QUOTA = 100
+ROUND3_BAND = "story_band"
+ROUND3_AGAIN = "different_again"
+
+
+def draw_round3(
+    pairs: Iterable[Pair], labelled: Iterable[PairKey], different: Sequence[Pair]
+) -> list[Drawn]:
+    """The sample of round 3: one stratum by the sha256 order of the round, as rounds 1
+    and 2, and every pair labelled ``different`` before, in the same order.
+
+    A pair with a label of any round is not drawn into the first stratum.
+    """
+    taken_before = set(labelled)
+    band = [
+        pair
+        for pair in pairs
+        if not pair.one_channel
+        and ROUND3_FROM <= pair.similarity < ROUND3_UNDER
+        and pair.key not in taken_before
+    ]
+    name = round_name(STORY_ROUND)
+
+    def ordered(found: Iterable[Pair]) -> list[Pair]:
+        return sorted(found, key=lambda pair: sample_order(name, pair.key))
+
+    return [
+        Drawn(ROUND3_BAND, ROUND3_QUOTA, len(band), tuple(ordered(band)[:ROUND3_QUOTA])),
+        Drawn(ROUND3_AGAIN, len(different), len(different), tuple(ordered(different))),
+    ]
+
+
+async def sample_round3(
+    session: AsyncSession, settings: ClusteringConfig, label: str, *, root: Path | None = None
+) -> SampleReport:
+    """Draw the sample of round 3 from the schema and the gold file, and write its file.
+
+    Raises :class:`SampleExists` before the database is read when the file is there. The
+    pairs labelled ``different`` are the last answers of rounds 1 and 2; a label whose item
+    is not in the schema is counted and left out.
+    """
+    path = sample_path(STORY_ROUND, root)
+    if path.exists():
+        raise SampleExists(path)
+    gold = read_gold(gold_path(root))
+    corpus = await read_corpus(session, label)
+    space = Space.of(corpus, settings)
+    judged, gone = judged_pairs(gold, space)
+    drawn = draw_round3(
+        space.pairs(settings, floor=ROUND3_FROM),
+        {pair_key(line) for line in gold},
+        [entry.pair for entry in judged if entry.label == "different"],
+    )
+    lines = [
+        sample_line(
+            pair,
+            corpus.posts,
+            round_number=STORY_ROUND,
+            stratum=stratum.stratum,
+            embedding_model=label,
+        )
+        for stratum in drawn
+        for pair in stratum.taken
+    ]
+    if lines:
+        write_sample(path, lines)
+    return SampleReport(
+        label=label,
+        items=len(corpus.items),
+        without_vector=corpus.without_vector,
+        drawn=tuple(drawn),
+        path=path,
+        written=bool(lines),
         gone=gone,
     )
 

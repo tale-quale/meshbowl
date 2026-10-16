@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 import random
+import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -1855,7 +1856,8 @@ def test_the_parser_takes_the_two_cluster_commands() -> None:
     assert (sampled.schema, sampled.round_number) == ("canon_v6", 1)
     assert parser.parse_args(["cluster", "sample", "--round", "2"]).schema is None
     assert parser.parse_args(["cluster", "label"]).cluster_command == "label"
-    for wrong in (["cluster", "sample"], ["cluster", "sample", "--round", "3"], ["cluster"]):
+    assert parser.parse_args(["cluster", "sample", "--round", "3"]).round_number == 3
+    for wrong in (["cluster", "sample"], ["cluster", "sample", "--round", "4"], ["cluster"]):
         with pytest.raises(SystemExit):
             parser.parse_args(wrong)
 
@@ -3793,3 +3795,96 @@ def test_the_parser_takes_the_options_of_cluster_study() -> None:
         ["cluster", "study", "--schema", "canon_v6", "--arbiters", "--max-usd", "1.5"]
     )
     assert (full.schema, full.arbiters, full.max_usd) == ("canon_v6", True, Decimal("1.5"))
+
+
+# ------------------------------------------------------------------------------ round 3
+#
+# docs/epics/stories-and-events.md, "The labels of round 3" (ADR-194): pairs of two channels
+# from 0.40 up to 0.70 with no label, the pairs labelled `different` again, and the guide of
+# a story in `cluster label`.
+
+
+async def test_the_sample_of_round_3_takes_fresh_pairs_of_two_channels_and_the_different_again(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    session = committing_session
+    await labelled_corpus(session, tmp_path)
+    alpha, beta = (
+        (await session.execute(select(Channel).order_by(Channel.username))).scalars().all()
+    )
+    # Fresh pairs: three in the band, two outside it, and one of one channel.
+    fresh = [(0.45, beta), (0.55, beta), (0.65, beta), (0.35, beta), (0.72, beta), (0.50, alpha)]
+    for number, (similarity, other) in enumerate(fresh):
+        left, right = twins(300 + 2 * number, similarity)
+        await add_post(session, alpha, 500 + number, (f"Свежее {number}.", left), hours=number)
+        await add_post(
+            session, other, 600 + number, (f"Свежее эхо {number}.", right), hours=number + 1
+        )
+    await session.commit()
+    gold = read_gold(gold_path(tmp_path))
+    before = await table_counts(session)
+
+    report = await clusterer_module.sample_round3(session, SETTINGS, LABEL, root=tmp_path)
+
+    taken = {stratum.stratum: (len(stratum.taken), stratum.exist) for stratum in report.drawn}
+    # Round 1 has 14 pairs labelled `different` under 0.80, round 2 four.
+    assert taken == {"story_band": (3, 3), "different_again": (18, 18)}
+    lines = _read_sample(sample_path(3, tmp_path))
+    assert {line["round"] for line in lines} == {3}
+    band = [line for line in lines if line["stratum"] == "story_band"]
+    assert sorted(line["similarity"] for line in band) == [0.45, 0.55, 0.65]
+    keys = [(line["a"], line["b"]) for line in band]
+    assert keys == sorted(keys, key=lambda key: sample_order("round3", key))
+    different = {key for key, line in last_answers(gold).items() if line["label"] == "different"}
+    again = {(line["a"], line["b"]) for line in lines if line["stratum"] == "different_again"}
+    assert again == different
+    assert await table_counts(session) == before
+
+    with pytest.raises(SampleExists):
+        await clusterer_module.sample_round3(session, SETTINGS, LABEL, root=tmp_path)
+
+
+def test_the_guide_of_a_story_is_shown_once_and_for_round_3_only(tmp_path: Path) -> None:
+    lines = [sample(1), sample(2, round=3), sample(3, round=3), sample(4, round=2)]
+
+    _report, shown, _script = session_over(lines, gold_path(tmp_path), ["y", "s", "n", "y"])
+
+    assert shown.count(clusterer_module.STORY_GUIDE) == 1
+    guide = shown.index(clusterer_module.STORY_GUIDE)
+    pairs = [text for text in shown if text.startswith("pair ")]
+    story_keys = "[y] the same happening   [s] the same story, another event   [n] another story"
+    first_story = next(place for place, text in enumerate(shown) if story_keys in text)
+    assert guide == first_story - 1
+    assert sum(story_keys in text for text in pairs) == 2
+    assert sum("[n] different" in text for text in pairs) == 2
+    # The rule and the five examples of ADR-194.
+    for example in ("GPT-6 Sol", "Anthropic", "iPhone 19", "Kanye West", "Sift"):
+        assert example in clusterer_module.STORY_GUIDE
+    assert not re.search("[а-яё]", clusterer_module.STORY_GUIDE, re.IGNORECASE)
+
+    _report, shown, _script = session_over(
+        [sample(5), sample(6, round=2)], gold_path(tmp_path / "other"), ["y", "y"]
+    )
+    assert clusterer_module.STORY_GUIDE not in shown
+
+
+def test_a_pair_of_an_earlier_round_gets_a_second_line_in_round_3(tmp_path: Path) -> None:
+    first = sample(1)
+    again = sample(1, round=3, stratum="different_again")
+    path = gold_path(tmp_path)
+    append_gold(path, answer(first, "different"))
+
+    report, shown, _script = session_over([first, again], path, ["s"])
+
+    gold = read_gold(path)
+    assert [(line["round"], line["label"]) for line in gold] == [(1, "different"), (3, "story")]
+    assert (report.total, report.answered, report.labelled) == (2, 1, 2)
+    key = (first["a"], first["b"])
+    # The event study keeps the line of round 1; the story study reads round 3.
+    assert last_answers(gold)[key]["label"] == "different"
+    assert last_answers(gold, story=True)[key]["label"] == "story"
+    assert sum(text.startswith("pair ") for text in shown) == 1
+
+    report, shown, _script = session_over([first, again], path, [])
+    assert (report.answered, report.labelled) == (0, 2)
+    assert not any(text.startswith("pair ") for text in shown)

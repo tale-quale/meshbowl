@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-10-15 — Round 3 of labels: the sample and the guide of a story (not drawn yet)
+
+ADR-194. Step 3 of "The order of the work" of `docs/epics/stories-and-events.md`, code only.
+
+- `cluster sample --round 3` (`sample_round3`): the stratum `story_band`, up to 100 pairs
+  of two channels from 0.40 up to 0.70 with no label of any round, in the sha256 order of
+  `round3`; and the stratum `different_again`, every pair whose last label of rounds 1
+  and 2 is `different`. File `eval/gold/pairs_round3.sample.jsonl`, never overwritten.
+- `cluster label`: a pair is open per round, so a pair of an earlier round shown again in
+  round 3 gets a new line with `round: 3`, and its earlier line stays. Round 3 shows its
+  own keys, and the rule of a story with the owner's five examples once, before its first
+  pair. `last_answers` reads rounds 1 and 2 for the event study, and round 3 with
+  `story=True`.
+- Tests: the sample over stored pairs, the guide for round 3 only, the second line of a
+  pair of an earlier round; the parser takes `--round 3`.
+- Not drawn: `canon_v6` has no tables of `0014` yet, so the sample command refuses it
+  (ADR-148). See `TODO.md`.
+- `eval/clusters/canon_v6_adr191.jsonl`: the clusters of ADR-191, saved for the event trial
+  of step 2 before a replay deletes them. One line per item: its content hash, its cluster
+  number, its `join_reason` and its similarity. Read from `canon_v6`; nothing was changed
+  there.
+
+1,243 tests pass, and 2 are deselected.
+
 ## 2026-10-15 — Clusters grow: `cluster add`, and `cluster build` as a replay
 
 ADR-192, ADR-193, ADR-195, ADR-197. Step 1 of "The order of the work" of

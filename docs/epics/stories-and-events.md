@@ -349,6 +349,12 @@ battery problems are that kind of `n`, and one story.
 - **The new guide**: `y` the same happening; `s` the same story, another event; `n` another
   story. With the rule and the five examples above.
 - About an hour of the owner's time.
+- **Built 2026-10-15** (`sample_round3`, `label_pairs`): one stratum, `story_band`, of up
+  to 100 pairs by the sha256 order of `round3`, and the stratum `different_again`, every
+  pair whose last label of rounds 1 and 2 is `different`. A pair is open per round in
+  `cluster label`, and the guide is shown once, before the first pair of round 3. The
+  event study reads the lines of rounds 1 and 2 only, so it reads none of round 3; the
+  story study will read the round-3 lines.
 
 ### The story study
 

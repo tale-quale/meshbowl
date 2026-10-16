@@ -28,6 +28,10 @@ brainstorming of the story prompt (`## Discovered`).
     expect; do not tune
   **Done when:** the file exists, `CHANGELOG.md` says how each part was computed, and the
   owner has the file. This item waits for the owner's reading of the file.
+  **Waits for the owner, 2026-10-15:** the clusters of ADR-191 are saved in
+  `eval/clusters/canon_v6_adr191.jsonl`, 1,566 items of 1,052 clusters. The DDL needs
+  `canon_v6.clusters` empty, as `0014` does, and the permission guard refused the delete of
+  its 1,052 rows. Nothing else was changed in `canon_v6`.
 
 - [ ] **[phase 5]** Round 3 of labels for the story question (ADR-194). Step 3 of "The
   order of the work"; section "The labels of round 3".
@@ -42,6 +46,9 @@ brainstorming of the story prompt (`## Discovered`).
     earlier round
   **Done when:** the four checks pass, the sample file is committed, and `CHANGELOG.md`
   has the entry. The owner then labels; this item waits for that.
+  **Built 2026-10-15, sample not drawn:** the code and the tests are done. `canon_v6` has
+  no tables of `0014` yet, so every command refuses it (ADR-148). The sample waits for the
+  DDL of the item above.
 
 ## Discovered
 
@@ -124,6 +131,12 @@ brainstorming of the story prompt (`## Discovered`).
   pairwise table of `plan_pairs`, which was the old build. Since ADR-193 the build asks per
   item, at most the candidates of its search, so the line no longer counts what a build
   asks. Read 2026-10-15.
+
+- [phase 5] [design] The event study reads no label of round 3 — `clusterer.py`,
+  `last_answers`. The design keeps the earlier line of a pair "for the event study" and
+  has the story study read round 3; it says nothing about the about 100 new pairs. Their
+  `y` is a "same happening" label from 0.40 to 0.70, where `t_low` was set, and the event
+  study does not see it. Built so on 2026-10-15, as the narrower reading.
 
 - [phase 9] `eval/llm_cache/` is not in git — `.gitignore:16`. The clusters of a build
   depend on the arbiter answers it holds, and a machine with an empty cache asks every

@@ -64,6 +64,7 @@ from meshbowl.pipeline.clusterer import (
     read_samples,
     sample_round1,
     sample_round2,
+    sample_round3,
     stories_refusal,
 )
 from meshbowl.pipeline.collector import (
@@ -852,7 +853,7 @@ async def cmd_cluster_sample(schema: str | None, round_number: int) -> int:
     """
     config = ClusteringConfig.load()
     label = EmbedderConfig.load().label
-    draw = sample_round1 if round_number == 1 else sample_round2
+    draw = {1: sample_round1, 2: sample_round2, 3: sample_round3}[round_number]
     try:
         async with session_scope() as session:
             if schema:
@@ -875,8 +876,8 @@ def _print_sample(report: SampleReport) -> None:
     if report.rough is not None:
         # Round 2: the two rough values of round 1 say where its pairs are drawn.
         _print_rough(report.rough)
-        if report.gone:
-            print(f"{report.gone} label(s) left out: their item is not in the schema")
+    if report.gone:
+        print(f"{report.gone} label(s) left out: their item is not in the schema")
     # Per stratum: the pairs that were taken, of the pairs that exist.
     for stratum in report.drawn:
         line = f"{stratum.stratum}: {len(stratum.taken)} of {stratum.exist}"
@@ -1571,9 +1572,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--round",
         dest="round_number",
         type=int,
-        choices=(1, 2),
+        choices=(1, 2, 3),
         required=True,
-        help="the round of labels the sample is for",
+        help="the round of labels the sample is for; round 3 is about stories (ADR-194)",
     )
     cluster_commands.add_parser(
         "label", help="answer the pairs that have no label yet; reads no database"
