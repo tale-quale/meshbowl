@@ -54,6 +54,31 @@ brainstorming of the story prompt (`## Discovered`).
 
 ## Discovered
 
+- [phase 5] [design] The owner's reading of the event trial and of the round 3 sample,
+  started 2026-10-15, to go on in a brainstorming session. What is left to check by hand:
+  1. `eval/clusters/canon_v6_events_2026-10-15.md`, part 3, the splits: read. The owner
+     judged five of six as one event each. Part 7 holds their causes from the cache: early
+     reports under `t_low` never compared (3), the arbiter's "no" for a date against the
+     release (Baltika), most likely the chain guard (Google). Open: the fourth split of 4
+     items, not judged and its cause not read; the Google cause, not confirmed.
+  2. Part 4, the 21 events that join two or more clusters of ADR-191: not read. Most put a
+     rumour or a leak and its release into one event, by a free join against the closest
+     item (Risk 4), e.g. "Claude Opus 5.5 may be released today" with the release.
+  3. Part 5, the labelled pairs: not read. The replay is wrong on 23, the build of
+     2026-10-14 on 20; four are wrong in the replay only, one in that build only.
+  4. Part 1 and 6, the report, the cost and the time: not read. See also the entry on 0.17 s
+     of database work per item, below.
+  5. Whether a date and the event itself, or a plan and its release, are one happening:
+     the arbiter prompt and ADR-164 say two, the owner read Baltika and the Resident Evil
+     premiere as one.
+  6. Whether a split early must stay split (Risk 6, merging events out of scope): three of
+     the six splits are two early reports just under 0.60.
+  7. The round 3 sample, before any label: keep it, or draw it again with the same number of
+     pairs per band of 0.05 (see the entry on how the 100 pairs spread, below). A sample
+     file is never overwritten, so a new draw needs the file deleted first.
+  8. The other new entries of 2026-10-15 below: the HNSW search that is approximate, the
+     study line that counts the old table, the event study that reads no round 3 label.
+
 - [phase 5] [design] The story prompt and the merge prompt of `stories-and-events.md`
   ("The story question") were drafted on 2026-10-15 from 14 channels and their topics. The
   merge question compares two whole stories and has no way to be measured: the labels are

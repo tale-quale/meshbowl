@@ -296,3 +296,28 @@ answers came from the cache; 262 questions asked ahead were not needed. The dry 
 estimated $0.0008 from the price table, without the thinking tokens of the second
 model; with the measured cost per call of the trial build it was about $0.004, and
 the ceiling was $0.006. Time 5 min 50 s, of which 1 min 27 s asking the two models.
+
+## 7. The causes of the six splits, read from the cache, 2026-10-15
+
+Read after the owner's first reading of part 3. For every pair of items across the cut of a
+split cluster: its similarity, and the answers the cache holds for it, of Jev and of
+Qwen3.8 thinking. No model was called. The owner judged five of the six splits as one
+event each.
+
+- **Two early reports under `t_low` 0.60 are never compared** (Risk 6). The second becomes
+  the seed of its own event; later reports join one event or the other, and nothing
+  merges two events afterwards. The pairwise build joined them through a third report.
+  Resident Evil reviews (0.59, 4 minutes apart), the Chinese ship (0.54), the Resident Evil
+  premiere moved to 26 September (0.59, 1 minute apart).
+- **Baltika: the arbiter said "no"** to "will release on 18 September" against "released"
+  (Jev 0.26, Qwen "no"). The arbiter prompt calls the date of an event and the event itself
+  two happenings (ADR-164). The owner sees one event.
+- **Google: the arbiter said "yes"** to the pair (Jev 0.92). The `provod` item had joined an
+  older event at 0.71 first; the split most likely comes from the chain guard against that
+  event's seed. Not confirmed.
+- **The fourth split of 4 items** (parts of 2 and 2 channels): across the cut Jev said
+  0.88, 0.86 and 0.68 with Qwen "yes", and one pair at 0.60 was not asked. Its cause is
+  not read yet; the owner has not judged it.
+
+Across all six cuts the arbiter said "yes" to every pair it was asked, except the Baltika
+pair.
