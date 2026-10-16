@@ -1,5 +1,39 @@
 # Changelog
 
+## 2026-10-15 — The event trial on `canon_v6`, and the sample of round 3
+
+ADR-193, ADR-194, ADR-197. Steps 2 and 3 of "The order of the work" of
+`docs/epics/stories-and-events.md`. Both wait for the owner now: the file, and the labels.
+
+- `canon_v6`: the clusters of ADR-191 were saved first (entry below). The permission
+  guard refused the delete to Claude, so the owner ran the two deletes and the DDL of the
+  epic, "The data", by hand, in one statement: 1,566 `cluster_news` rows and 1,052 clusters
+  deleted, `stories`, the three columns, the two indexes and `cluster_failures` added.
+- The key check printed `8c8`. `cluster build --schema canon_v6 --dry-run` estimated
+  $0.0008 from the price table, with 881 first answers in the cache and 28 to ask. The
+  price table has no thinking tokens, so the estimate was taken again from the mean paid
+  cost of the same two models in `llm_calls` of the trial build (Jev $0.000039, Qwen3.8
+  thinking $0.00038 a call): about $0.004. The replay ran with `--max-usd 0.006`.
+- The replay, with `PYTHONUTF8=1`: 1,566 items settled in 1,036 events, 31 calls for
+  $0.0027 (billed $0.0027), 1,122 answers from the cache, 262 asked ahead and not needed,
+  5 min 50 s. Exit code 0.
+- `eval/clusters/canon_v6_events_2026-10-15.md`, written by a throwaway script that is not
+  committed. Part 1 is the printed report. Part 2 compares the item sets: a cluster of
+  ADR-191 is kept when one event holds exactly its items, split when its items are in two
+  or more events, and an event joins when it holds items of two or more clusters. Part 3
+  lists each split cluster with the channels of each part, counted as the ranker counts
+  them: channels of posts that are not forwards, one owner group once. Part 4 lists each
+  joining event. Part 5 takes the last label of rounds 1 and 2 of each pair, leaves out
+  `unsure`, and counts a pair wrong when it is labelled `same` and in two events, or
+  `story` or `different` and in one event, for the replay and for the clusters of
+  ADR-191. Part 6 is the calls, the cost and the time.
+- Result: 1,005 clusters kept, 6 split, 21 joining events; wrong on the labels: the replay
+  23 (`same` 11, `story` 12), the build of 2026-10-14 20 (`same` 10, `story` 10).
+- `cluster sample --schema canon_v6 --round 3`: `story_band` 100 of 22,554, and
+  `different_again` 39 of 39; 139 pairs in `eval/gold/pairs_round3.sample.jsonl`.
+
+The tests did not change: 1,243 pass, and 2 are deselected.
+
 ## 2026-10-15 — Round 3 of labels: the sample and the guide of a story (not drawn yet)
 
 ADR-194. Step 3 of "The order of the work" of `docs/epics/stories-and-events.md`, code only.

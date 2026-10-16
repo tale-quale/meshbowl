@@ -28,10 +28,12 @@ brainstorming of the story prompt (`## Discovered`).
     expect; do not tune
   **Done when:** the file exists, `CHANGELOG.md` says how each part was computed, and the
   owner has the file. This item waits for the owner's reading of the file.
-  **Waits for the owner, 2026-10-15:** the clusters of ADR-191 are saved in
-  `eval/clusters/canon_v6_adr191.jsonl`, 1,566 items of 1,052 clusters. The DDL needs
-  `canon_v6.clusters` empty, as `0014` does, and the permission guard refused the delete of
-  its 1,052 rows. Nothing else was changed in `canon_v6`.
+  **Waits for the owner's reading, 2026-10-15:** the file is
+  `eval/clusters/canon_v6_events_2026-10-15.md`. The owner ran the delete and the DDL by
+  hand; the replay paid $0.0027. 1,005 of 1,052 clusters kept, 6 split, 21 events join two
+  or more clusters; on the labels the replay is wrong on 23 pairs, the build of 2026-10-14
+  on 20. Most joins are a rumour or a leak and its release in one event, made by a free
+  join against the closest item (Risk 4). Not tuned.
 
 - [ ] **[phase 5]** Round 3 of labels for the story question (ADR-194). Step 3 of "The
   order of the work"; section "The labels of round 3".
@@ -46,9 +48,9 @@ brainstorming of the story prompt (`## Discovered`).
     earlier round
   **Done when:** the four checks pass, the sample file is committed, and `CHANGELOG.md`
   has the entry. The owner then labels; this item waits for that.
-  **Built 2026-10-15, sample not drawn:** the code and the tests are done. `canon_v6` has
-  no tables of `0014` yet, so every command refuses it (ADR-148). The sample waits for the
-  DDL of the item above.
+  **Waits for the owner's labels, 2026-10-15:** built, and the sample is drawn and
+  committed: 100 of 22,554 fresh pairs and the 39 `different` pairs, 139 in all
+  (`## Discovered` has how the 100 spread).
 
 ## Discovered
 
@@ -137,6 +139,18 @@ brainstorming of the story prompt (`## Discovered`).
   has the story study read round 3; it says nothing about the about 100 new pairs. Their
   `y` is a "same happening" label from 0.40 to 0.70, where `t_low` was set, and the event
   study does not see it. Built so on 2026-10-15, as the narrower reading.
+
+- [phase 5] [design] The 100 fresh pairs of round 3 follow the pairs of the schema, which
+  are many more at low similarity — `eval/gold/pairs_round3.sample.jsonl`, drawn
+  2026-10-15 as one stratum. By band: 0.40 68, 0.45 16, 0.50 11, 0.55 3, 0.60 0, 0.65 2.
+  So 5 pairs are at 0.55 or more, where the floors of the story study from 0.55 to 0.60
+  are told apart. The file is not labelled yet; a sample file is never overwritten.
+
+- [phase 5] `cluster build` over `canon_v6` took 5 min 50 s, of which 1 min 27 s asking
+  the models: about 0.17 s per item of database work for the search and the writes, where
+  the pairwise build took about 20 s in all. At the 1.1 million items a month of
+  `stories-and-events.md`, "Cost and time at scale", that is about 52 hours a month before
+  any call. Not profiled. Observed 2026-10-15, on the home machine.
 
 - [phase 9] `eval/llm_cache/` is not in git — `.gitignore:16`. The clusters of a build
   depend on the arbiter answers it holds, and a machine with an empty cache asks every
