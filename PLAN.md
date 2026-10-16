@@ -101,6 +101,7 @@ for all pairs. Live: `kod_ru`, 123 posts over 8 days, 164 items, all with a vect
 - Two-model arbiter: Jev 1.13 answers every pair, Qwen3.8 thinking the unsure ones, zone 0.2 to 0.8 (`docs/epics/two-model-arbiter.md`, ADR-186 to ADR-190)
 - Every model stage is sized for tens of thousands of posts at the lowest cost that keeps accuracy (ADR-189)
 - Set 2026-10-14 (ADR-191): `t_high` 0.85, `t_low` 0.60, Jev 1.13 with Qwen3.8 thinking in 0.2 to 0.8; `canon_v6` has 1,052 clusters
+- Clusters grow and have two levels, story → event → item; a new item searches the nearest open events, no item-by-item table (`docs/epics/stories-and-events.md`, ADR-192 to ADR-197)
 - Ranker with config-driven weights, replayable without re-crawling; a missing sample: ADR-160; baseline: ADR-162
 
 **Done when:** re-ranking a past week from stored data changes no input, only order.
@@ -147,6 +148,6 @@ personalization, Telethon, Go.
   signal near 40 (ADR-013).
 - Monthly digests are deferred until a month of corpus exists (ADR-027).
 - Batch endpoints are skipped in v1 but the interface stays batch-capable (ADR-034).
-- Cluster numbers change at every build, and a build deletes the ranker's scores (ADR-168).
+- Cluster numbers change at every replay, and a replay deletes the ranker's scores (ADR-168, ADR-193).
 - Group and parent numbers change at every build, so a phase 6 topic is tied to keywords
   (ADR-129). Phase 6 builds the filters (ADR-137); phase 9 schedules the paid judge (ADR-135).

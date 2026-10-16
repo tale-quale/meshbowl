@@ -1,0 +1,584 @@
+# Stories and events
+
+Phase 5. Clusters that grow: a new item joins an event that exists, or starts one, and
+every event belongs to a story.
+
+**Status, 2026-10-15:** designed with the owner, confirmed, and reviewed. The decisions are
+ADR-192 to ADR-196 in `decision-log.md`; ADR-197 holds the objections of the review and
+their outcome. Not built. Two parts wait for their own brainstorming (`TODO.md`,
+`## Discovered`): the story and merge prompts, and topics that never go quiet.
+
+This file replaces three parts of `clustering.md`: "Which items" and "Running it again"
+(a build from nothing, ADR-168), "Joining" (ADR-170), and the rule that the steps of a
+story stay apart (ADR-164). The rest of `clustering.md` stays true: what one happening is,
+the signals, the labels, the study, the thresholds and the arbiter prompt. The two-model
+arbiter of `two-model-arbiter.md` answers the event question unchanged.
+
+---
+
+## Words used here
+
+| Word | Meaning |
+|---|---|
+| item | One news event taken from a post, with one vector (`clustering.md`) |
+| event | The items that report one happening. It is the cluster of `clustering.md`, and a row of `clusters` |
+| story | One subject and its direct steps: one or more events. A row of `stories` |
+| open story | A story that takes new items. Only the events of open stories are searched by a new item |
+| closed story | A story with no new item for `story_close_days` of post time |
+| the event question | "Same happening?" Asked of the new item and one item of an event, by the arbiter of `two-model-arbiter.md` |
+| the story question | "Same story?" Asked of the new item and a story, by a new stage |
+| the merge question | "Same story?" Asked of two whole stories, by the monthly check |
+| seed | The first item of an event, by post time |
+| centroid | The mean of the vectors of an event's items, normalized to length 1 |
+| replay | All items of a schema added again from nothing, in the fixed order |
+
+An item is always in exactly one event, and an event in exactly one story. An item never
+sits in a story directly.
+
+---
+
+## Why this exists
+
+`cluster build` compares every item with every item of the schema, in memory
+(`TODO.md`, `## Discovered`, phase 5, read 2026-10-14). On `canon_v6`, 1,566 items give
+about 2.5 million cells. At 100,000 items the table alone is about 80 GB, and the build
+cannot run. The paid checks grow faster than the posts: one happening told by k channels
+gives k(k−1)/2 pairs. The owner expects tens of thousands of posts in 10 days and up to a
+million a month (ADR-189).
+
+The owner rejected a limit on pairs per item and a limit by days as the fix: they are
+crude tools, not a design. The owner's design instead: a new post is compared with the
+groups that exist, not with every post. And a group has two levels, so the steps of one
+story stay together while each happening keeps its own count of channels.
+
+---
+
+## Measured, 2026-10-15
+
+On `canon_v6`, with the 1,052 clusters the owner accepted on 2026-10-14 (ADR-191) as the
+answer. Read with a throwaway script, no model call.
+
+**A new item finds its cluster among the nearest ones.** The items were fed in by post
+time. Each item looked only at the clusters made of earlier items.
+
+- 514 items belong to a cluster that already had an earlier item.
+- By centroid, the right cluster was the nearest for 96.9% of them, and among the 3
+  nearest for 100%.
+- By the closest member, 97.9% and 100%.
+- 1,051 items start a cluster. For 228 of them the nearest cluster is at 0.60 or more,
+  and for 3 at 0.85 or more.
+- 744 of the 1,566 items have a cluster at 0.60 or more: they need a merge or a check.
+  The build of 2026-10-14 sent 1,685 pairs to the arbiter.
+
+**Partners per item** at 0.60 or more, another post, within 10 days: median 1, 90th
+percentile 7, 99th percentile 17, largest 29.
+
+**The labels by similarity**, as the sampler saw it:
+
+| Label | Pairs | Lowest | 10th percentile | Median | Under 0.60 |
+|---|---|---|---|---|---|
+| `same` | 143 | 0.56 | 0.69 | 0.87 | 2 |
+| `story` | 38 | 0.56 | 0.59 | 0.70 | 6 |
+| `different` | 39 | 0.44 | 0.55 | 0.60 | 19 |
+
+No sample went under 0.55 for `story`, so where story pairs end is not known.
+
+**A first number for the story question exists** (ADR-181, part 9 of
+`eval/clusters/canon_v6_2026-10-14.md`): Jev 1.13 answered "the same story?" on the 220
+labels. At 0.7: 4 of 39 `different` wrongly "yes", 24 of 38 `story` found. Its question
+defined a story as "one chain of happenings", not by the rule of ADR-194, and the
+`different` labels used the old guide (see "The labels of round 3").
+
+pgvector in the container is 0.8.6. It has iterative index scans, so an HNSW search with
+a filter keeps its recall.
+
+---
+
+## The shape (ADR-192)
+
+```
+story ── event ── item ── post ── channel
+  1   ─<   1   ─<   1   >─  1   >─   1
+```
+
+- **An event** is one happening, as `clustering.md` defines it (ADR-164, unchanged in
+  meaning). The ranker counts its independent channels (ADR-012, ADR-013).
+- **A story** is one subject and its direct steps (ADR-194). A leak, the release and a
+  later record of one product are one story with three events.
+- Two items of one post never share an event. They may share a story: a post can report
+  two steps of one subject.
+
+---
+
+## What a new item goes through (ADR-193)
+
+Items are taken in a fixed order: the `published_at` of their post, then the content
+hash. An item with no vector under the configured label is skipped and counted, as the
+build does today.
+
+1. **Forward.** The item's post forwards a stored post, or forwards the same message as a
+   stored post (the `forward` signal of `clustering.md`). When the other post's one item is
+   already in an event, the new item joins that event, `join_reason='forward'`. The
+   one-post rule still holds.
+2. **Search.** The nearest events among the open stories, by the cosine of the item's
+   vector and each event's centroid, until they cover `search_width`, 5, different stories.
+   So one large event, or one story with many events, cannot fill every place. Events
+   that hold the item of a post that shares a link signal with this item's post are
+   added, at any similarity (ADR-167).
+3. **The event question.** For each candidate event, the item is compared with every item
+   of the event, and the closest one is that event's partner.
+   - An event that holds an item of the same post is skipped.
+   - **Free join.** The partner is of another channel, at most `auto_gap_hours`, 72, apart,
+     and at `t_high`, 0.85, or more: the item joins, `join_reason='vector'`. Free joins are
+     looked at first, over all candidates, and the closest partner wins. Only when no
+     candidate allows a free join does the arbiter step run.
+   - **Arbiter.** Otherwise a partner at `t_low`, 0.60, or more, or a partner whose post
+     shares a link with the item's post, goes to the arbiter (`two-model-arbiter.md`).
+     This includes a very close partner that is over 72 hours apart or of the same
+     channel (ADR-169). The candidates are asked in the order of the partner's similarity,
+     highest first, and the first "yes" that passes the guard wins. `join_reason` is the
+     link kind or `arbiter`, as today.
+   - **Chain guard.** When the item is under `t_low` against the event's seed, and the
+     seed is not the partner, the arbiter also answers the item against the seed. A "no",
+     or no answer, and the item does not join this event. The guard checks arbiter joins
+     only, not free joins or forwards, as ADR-170 does today.
+   - The pair the arbiter reads is the same pair it was tested on: item 1 is the earlier
+     post, the prompt is the one of `clustering.md`, and the cache key does not change.
+4. **The story question.** No event took the item. Each story of the search, whose
+   closest item is at `story_floor` or more, is asked in the order of that similarity
+   (ADR-194). The first "yes" makes the item the seed of a new event in
+   that story.
+5. **Nothing.** The item is the seed of a new event in a new story. No call.
+
+A story with an event among the candidates is a story of the search even when the event
+question said "no" to that event: a "no" means another happening, not another story.
+
+An event stays open as long as its story is open. There is no limit by days inside an
+event: the arbiter sees the dates (ADR-195).
+
+After a join, the event's centroid and the story's last post time are updated.
+
+### An item with no answer
+
+A check the item needs has no answer: its call failed, or the dollar ceiling stopped it.
+Then the run stops at that item. What came before is written, and the next run starts
+from that item. So the order never breaks, and an outage stops the work instead of making
+wrong stories. This replaces ADR-173 for this command: there is no share of pairs without
+an answer, because no item is settled without its answers.
+
+- **An item that keeps failing.** An item whose needed call failed in 3 runs, one after
+  another, becomes the seed of a new event in a new story, and the run goes on. Its row in
+  `cluster_failures` (news id, failed runs, last error) stays as its mark, and every report
+  lists such items. A replay asks them again. So a text the model always refuses cannot
+  stop the pipeline for good.
+- **The dollar ceiling** always stops the run. It counts as no failure.
+- **A question asked ahead** that no item needed never stops a run, whatever its answer.
+
+### Asking in parallel
+
+Items depend on the items before them, so the order matters. To keep 8 calls in flight
+(ADR-191), a run takes the items in chunks. For a chunk it first works out the questions
+each item could need, against the events that exist and against the earlier items of the
+same chunk, and asks them together. Then it settles the items one by one, in the order,
+from those answers, and asks what is still missing at that moment.
+
+- At most `search_width`, 5, questions are asked ahead per item, the closest first. So a
+  burst of 200 posts on one happening asks at most 1,000 questions ahead, not k(k−1)/2.
+  Most of such a burst joins free anyway.
+- The report counts the questions asked ahead and not needed, and the dry run's estimate
+  includes them at that rate.
+
+**The result must equal settling the items one at a time.** Asking ahead changes the speed
+and may ask a question no item needed, which costs money and changes nothing. A test holds
+this.
+
+### Late items
+
+A run sorts its new items, so lateness inside one run does not matter. An item can still
+be older than items an earlier run settled: a post crawled late, or the months of old
+posts a newly added channel brings.
+
+- **Up to `late_hours`, 24, older** than the newest settled item: settled when it arrives.
+  A live run can so differ a little from a replay (Risk 3).
+- **More than 24 hours older:** the run replays the schema from the post time of the oldest
+  such item, so old items meet the stories of their own time and the monthly checks of
+  their months run again. The first version replays the whole schema: the result is the
+  same, the answers come from the cache, and only the time differs. Replaying from a date
+  is an optimisation for when that time is measured and too long.
+- The report says when a run turned into a replay, and why.
+
+---
+
+## Stories over time (ADR-195)
+
+- **Closing.** A story closes when the run reaches an item whose post time is more than
+  `story_close_days`, 90, after the story's last post time. Post time, not the clock: so a
+  replay closes the same stories at the same points. A closed story leaves the search of
+  new items.
+- **The monthly check.** After the items of a calendar month (UTC, by post time) are in,
+  every story that started in that month is compared with the older stories: closed ones,
+  and open ones that started before it. Candidates are the older stories with an event at
+  `story_floor` or more against an event of the new story. The merge question shows the
+  events of both stories, at most 5 each (the first, the last, and the closest), with
+  their dates and names. A "yes" moves the new story's events into the older story. The
+  merged story's last post time is the later of the two, and it is open when that time is
+  within `story_close_days` of the run's point, so its events return to the search. The
+  candidates are asked by similarity, highest first, and the first "yes" wins.
+- **It is built switched off.** `merge_stage` is empty until the merge question has its
+  own measurement, which the prompt brainstorming designs. A wrong merge is the most costly
+  mistake of this design and the hardest to undo: a replay asks the same question and gets
+  the same saved "yes".
+- **What it repairs, and what not.** Comparing with older open stories repairs the case
+  where an item close to two stories joined only one of them, when the second story is the
+  newer one. Two older stories are never compared with each other again. A story is
+  checked once, in the month it starts: a story that starts on the 31st is judged on one
+  day of events.
+- A replay runs the monthly check at each month boundary, so a live run and a replay agree
+  when the items arrived in order.
+- **A future test.** When the corpus has 100 or more channels and enough months, measure
+  whether a weekly check finds returning stories sooner, and at what cost. The owner asked
+  for this note on 2026-10-15. Measure `search_width` again at the same time.
+- **Topics that never go quiet.** Two channels post a daily "Bitcoin price" item from a
+  template. Each day's item is close to yesterday's, joins free, and the event and its
+  story never reach 90 quiet days. So the event grows for years, and the search keeps its
+  old events. The owner wants a quarterly forced close and a guard against merging such
+  stories in the monthly check, designed in their own brainstorming (`TODO.md`,
+  `## Discovered`). Until then the rule holds: an event stays open while its story is
+  open.
+
+---
+
+## What the reader sees (ADR-196)
+
+- **The ranker scores events**, each from its own channels (ADR-012, ADR-013). A long story
+  does not rank higher for its length.
+- **The digest** (phase 6) holds the most hyped events. When two or more of its events
+  belong to one story, they become one entry: the strongest event leads, and each other
+  event of that story in the digest is one line under it. The places this frees go to the
+  next events.
+- **The story view** (phase 8, a button of the bot) shows every event of the story, for all
+  known time, in time order. The event with the most independent channels is marked.
+- Phase 5 stores which story each event belongs to. It builds no digest and no button.
+
+---
+
+## The story question (ADR-194)
+
+**The rule:** a story is one subject and its direct steps. The owner's answers of
+2026-10-15 are its examples:
+
+| Chain | Stories |
+|---|---|
+| "GPT-6 Sol seen in Azure" → "OpenAI released GPT-6 Sol" → "GPT-6 Sol API prices" | One |
+| "OpenAI released GPT-6 Sol" → "Anthropic cut its prices in reply" | Two: another actor |
+| "Apple announced iPhone 18" → "iPhone 18 has battery problems" → "Apple announced iPhone 19" | Two: iPhone 18 (two events), iPhone 19 |
+| "Kanye West concert confirmed" → "gone from the site" → "cancelled" | One, three events. Another concert is another story |
+| "Sift released in Minecraft" → "Sift set an online record" | One, two events |
+
+Who acts, what happens to which subject, and when: the item belongs to the story when Who
+and the subject are the same. A later time alone never makes another story. The level
+above stories, "everything about Apple", is the keywords and groups of phase 3, not a
+cluster.
+
+**The draft prompt.** Written on 2026-10-15 from 14 channels and their topics. The owner
+marked it for its own brainstorming before it is used (`TODO.md`, `## Discovered`).
+
+```
+The input is a story and a new news item. A story is news items from Telegram channels
+about one subject, in time order. Decide whether the new item belongs to this story.
+
+A story is one subject and its direct steps: one product, one plan or one event, and
+what follows from it. A leak, the release, the prices and a later record of one product
+are one story. An event, a change of its date, and its cancellation are one story. A
+later time alone never makes another story.
+
+Ask three questions: Who acts? What happens, to which subject? When? The item belongs
+to the story when Who and the subject are the same. When only the time differs, it
+belongs to the story.
+
+The item is another story when its main actor is another company, person or
+organisation, even when it reacts to this story: "OpenAI released a model" and
+"Anthropic cut its prices in reply" are two stories. It is another story when it is
+about another version or another instance of the subject: "iPhone 18" and "iPhone 19"
+are two stories, and so are two different concerts of one artist. Two items about the
+same company are not one story for that reason alone.
+
+When the input does not give enough to decide, answer false. Answer in "same_story"
+with true or false.
+```
+
+```
+Story, first event, published 2026-10-01 18:00 UTC:
+<canonical sentence of the seed>
+Names: <name>, <name>
+
+Story, nearest event, published 2026-10-03 09:10 UTC:
+<canonical sentence of the closest item>
+Names: <name>
+
+New item, published 2026-10-20 12:00 UTC:
+<canonical sentence>
+Quote: <fragment>
+Names: <name>
+```
+
+- With one event in the story, the second block is left out.
+- "When unsure, answer false": a wrong split costs less than a wrong merge (ADR-017), and
+  the monthly check can still merge later.
+- The merge question gets its own prompt in the same brainstorming.
+
+**Its stage and floor.** `story_judge` in `configs/models.yaml`, and `story_floor` in
+`configs/clustering.yaml`. Both are set by the owner after a study, as `t_high`, `t_low`
+and the arbiter were (ADR-172). Until then they are empty, and a run with an empty
+`story_judge` asks no story question: each new event is its own story. That mode is the
+first trial (see "The order of the work").
+
+### The labels of round 3
+
+The 220 labels cannot measure the story question. They stop at 0.55, and the old guide
+said "the same company or product and another event: `n`". Under ADR-194, iPhone 18 and its
+battery problems are that kind of `n`, and one story.
+
+- **Round 3**: about 100 pairs of two channels from 0.40 to 0.70, with no labelled pair
+  among them, drawn as rounds 1 and 2 are (`clustering.md`).
+- **The 39 `different` pairs** are shown again under the new guide. The new answer is a new
+  line with `round: 3`; the label of an earlier round stays for the event study, and the
+  story study reads the round-3 line.
+- **The new guide**: `y` the same happening; `s` the same story, another event; `n` another
+  story. With the rule and the five examples above.
+- About an hour of the owner's time.
+
+### The story study
+
+`cluster study --stories` reads the round-3 labels. A "yes" is right on `y` and `s`, and
+wrong on `n`. Per candidate model: the wrong "yes" answers, the found ones, the failed
+calls, the cost per call, and **the time** a month of story questions at a million posts
+would take with 8 in flight; and per value of `story_floor` from 0.40 to 0.60 in steps of
+0.05, the `s` labels it would lose and the story questions a replay of `canon_v6` would
+ask. Every rate is printed with its number of labels and its 95% interval (ADR-165): about
+100 labels cannot tell two floors 0.05 apart. It proposes nothing the owner must take. The
+candidates are Jev 1.13 and the chat models of the arbiter study. Run the skill
+`llm-evaluation` before building it (ADR-176).
+
+The labels are pairs of items, but the judge reads an item against a story's seed and its
+nearest event. So the study asks each candidate with the real input shape: the second item
+of a pair stands for the story, with its event's seed when the event trial put it in an
+event with an earlier item. The owner's file of step 6 is the check from outside.
+
+---
+
+## The data
+
+Migration `0014`:
+
+- **`stories`**: `id`, `first_published_at`, `last_published_at`, `closed_at` (null while
+  open), `rechecked` (false until the monthly check has looked at it).
+- **`clusters`** stays the table of events. It gets `story_id` (not null, a foreign key to
+  `stories`), `centroid vector(1024)`, and `open boolean`, which follows its story. An HNSW
+  index on `centroid` with `WHERE open` is the search of step 2: it holds only open events,
+  so it stays the size of about 90 days, except for topics that never go quiet (Risk 10). The monthly check searches closed events with an
+  exact scan; it runs once a month.
+- **`cluster_failures`**: `news_id`, `failed_runs`, `last_error`, `updated_at`. A row is
+  deleted when its item is settled with its answers.
+- `cluster_news` does not change.
+- The scores stay on `clusters`: one per event.
+- `digest_items.cluster_id` points to an event, as today. A replay deletes events, and the
+  column is set to null, as `clustering.md` already says: a stored digest keeps its text
+  and its links.
+
+**Write load.** Each join rewrites its event's centroid, which in Postgres is a new row
+version and a new entry in the HNSW index. At a million posts a month that is about 1.1
+million updates, about 0.4 a second on average. That is small for Postgres, but the index
+collects dead entries, which lower its recall until a vacuum removes them. Autovacuum must
+run on `clusters`. Phase 9 sets its schedule and watches the size of the index.
+
+An event number now survives a run: `cluster add` adds and never renumbers. Only a replay
+makes new numbers. The point of `PLAN.md`, "Cluster numbers change at every build", is so
+narrowed to replays.
+
+---
+
+## The commands
+
+```
+meshbowl cluster add     --schema NAME [--max-usd X] [--dry-run]
+meshbowl cluster build   --schema NAME [--max-usd X] [--dry-run]
+meshbowl cluster recheck --schema NAME --month YYYY-MM [--max-usd X]
+```
+
+- **`cluster add`** settles the items that are in no event, in the fixed order, closes the
+  stories it passes, and runs the monthly check for each month boundary it passes. Phase 9
+  schedules it after `embed run`.
+- **`cluster build`** is the replay: it deletes every story, event and `cluster_news` row of
+  the schema, in one transaction with the work, and runs `cluster add` over every item. The
+  answers come from the cache, so a replay pays only for questions that are new. Run it
+  after a change of a threshold, a model, the zone or a floor, and to repair. The old refusals
+  of `clustering.md` stay: no vector, no thresholds, no arbiter, values measured on another
+  embedder.
+- **`cluster recheck`** runs the monthly check of one month by hand. With `merge_stage`
+  empty it refuses with one line, and `cluster add` and `cluster build` skip the check.
+- **`--dry-run`** asks no model. It prints how many items it would settle, how many have a
+  candidate in the arbiter range, and an estimate from the measured cost per call; the guard,
+  story and merge questions come on top, and the line says so.
+
+### The report
+
+```
+items: 214 settled, 0 without a vector; stopped at none
+events: 31 joined free (vector), 2 by forward, 58 by the arbiter (zone 0.20 to 0.80; second model: 16 in the middle, 0 after a failed first call), 3 stopped by the guard
+stories: 12 new events in an existing story, 109 new stories; 4 stories closed
+monthly check 2026-10: 140 stories looked at, 6 merges, 2 reopened
+model calls: 151 for $0.0193 (event 96, guard 3, story 47, merge 5), 12 asked ahead and not needed
+time: 2 min 10 s
+```
+
+### Settings
+
+`configs/clustering.yaml` gets:
+
+```yaml
+search_width: 5          # nearest open events a new item looks at (ADR-193)
+story_close_days: 90     # a story with no new item for this long, by post time, closes (ADR-195)
+story_floor: null        # set by the owner after the story study (ADR-194)
+story_stage: null        # `story_judge` after the decision; empty = each event is its own story
+merge_stage: null        # the monthly check stays off until its question is measured (ADR-195)
+late_hours: 24           # an item older than the newest settled one by more turns the run into a replay
+failed_runs_limit: 3     # after so many failed runs an item becomes its own story, with a mark
+```
+
+`max_gap_days` and `max_unanswered_share` no longer apply to the build; they stay for
+`cluster sample` and `cluster study`, which still read pairs.
+
+---
+
+## The order of the work
+
+1. Migration `0014`, the tables, `cluster add`, `cluster build` as a replay, closing, and
+   the report, with `story_stage` empty. Tests with fakes.
+2. **The event trial.** A replay of `canon_v6` with the owner's values and no story stage.
+   Compare its events with the 1,052 clusters of ADR-191: the same, split, joined. Count
+   the happenings split into two or more events, because each part counts only its own
+   channels for the ranker. Stop and report to the owner when the events differ in a way
+   the design did not expect.
+3. `cluster sample --round 3`, the new guide in `cluster label`. The owner labels.
+4. The brainstorming of the story prompt, the merge prompt and how the merge question is
+   measured (`## Discovered`).
+5. The story question, `cluster study --stories`, and the monthly check, built switched
+   off.
+6. The study, a replay of `canon_v6` with the proposed story stage and floor, and a file for
+   the owner: the 20 largest stories with their events, every story the story question
+   joined, and the labelled pairs the replay got wrong. The owner decides the
+   story stage, the floor, and yes or no.
+
+---
+
+## Cost and time at scale
+
+A million posts a month is about 1.1 million items. Rough, from `canon_v6`:
+
+- **Event checks.** About 744 of 1,566 items have a candidate at 0.60 or more, and about
+  300 of those join free. So about 0.3 to 0.5 checks per item: 330,000 to 550,000 Jev calls
+  a month, about $13 to $21, plus 28% of them for Qwen3.8 thinking, about $35 to $59. About
+  **$50 to $80 a month**.
+- **Story checks.** Not measured. At 0.2 to 0.4 per item: about $9 to $18 a month with Jev,
+  or about $84 to $170 with Qwen3.8 thinking. The study decides.
+- **Monthly check.** One merge question per new story near an older one; small next to the
+  rest.
+- **Today's way** has no fixed number: the pairs grow with the square of an event's size.
+- **Time.** The thinking model answers about 10 calls a minute with 8 in flight, so at most
+  about 432,000 calls a month if it never stops. The event checks need 90,000 to 150,000 of
+  them: about 5 to 9 hours a day. **A thinking story judge would not fit:** 220,000 to
+  440,000 more calls would take 72% to 137% of the whole month together with the event
+  checks, and settling in order cannot catch up. So the story study shows time beside cost,
+  and a slow story judge is only possible with more calls in flight, which is the owner's
+  decision (ADR-191). The guard and asked-ahead questions come on top.
+- **Memory.** 90 days of open events at that scale is about 2.2 million centroids: about
+  9 GB in float32, with the HNSW graph on top. At tens of thousands of posts in 10 days it is
+  well under 1 GB.
+- **On `canon_v6`**, a replay with an empty cache would ask about 450 to 750 event
+  questions, against the 1,707 of the build of 2026-10-14.
+
+---
+
+## Testing
+
+Every test uses vectors made by hand and fake providers.
+
+- each step of "What a new item goes through": forward; a link at any similarity; the free
+  join and its 72 hours and two channels; a close pair of one channel or over 72 hours goes
+  to the arbiter; the first "yes" wins; the chain guard with "no" and with no answer; the
+  one-post rule; the story question and its floor; a new story
+- the order: the same items in another row order give the same result; settling with asking
+  ahead equals settling one at a time
+- no answer: the run stops at that item, writes what came before, and the next run starts
+  there; after 3 failed runs the item becomes its own story, keeps its mark and is listed;
+  the ceiling stops the run and counts as no failure; a failed question asked ahead and not
+  needed stops nothing
+- asking ahead: at most `search_width` questions per item; a burst of items on one
+  happening stays linear
+- late items: up to `late_hours` older settled in place; more turns the run into a replay,
+  and the report says so; an old channel's backfill meets the stories of its own time
+- the search covers `search_width` different stories, not events
+- free joins come before arbiter joins over all candidates; the guard checks arbiter joins
+  only
+- the monthly check: off with `merge_stage` empty, `cluster recheck` refuses; a merged
+  story takes the later last post time and reopens only within `story_close_days`
+- stories over time: closing by post time; a closed story is not searched; the monthly check
+  with a closed and an older open story, the reopening, the first "yes" wins; a replay and a
+  live run in order agree
+- the data: every item in exactly one event, every event in one story; centroids follow the
+  items; the partial index is used; migration `0014` up and down, and the models agree with
+  the migrations (ADR-056)
+- replay: a second replay with the same answers writes the same stories and events and asks
+  no model
+- the story prompt and the merge prompt hold no Cyrillic letter
+
+---
+
+## Risks
+
+1. **Story chains.** "GPT-6 Sol released" → "OpenAI cut old prices" → "Anthropic cut
+   prices". Guards: the seed of the story in every story question, the "Who?" test of the
+   prompt, and "when unsure, false". Only the round-3 labels can measure them. Checked
+   against the owner's five examples.
+2. **The prompt and the rule come from 14 channels.** The owner marked the prompt for its
+   own brainstorming. At 100 or more channels the subjects change.
+3. **Order and late posts.** An item crawled late is settled when it arrives, so a live run
+   can differ from a replay. Two events of one happening that split early are not merged
+   again until a replay. Checked: in time order on `canon_v6`, the right cluster was always
+   among the 3 nearest.
+4. **Old labels and a new meaning.** The event thresholds and the arbiter were measured on
+   pairs of items, and the event question still asks pairs of items. But a free join now
+   reads the closest member only, not every pair; the event trial (step 2) shows what that
+   changes.
+5. **Memory and time at full scale**, above.
+6. **A happening split early stays split.** Two events of one happening each count only
+   their own channels, so it can rank lower than a smaller happening that did not split.
+   One digest entry per story hides the double line, not the weaker score. The event trial
+   counts how often this happens; merging events is out of scope.
+7. **A wrong merge has no exit.** A replay asks the same question and gets the same saved
+   answer. Only a new model or prompt, or a later admin tool (phase 8), undoes it. That is
+   why the monthly check is built switched off.
+8. **The search width is measured small.** 14 channels and exact search, against 2.2
+   million open events and an approximate index at full scale. It is a setting, and is
+   measured again at 100 or more channels.
+9. **The story labels are pairs.** The judge reads a story; the labels pair two items. The
+   study uses the real input shape where it can, and prints every rate with its interval.
+10. **Topics that never go quiet** keep their event growing and their story open. Their own
+    brainstorming is waiting.
+
+Checked against: `find_pairs`, `Space`, `cosine_matrix` and `read_corpus` in
+`pipeline/clusterer.py`; the HNSW index of migration `0001`; pgvector 0.8.6; the gold file;
+the clusters of `canon_v6`; parts 1 and 9 of `eval/clusters/canon_v6_2026-10-14.md`;
+`clustering.md`; `two-model-arbiter.md`; ADR-164 to ADR-191.
+
+---
+
+## Out of scope
+
+The ranker formula. The digest (phase 6) and the story button (phase 8). Schedules
+(phase 9). Merging two events of one story. Resolving names. The final story and merge
+prompts, and how the merge question is measured. A forced close of topics that never go
+quiet. A manual split of a wrong merge (phase 8). A change of the embedder or of the event
+arbiter. `cluster sample` and `cluster study` still compare every pair in memory: they read
+the frozen corpora only, where that takes a second.

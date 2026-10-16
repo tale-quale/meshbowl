@@ -44,6 +44,11 @@ to these clusters and kept 8 calls in flight (ADR-191). The settings hold the va
 the two models, and `canon_v6` is built from them with no flag: 1,052 clusters. See
 "Measured, 2026-10-14".
 
+**Replaced in part, 2026-10-15:** clusters grow and have two levels, story and event
+(`stories-and-events.md`, ADR-192 to ADR-197). Where that file and the parts "Which
+items", "Joining", "Running it again" and "Size and time" below disagree, that file is
+right. A cluster of this file is an event there.
+
 The items this design reads are written by the canonicalizer (`canonicalizer.md`). Their
 vectors come from the local embedding model (`embedder.md`). The ranker of phase 5 is not
 in this file: it reads the clusters, and its own design is not written yet
