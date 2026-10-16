@@ -5,8 +5,10 @@ every event belongs to a story.
 
 **Status, 2026-10-15:** designed with the owner, confirmed, and reviewed. The decisions are
 ADR-192 to ADR-196 in `decision-log.md`; ADR-197 holds the objections of the review and
-their outcome. Not built. Two parts wait for their own brainstorming (`TODO.md`,
-`## Discovered`): the story and merge prompts, and topics that never go quiet.
+their outcome. Step 1 of "The order of the work" is built: migration `0014`, `cluster add`,
+`cluster build` as a replay, closing, and the report, with the story question and the
+monthly check off (see "How step 1 was built"). Two parts wait for their own brainstorming
+(`TODO.md`, `## Discovered`): the story and merge prompts, and topics that never go quiet.
 
 This file replaces three parts of `clustering.md`: "Which items" and "Running it again"
 (a build from nothing, ADR-168), "Joining" (ADR-170), and the rule that the steps of a
@@ -396,6 +398,35 @@ An event number now survives a run: `cluster add` adds and never renumbers. Only
 makes new numbers. The point of `PLAN.md`, "Cluster numbers change at every build", is so
 narrowed to replays.
 
+**A scratch schema.** Alembic migrates `public` only. `cluster add` and `cluster build`
+refuse a scratch schema that has posts and no table `stories`, with one line that points
+here. The DDL of `0014` for such a schema, run by hand once, with the schema's name for
+`<schema>`. As in the migration, `clusters` must be empty, since the three new columns are
+required:
+
+```sql
+CREATE TABLE <schema>.stories (
+    id bigserial PRIMARY KEY,
+    first_published_at timestamptz NOT NULL,
+    last_published_at timestamptz NOT NULL,
+    closed_at timestamptz,
+    rechecked boolean NOT NULL
+);
+ALTER TABLE <schema>.clusters
+    ADD COLUMN story_id bigint NOT NULL REFERENCES <schema>.stories (id),
+    ADD COLUMN centroid vector(1024) NOT NULL,
+    ADD COLUMN open boolean NOT NULL;
+CREATE INDEX ix_clusters_story ON <schema>.clusters (story_id);
+CREATE INDEX ix_clusters_centroid_open ON <schema>.clusters
+    USING hnsw (centroid vector_cosine_ops) WHERE open;
+CREATE TABLE <schema>.cluster_failures (
+    news_id bigint PRIMARY KEY REFERENCES <schema>.news (id) ON DELETE CASCADE,
+    failed_runs integer NOT NULL,
+    last_error text,
+    updated_at timestamptz NOT NULL
+);
+```
+
 ---
 
 ## The commands
@@ -450,6 +481,39 @@ failed_runs_limit: 3     # after so many failed runs an item becomes its own sto
 `cluster sample` and `cluster study`, which still read pairs.
 
 ---
+
+## How step 1 was built
+
+2026-10-15. `ClusterRun` in `pipeline/clusterer.py`; tests in `tests/test_stories.py`.
+What the design left to the build:
+
+- **The pairwise build is gone**, with its value flags: `cluster build` is the replay and
+  takes `--schema`, `--max-usd` and `--dry-run` only. `find_pairs`, `cosine_matrix`, `Space`
+  and the table of `fate` stay for `cluster sample` and `cluster study`.
+- **One transaction per run.** The work and the `llm_calls` rows are committed at the end,
+  also when the run stops at an item. A replay deletes in the same transaction.
+- **The search** (`nearest_events`) reads 4 × `search_width` events by the HNSW index and
+  reads four times more while it covers fewer stories and the index has more.
+  `hnsw.iterative_scan` is `strict_order` for the run. The HNSW index is approximate: the
+  tests turn index scans off, because vectors made by hand at exactly 0 to each other made
+  it miss an event in one run of three (`TODO.md`, `## Discovered`).
+- **A link at any similarity.** When the closest item of an event is under `t_low` and its
+  post shares no link with the item's post, the arbiter reads the closest item whose post
+  does. `join_reason` is then the link kind.
+- **The guard with no answer** stops the run at the item, by the rule of "An item with no
+  answer", which came after step 3 in the review (ADR-197).
+- **The seed** of the guard is the first item by post time. `join_reason='seed'` stays with
+  the item that started the event, also when a late item is earlier.
+- **A forward** joins the event of the earliest post it is tied to.
+- **Asking ahead** takes 32 items at a time. It reads the events at the start of the chunk
+  and the earlier items of the chunk. An item that would join by a forward or free asks
+  nothing ahead.
+- **The dry run** settles every item in a savepoint that it rolls back. It takes the answers
+  the cache holds, and "no" for every other answer, and prices the calls the cache lacks.
+  With two models, the first answers it lacks reach the second model at the share of the
+  middle among the first answers it holds.
+- `configs/clustering.yaml` has seven keys of "Settings", with `failed_runs_limit`.
+  `story_stage` and `merge_stage` set are refused with one line: neither stage is built.
 
 ## The order of the work
 

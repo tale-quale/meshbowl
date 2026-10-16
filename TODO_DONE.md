@@ -2071,3 +2071,30 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks of `CLAUDE.md` pass; `canon_v6.cluster_news` has one row
   per item; the second build reports 0 paid calls; and `CHANGELOG.md` has the entry.
 
+- [x] **[phase 5]** Growing clusters with stories, the story question switched off
+  (ADR-192, ADR-193, ADR-195, ADR-197). Step 1 of "The order of the work".
+  - migration `0014`: the table `stories`; `clusters.story_id`, `clusters.centroid
+    vector(1024)`, `clusters.open` and the HNSW index on `centroid` with `WHERE open`; the
+    table `cluster_failures`; the upgrade raises with one line when `clusters` has a row, as
+    `0013` does; the downgrade drops all of it. `db/models.py` follows. `alembic upgrade
+    head` on `public`
+  - `clusterer.py`: "What a new item goes through" steps 1 to 3 and 5, with step 4 asked
+    only when `story_stage` is set (it is empty here, so each event is its own story);
+    "An item with no answer"; "Asking in parallel"; "Late items"; closing by post time; the
+    monthly check is not built in this item, and `merge_stage` is read and must be empty
+  - `cli.py`: `cluster add`, `cluster build` as a replay, `--dry-run` and `--max-usd` on
+    both, and `cluster recheck`, which refuses with one line while `merge_stage` is empty;
+    the old refusals of `clustering.md` stay; a schema with no `stories` table is refused
+    with one line naming the statement to run, as for `window_start` (ADR-174)
+  - `configs/clustering.yaml`: the six keys of "Settings", with `story_floor`,
+    `story_stage` and `merge_stage` null
+  - the report of "The report", with the questions asked ahead and not needed, the items
+    with a mark, and a line when a run turned into a replay
+  - tests: every bullet of "Testing" except the story question, the monthly check and the
+    two prompts, with vectors made by hand and fake providers
+  - `find_pairs` and `cosine_matrix` stay for `cluster sample` and `cluster study`
+  - no model is called and nothing runs on `canon_v6`
+  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
+  live, `uv run alembic check` exits 0, `public` is at `0014`, and `CHANGELOG.md` has the
+  entry with the test count.
+

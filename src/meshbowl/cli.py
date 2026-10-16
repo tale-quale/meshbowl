@@ -39,19 +39,15 @@ from meshbowl.pipeline.canon import (
     write_export,
 )
 from meshbowl.pipeline.clusterer import (
+    QUESTION_KINDS,
     SET_ALL,
     SET_UNDER,
-    SHARE_CACHED,
-    STOP_NO,
-    STOP_NO_ANSWER,
-    STOP_ONE_POST,
-    STOP_WEAKEST,
     T_HIGH_RATE,
     BuildRefused,
     CandidateScore,
-    ClusterBuild,
     ClusteringConfig,
     ClusterReport,
+    ClusterRun,
     GoldFileInvalid,
     RoughValues,
     SampleExists,
@@ -68,6 +64,7 @@ from meshbowl.pipeline.clusterer import (
     read_samples,
     sample_round1,
     sample_round2,
+    stories_refusal,
 )
 from meshbowl.pipeline.collector import (
     AliasClash,
@@ -1159,24 +1156,23 @@ def cmd_cluster_label() -> int:
     return 0
 
 
-async def cmd_cluster_build(
-    schema: str | None,
-    t_high: float | None,
-    t_low: float | None,
-    arbiter_stage: str | None,
-    dry_run: bool,
-    max_usd: Decimal | None,
-    arbiter_cut: float | None = None,
-    middle_stage: str | None = None,
-    middle_low: float | None = None,
-    middle_high: float | None = None,
-) -> int:
-    """Make the clusters of one schema from nothing (ADR-167 to ADR-170, ADR-173).
+def month(value: str) -> str:
+    """A calendar month as ``YYYY-MM``, for ``--month``."""
+    try:
+        datetime.strptime(value, "%Y-%m")
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a month as YYYY-MM: {value!r}") from None
+    return value
 
-    A build changes no item. The flags replace the values of ``configs/clustering.yaml``
-    for one run; ``--arbiter-cut`` only for one decision arbiter (ADR-182), and the three
-    ``--middle-*`` flags for the two-model arbiter (ADR-186, ADR-190). With ``--dry-run``
-    nothing is written and no model is asked, so no provider is built at all.
+
+async def cmd_cluster_run(
+    schema: str | None, *, replay: bool, dry_run: bool, max_usd: Decimal | None
+) -> int:
+    """``cluster add``, and ``cluster build`` as a replay (ADR-193).
+
+    A run changes no item. With ``--dry-run`` nothing is written and no model is asked, so
+    no provider is built at all. A scratch schema with posts and no table ``stories`` is
+    refused before anything is read (ADR-174, ADR-192).
     """
     config = ClusteringConfig.load()
     label = EmbedderConfig.load().label
@@ -1187,22 +1183,13 @@ async def cmd_cluster_build(
     try:
         async with session_scope() as session:
             if schema:
+                refused = await stories_refusal(session, schema)
+                if refused is not None:
+                    print(refused)
+                    return 1
                 await prepare_schema(session, schema)
-            report = await ClusterBuild(
-                session,
-                provider,
-                config,
-                label,
-                routing=routing,
-                t_high=t_high,
-                t_low=t_low,
-                arbiter_stage=arbiter_stage,
-                arbiter_cut=arbiter_cut,
-                middle_stage=middle_stage,
-                middle_low=middle_low,
-                middle_high=middle_high,
-                max_usd=max_usd,
-            ).run(dry_run=dry_run)
+            run = ClusterRun(session, provider, config, label, routing=routing, max_usd=max_usd)
+            report = await (run.replay if replay else run.add)(dry_run=dry_run)
     except BuildRefused as exc:
         # An expected answer, not a fault: one line, no traceback. Nothing was asked and
         # nothing was written.
@@ -1211,8 +1198,22 @@ async def cmd_cluster_build(
     finally:
         if transport is not None:
             await transport.aclose()
-    _print_cluster_build(report)
+    _print_cluster_run(report)
     return 0 if report.ok else 1
+
+
+def cmd_cluster_recheck() -> int:
+    """The monthly check of one month by hand (ADR-195). It is not built yet: with
+    ``merge_stage`` empty it is off, and a set ``merge_stage`` is refused as well."""
+    config = ClusteringConfig.load()
+    if config.merge_stage is None:
+        print("the monthly check is off: merge_stage of configs/clustering.yaml is empty (ADR-195)")
+    else:
+        print(
+            "merge_stage of configs/clustering.yaml is set, and the monthly check is not built "
+            "yet: set it to null"
+        )
+    return 1
 
 
 def _duration(seconds: float) -> str:
@@ -1224,50 +1225,54 @@ def _duration(seconds: float) -> str:
     return f"{hours}h {minutes:02d}m {whole:02d}s" if hours else f"{minutes}m {whole:02d}s"
 
 
-def _print_cluster_build(report: ClusterReport) -> None:
-    print(
-        f"items: {report.items} with a vector; pairs within {report.max_gap_days} days: "
-        f"{report.pairs} at {report.t_low:.2f} or more"
-    )
+def _arbiter_text(report: ClusterReport) -> str:
+    """The arbiter in brackets: the links among its joins, and its cut or its zone."""
+    text = f"{report.link} through a link"
+    if report.cut is not None:
+        text += f"; cut {report.cut:.2f}"
+    if report.middle_stage is not None:
+        text += (
+            f"; zone {report.middle_low:.2f} to {report.middle_high:.2f}; second model: "
+            f"{report.middle} in the middle, {report.fallback} after a failed first call"
+        )
+    return text
+
+
+def _print_cluster_run(report: ClusterReport) -> None:
     if report.dry_run:
         _print_cluster_dry_run(report)
         return
-    two = report.middle_stage is not None
-    cut = "" if report.cut is None else f" at the cut {report.cut:.2f}"
-    if two:
-        cut = (
-            f" (zone {report.middle_low:.2f} to {report.middle_high:.2f}; second model: "
-            f"{report.middle} in the middle, {report.fallback} after a failed first call)"
-        )
-    print(
-        f"merges: {report.forward} forward, {report.vector} vector, "
-        f"{report.arbiter_yes} of {report.arbiter_sent} by the arbiter{cut}, "
-        f"{report.link_yes} of {report.link_sent} by a link"
-    )
-    if two:
-        print(
-            f"no answer: {report.failed} failed, {report.not_asked} not asked at the first "
-            f"model; {report.second_failed} failed, {report.second_not_asked} not asked "
-            "at the second"
-        )
+    stop = report.stopped_at
+    if stop is None:
+        stopped = "none"
     else:
-        print(f"no answer: {report.failed} failed, {report.not_asked} not asked")
-    stopped = report.stopped
+        error = "" if stop.error is None else f" ({stop.error})"
+        stopped = (
+            f"news {stop.news_id} of {stop.published_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC, "
+            f"{stop.reason}{error}; {report.left} item(s) left for the next run"
+        )
     print(
-        f"joins stopped: {stopped.get(STOP_ONE_POST, 0)} for one post, "
-        f'{stopped.get(STOP_NO, 0)} for a "no", '
-        f"{stopped.get(STOP_WEAKEST, 0)} for the weakest pair, "
-        f"{stopped.get(STOP_NO_ANSWER, 0)} for no answer"
+        f"items: {report.settled} settled, {report.without_vector} without a vector; "
+        f"stopped at {stopped}"
+    )
+    if report.replay_reason is not None:
+        print(f"the run turned into a replay: {report.replay_reason}")
+    print(
+        f"events: {report.free} joined free (vector), {report.forward} by forward, "
+        f"{report.arbiter} by the arbiter ({_arbiter_text(report)}), "
+        f"{report.guard_stopped} stopped by the guard"
     )
     print(
-        f"clusters: {report.clusters}, {report.clusters_of_many} with 2 or more items, "
-        f"largest {report.largest}, {report.clusters_of_many_channels} with 2 or more channels"
+        f"stories: {report.new_events_in_story} new events in an existing story, "
+        f"{report.new_stories} new stories; {report.closed} stories closed"
     )
-    # The calls of the weakest-pair check are in this line only.
+    print("monthly check: off, merge_stage is empty")
+    kinds = ", ".join(f"{kind} {report.kind_calls.get(kind, 0)}" for kind in QUESTION_KINDS)
     print(
-        f"model calls: {report.calls} for ${report.cost_usd:.4f}, "
-        f"{report.from_cache} from the cache"
+        f"model calls: {report.calls} for ${report.cost_usd:.4f}, {report.from_cache} from "
+        f"the cache ({kinds}); {report.ahead_unused} asked ahead and not needed"
     )
+    two = report.middle_stage is not None
     if two:
         for stage in (report.stage, report.middle_stage):
             calls = report.stages.get(str(stage), StageCalls())
@@ -1275,6 +1280,13 @@ def _print_cluster_build(report: ClusterReport) -> None:
                 f"  {stage}: {calls.calls} for ${calls.cost_usd:.4f}, "
                 f"{calls.from_cache} from the cache"
             )
+        print(
+            f"no answer: {report.failed} failed, {report.not_asked} not asked at the first "
+            f"model; {report.second_failed} failed, {report.second_not_asked} not asked "
+            "at the second"
+        )
+    else:
+        print(f"no answer: {report.failed} failed, {report.not_asked} not asked")
     _print_billed(report.billed)
     if two:
         print(
@@ -1283,15 +1295,17 @@ def _print_cluster_build(report: ClusterReport) -> None:
         )
     else:
         print(f"time: {_duration(report.seconds)}")
+    if report.marked:
+        print(f"items with a mark: {len(report.marked)}, each its own story")
+        for marked in report.marked:
+            print(
+                f"  news {marked.news_id}: failed in {marked.failed_runs} runs, "
+                f"last: {marked.last_error or 'no error'}"
+            )
+    else:
+        print("items with a mark: none")
     if report.budget_exceeded:
         print("stopped asking: the dollar ceiling for this run is spent — raise --max-usd")
-    if not report.written:
-        # The clusters of the build before stay, and the answers are in the cache.
-        print(
-            f"nothing was written: {report.no_answer} of {report.sent} pairs have no answer "
-            f"({report.no_answer / report.sent:.1%}), "
-            f"and the limit is {report.max_unanswered_share:.0%}"
-        )
 
 
 def _priced(per_call: Decimal, measured: int, stage: str) -> str:
@@ -1304,57 +1318,49 @@ def _priced(per_call: Decimal, measured: int, stage: str) -> str:
 
 
 def _print_cluster_dry_run(report: ClusterReport) -> None:
-    to_arbiter = report.arbiter_sent + report.link_sent
-    print(f"merges: {report.forward} forward, {report.vector} vector")
     print(
-        f"to the arbiter: {to_arbiter} pairs, "
-        f"{report.arbiter_sent} by similarity and {report.link_sent} by a link"
+        f"items: {report.items} to settle, {report.with_candidate} with a candidate in the "
+        "arbiter range; nothing was asked or written"
+    )
+    if report.replay_reason is not None:
+        print(f"the run would turn into a replay: {report.replay_reason}")
+    kinds = ", ".join(f"{kind} {report.questions.get(kind, 0)}" for kind in QUESTION_KINDS)
+    print(
+        f"questions: {kinds}; {report.ahead} asked ahead, {report.ahead_unused} of them not needed"
     )
     priced = _priced(report.per_call_usd, report.measured_calls, report.stage)
-    if report.middle_stage is None:
-        print(f"estimated cost: ${report.estimate_usd:.4f}, {priced}")
-        if report.thinks and not report.measured_calls:
-            print(f"{report.stage} thinks, and its thinking tokens are not in this estimate")
-        print("the calls of the weakest-pair check come on top")
-        return
-
-    second = report.second_estimate_usd
-    first = report.estimate_usd - (second or Decimal(0))
-    print(f"first model: ${first:.4f} for {to_arbiter} calls, {priced}")
+    first = report.per_call_usd * report.new_first
+    print(
+        f"first model: {report.cached_first} answers in the cache, {report.new_first} calls "
+        f"to make for ${first:.4f}, {priced}"
+    )
     if report.thinks and not report.measured_calls:
         print(f"{report.stage} thinks, and its thinking tokens are not in this estimate")
-    span = f"from {report.t_low:.2f} to {report.t_high:.2f}"
-    zone = f"the zone {report.middle_low:.2f} to {report.middle_high:.2f}"
-    if report.share is None:
-        print(
-            f"middle share: not known: no pair {span} has a cached first answer, "
-            "of the build or labelled"
+    if report.middle_stage is not None:
+        zone = f"the zone {report.middle_low:.2f} to {report.middle_high:.2f}"
+        second_priced = _priced(
+            report.second_per_call_usd, report.second_measured_calls, str(report.middle_stage)
         )
-    elif report.share_source == SHARE_CACHED:
-        print(
-            f"middle share: {report.share:.1%} in {zone}, of the {report.share_pairs} pairs "
-            f"of the build {span} with a cached first answer"
-        )
-    else:
-        print(
-            f"middle share: {report.share:.1%} in {zone}, of the {report.share_pairs} "
-            f"labelled pairs {span} with a cached first answer: no pair of the build in "
-            "that range has one"
-        )
-    second_priced = _priced(
-        report.second_per_call_usd, report.second_measured_calls, str(report.middle_stage)
-    )
-    if second is None:
-        print(f"second model: not priced, as the share is not known; {second_priced}")
-    else:
-        print(
-            f"second model: ${second:.4f} for {report.share:.1%} of the {to_arbiter} pairs, "
-            f"{second_priced}"
-        )
-    if report.second_thinks and not report.second_measured_calls:
-        print(f"{report.middle_stage} thinks, and its thinking tokens are not in this estimate")
+        if report.share is None or report.second_estimate_usd is None:
+            print("middle share: not known: no first answer is in the cache")
+            print(f"second model: not priced, as the share is not known; {second_priced}")
+        else:
+            print(
+                f"middle share: {report.share:.1%} in {zone}, of the {report.share_answers} "
+                "first answers in the cache"
+            )
+            print(
+                f"second model: {report.new_second} calls to make after a cached first answer, "
+                f"and {report.share:.1%} of the {report.new_first} new first calls: "
+                f"${report.second_estimate_usd:.4f}, {second_priced}"
+            )
+        if report.second_thinks and not report.second_measured_calls:
+            print(f"{report.middle_stage} thinks, and its thinking tokens are not in this estimate")
     print(f"estimated cost: ${report.estimate_usd:.4f}")
-    print("the calls of the weakest-pair check and of the fallback come on top")
+    print(
+        'an answer the cache does not hold was taken as "no": the guard questions a "yes" '
+        "would bring come on top; the story and merge questions are off"
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1591,62 +1597,40 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="X",
         help="start no model call once this much is spent (default: budget.max_usd_per_run)",
     )
-    cluster_build = cluster_commands.add_parser(
-        "build", help="make the clusters of one schema from nothing; changes no item"
+    for name, help_text in (
+        ("add", "settle the items that are in no event into events and stories"),
+        ("build", "replay: delete every story and event of the schema and settle every item"),
+    ):
+        command = cluster_commands.add_parser(name, help=help_text)
+        command.add_argument(
+            "--schema",
+            metavar="NAME",
+            help="run against this scratch schema instead of the configured database (ADR-039)",
+        )
+        command.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="settle with the answers of the cache and price the rest; asks and writes nothing",
+        )
+        command.add_argument(
+            "--max-usd",
+            type=Decimal,
+            metavar="X",
+            help="start no model call once this much is spent (default: budget.max_usd_per_run)",
+        )
+    cluster_recheck = cluster_commands.add_parser(
+        "recheck",
+        help="run the monthly check of one month by hand (off while merge_stage is empty)",
     )
-    cluster_build.add_argument(
+    cluster_recheck.add_argument(
         "--schema",
         metavar="NAME",
         help="run against this scratch schema instead of the configured database (ADR-039)",
     )
-    cluster_build.add_argument(
-        "--t-high",
-        type=float,
-        metavar="X",
-        help="the similarity from which a close pair merges with no check (default: the file)",
+    cluster_recheck.add_argument(
+        "--month", required=True, type=month, metavar="YYYY-MM", help="the calendar month, UTC"
     )
-    cluster_build.add_argument(
-        "--t-low",
-        type=float,
-        metavar="X",
-        help="the similarity under which a pair is not looked at (default: the file)",
-    )
-    cluster_build.add_argument(
-        "--arbiter-stage",
-        metavar="NAME",
-        help="the stage of configs/models.yaml that answers a pair (default: the file)",
-    )
-    cluster_build.add_argument(
-        "--arbiter-cut",
-        type=float,
-        metavar="X",
-        help="for a decision arbiter: the probability from which an answer is a yes "
-        "(default: the file)",
-    )
-    cluster_build.add_argument(
-        "--middle-stage",
-        metavar="NAME",
-        help="the chat stage that answers the pairs a decision arbiter is not sure of "
-        "(default: the file)",
-    )
-    cluster_build.add_argument(
-        "--middle-low",
-        type=float,
-        metavar="X",
-        help="with a middle stage: a probability at it or under it is a no (default: the file)",
-    )
-    cluster_build.add_argument(
-        "--middle-high",
-        type=float,
-        metavar="X",
-        help="with a middle stage: a probability at it or over it is a yes (default: the file)",
-    )
-    cluster_build.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="count the pairs the arbiter would get and price them; asks and writes nothing",
-    )
-    cluster_build.add_argument(
+    cluster_recheck.add_argument(
         "--max-usd",
         type=Decimal,
         metavar="X",
@@ -1694,19 +1678,15 @@ def main(argv: list[str] | None = None) -> int:
                     return await cmd_cluster_sample(args.schema, args.round_number)
                 if args.cluster_command == "study":
                     return await cmd_cluster_study(args.schema, args.arbiters, args.max_usd)
-                if args.cluster_command == "build":
-                    return await cmd_cluster_build(
+                if args.cluster_command in ("add", "build"):
+                    return await cmd_cluster_run(
                         args.schema,
-                        args.t_high,
-                        args.t_low,
-                        args.arbiter_stage,
-                        args.dry_run,
-                        args.max_usd,
-                        args.arbiter_cut,
-                        args.middle_stage,
-                        args.middle_low,
-                        args.middle_high,
+                        replay=args.cluster_command == "build",
+                        dry_run=args.dry_run,
+                        max_usd=args.max_usd,
                     )
+                if args.cluster_command == "recheck":
+                    return cmd_cluster_recheck()
                 return cmd_cluster_label()
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:

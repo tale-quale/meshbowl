@@ -1,5 +1,47 @@
 # Changelog
 
+## 2026-10-15 — Clusters grow: `cluster add`, and `cluster build` as a replay
+
+ADR-192, ADR-193, ADR-195, ADR-197. Step 1 of "The order of the work" of
+`docs/epics/stories-and-events.md`. No model was called and nothing ran on `canon_v6`.
+
+- Migration `0014`: the table `stories`; `clusters.story_id`, `clusters.centroid
+  vector(1024)` and `clusters.open`, an index on `story_id`, and the HNSW index on
+  `centroid` with `WHERE open`; the table `cluster_failures`. The upgrade raises with one
+  line when `clusters` has a row, as `0013` does; the downgrade drops all of it.
+  `db/models.py` follows. `public` is at `0014`; `uv run alembic check` exits 0.
+- `pipeline/clusterer.py`: `ClusterRun` settles items one by one in the order of post time,
+  then content hash: a forward, the search of the nearest open events until they cover
+  `search_width` stories plus the events reached by a link, free joins first, then the
+  arbiter closest first with the chain guard, else a new event in a new story. The story
+  question is off while `story_stage` is empty; `story_stage` or `merge_stage` set is
+  refused. An item with no answer stops the run and the next run starts there; after
+  `failed_runs_limit` failed runs it becomes its own story with a mark. The ceiling stops a
+  run and counts as no failure. Stories close by post time. Asking ahead takes 32 items at
+  a time. A late item more than `late_hours` older turns `cluster add` into a replay.
+- The pairwise build is gone: `ClusterBuild`, `join_pairs`, `cluster_rows` and its report,
+  and the value flags of `cluster build`. `find_pairs`, `cosine_matrix`, `Space` and
+  `plan_pairs` stay for `cluster sample` and `cluster study`. `resolve_values` reads the
+  file only.
+- `cli.py`: `cluster add` and `cluster build` with `--schema`, `--max-usd` and
+  `--dry-run`, and `cluster recheck --month`, which refuses with one line. A scratch schema
+  with posts and no table `stories` is refused with one line that points to the DDL, now
+  in the epic, "The data".
+- `configs/clustering.yaml`: the seven keys of "Settings". `TODO.md` said six; the design
+  lists seven, with `failed_runs_limit`.
+- How the build filled what the design left open is in the epic, "How step 1 was built".
+
+Tests: `tests/test_stories.py` is new, with 60 tests over vectors made by hand and fake
+arbiters: each step, the order, asking ahead, no answer, the ceiling, late items, closing,
+a live run against a replay, the search, the partial index, the dry run, the commands.
+`tests/test_schema.py` has two tests of `0014`, and `test_migrations_match_models` passes
+against it. 106 tests of the pairwise build were removed; the config tests cover the seven
+keys. The study test that compared a `t_low` line with a dry run of the old build now
+compares it with `plan_pairs`. In the tests index scans are off: the HNSW index missed an
+event in one full run of three over vectors at exactly 0 to each other (`## Discovered`).
+
+1,240 tests pass, and 2 are deselected.
+
 ## 2026-10-14 — The owner's values are the settings, and `canon_v6` is built from them
 
 ADR-172, ADR-186, ADR-191. The owner decided on the file of the two-model trial build:

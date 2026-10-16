@@ -16,7 +16,7 @@ columns, never a row and never a check constraint.
 Migration ``0012`` gets two more, ``<db>_migration_0012`` and
 ``<db>_migration_0012_guard``: its downgrade and its guard are steps that
 ``upgrade head`` never takes. Migration ``0013`` gets two of the same kind,
-``<db>_migration_0013`` and ``<db>_migration_0013_guard``.
+``<db>_migration_0013`` and ``<db>_migration_0013_guard``, and so does ``0014``.
 """
 
 from __future__ import annotations
@@ -383,5 +383,101 @@ def test_migration_0013_drops_nothing_when_clusters_has_a_row() -> None:
             assert connection.execute(text("SELECT count(*) FROM clusters")).scalar_one() == 1
             version = connection.execute(text("SELECT version_num FROM alembic_version"))
             assert version.scalar_one() == "0012"
+    finally:
+        engine.dispose()
+
+
+# ------------------------------------------------------------------- migration 0014
+
+#: One cluster, as a build of before `0014` wrote it: no story and no centroid.
+_ONE_EVENT_ROW = """
+INSERT INTO clusters
+    (id, first_published_at, size, independent_channels, attribution_policy, created_at)
+    VALUES (1, '2026-09-20', 1, 1, 'first_published', now());
+"""
+
+
+def _stories_shape(connection: Connection) -> dict[str, object]:
+    """The tables, columns and indexes `0014` adds, as the database has them."""
+    tables = connection.execute(
+        text(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+            " AND table_name IN ('stories', 'cluster_failures') ORDER BY table_name"
+        )
+    )
+    columns = connection.execute(
+        text(
+            "SELECT column_name, is_nullable FROM information_schema.columns"
+            " WHERE table_schema = 'public' AND table_name = 'clusters'"
+            " AND column_name IN ('story_id', 'centroid', 'open') ORDER BY column_name"
+        )
+    )
+    indexes = connection.execute(
+        text(
+            "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'"
+            " AND tablename = 'clusters' AND indexname IN"
+            " ('ix_clusters_story', 'ix_clusters_centroid_open') ORDER BY indexname"
+        )
+    )
+    return {
+        "tables": [row[0] for row in tables],
+        "columns": {name: nullable for name, nullable in columns},
+        "indexes": {name: definition for name, definition in indexes},
+    }
+
+
+def test_migration_0014_adds_the_stories_and_the_downgrade_takes_them_away() -> None:
+    """ADR-192, ADR-193: the stories, the three columns of an event, the partial HNSW
+    index and `cluster_failures`; the downgrade drops all of it."""
+    name = f"{get_settings().postgres_db}_migration_0014"
+    _fresh_database(name)
+    _alembic(name, "upgrade", "0014")
+
+    engine = create_engine(_sync_url(name))
+    try:
+        with engine.connect() as connection:
+            shape = _stories_shape(connection)
+        assert shape["tables"] == ["cluster_failures", "stories"]
+        assert shape["columns"] == {"centroid": "NO", "open": "NO", "story_id": "NO"}
+        indexes = shape["indexes"]
+        assert isinstance(indexes, dict)
+        assert set(indexes) == {"ix_clusters_centroid_open", "ix_clusters_story"}
+        assert "USING hnsw (centroid vector_cosine_ops) WHERE open" in str(
+            indexes["ix_clusters_centroid_open"]
+        )
+
+        _alembic(name, "downgrade", "0013")
+
+        with engine.connect() as connection:
+            assert _stories_shape(connection) == {"tables": [], "columns": {}, "indexes": {}}
+    finally:
+        engine.dispose()
+
+
+def test_migration_0014_adds_nothing_when_clusters_has_a_row() -> None:
+    """ADR-192: the guard is inside the upgrade, so one stored cluster stops it."""
+    name = f"{get_settings().postgres_db}_migration_0014_guard"
+    _fresh_database(name)
+    _alembic(name, "upgrade", "0013")
+
+    engine = create_engine(_sync_url(name))
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(_ONE_EVENT_ROW))
+
+        result = _run_alembic(name, "upgrade", "0014")
+
+        assert result.returncode != 0
+        # One line, and no traceback next to it.
+        output = result.stdout + result.stderr
+        failed = [line for line in output.splitlines() if line.startswith("FAILED:")]
+        assert len(failed) == 1
+        assert "clusters has 1 row(s); the stories were not added" in failed[0]
+        assert "Traceback" not in output
+
+        with engine.connect() as connection:
+            assert _stories_shape(connection) == {"tables": [], "columns": {}, "indexes": {}}
+            version = connection.execute(text("SELECT version_num FROM alembic_version"))
+            assert version.scalar_one() == "0013"
     finally:
         engine.dispose()

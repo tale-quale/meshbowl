@@ -30,6 +30,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -561,18 +562,43 @@ class KeywordGroupMember(Base):
 # --------------------------------------------------------------------------- clustering
 
 
-class Cluster(Base):
-    """One happening, reported by one or more channels (ADR-164).
+class Story(Base):
+    """One subject and its direct steps: one or more events (ADR-192, ADR-194).
 
-    Computed by ``cluster build``, never by hand. Every build replaces every row, so an
-    id is new at every build, and the three score columns are empty after it: the ranker
-    writes them. A build makes the clusters of the whole schema, so a row has no window
-    (ADR-174).
+    Open while ``closed_at`` is null. A story closes when a run reaches an item more than
+    ``story_close_days`` after ``last_published_at``, by post time, so a replay closes the
+    same stories at the same points (ADR-195). ``rechecked`` stays false until the monthly
+    check has looked at the story.
+    """
+
+    __tablename__ = "stories"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    first_published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rechecked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class Cluster(Base):
+    """One event: the items that report one happening (ADR-164, ADR-192).
+
+    Computed by ``cluster add`` and ``cluster build``, never by hand. ``cluster add`` adds
+    and never renumbers; ``cluster build`` is a replay and replaces every row, so an id is
+    new after it, and the three score columns are empty: the ranker writes them. A row has
+    no window (ADR-174).
+
+    ``centroid`` is the mean of the vectors of the items, normalized to length 1, and
+    ``open`` follows the story. The partial HNSW index holds open events only: it is the
+    search of a new item (ADR-193).
     """
 
     __tablename__ = "clusters"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    story_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("stories.id"), nullable=False)
+    centroid: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM), nullable=False)
+    open: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
     first_published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     size: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -592,7 +618,17 @@ class Cluster(Base):
     scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
-    __table_args__ = (Index("ix_clusters_first_published", "first_published_at"),)
+    __table_args__ = (
+        Index("ix_clusters_first_published", "first_published_at"),
+        Index("ix_clusters_story", "story_id"),
+        Index(
+            "ix_clusters_centroid_open",
+            "centroid",
+            postgresql_using="hnsw",
+            postgresql_ops={"centroid": "vector_cosine_ops"},
+            postgresql_where=text("open"),
+        ),
+    )
 
 
 class ClusterNews(Base):
@@ -617,6 +653,24 @@ class ClusterNews(Base):
             name="ck_cluster_news_reason",
         ),
     )
+
+
+class ClusterFailure(Base):
+    """An item whose needed check had no answer in a run (ADR-193, ADR-197).
+
+    ``failed_runs`` counts the runs, one after another, that stopped at it. At the limit
+    the item becomes the seed of a new event in a new story, and the row stays as its
+    mark. The row is deleted when the item is settled with its answers.
+    """
+
+    __tablename__ = "cluster_failures"
+
+    news_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("news.id", ondelete="CASCADE"), primary_key=True
+    )
+    failed_runs: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 # --------------------------------------------------------------------------- output

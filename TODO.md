@@ -11,33 +11,6 @@ Design for the three items on stories and events: `docs/epics/stories-and-events
 (ADR-192 to ADR-197). Steps 4 to 6 of its "The order of the work" wait for the
 brainstorming of the story prompt (`## Discovered`).
 
-- [ ] **[phase 5]** Growing clusters with stories, the story question switched off
-  (ADR-192, ADR-193, ADR-195, ADR-197). Step 1 of "The order of the work".
-  - migration `0014`: the table `stories`; `clusters.story_id`, `clusters.centroid
-    vector(1024)`, `clusters.open` and the HNSW index on `centroid` with `WHERE open`; the
-    table `cluster_failures`; the upgrade raises with one line when `clusters` has a row, as
-    `0013` does; the downgrade drops all of it. `db/models.py` follows. `alembic upgrade
-    head` on `public`
-  - `clusterer.py`: "What a new item goes through" steps 1 to 3 and 5, with step 4 asked
-    only when `story_stage` is set (it is empty here, so each event is its own story);
-    "An item with no answer"; "Asking in parallel"; "Late items"; closing by post time; the
-    monthly check is not built in this item, and `merge_stage` is read and must be empty
-  - `cli.py`: `cluster add`, `cluster build` as a replay, `--dry-run` and `--max-usd` on
-    both, and `cluster recheck`, which refuses with one line while `merge_stage` is empty;
-    the old refusals of `clustering.md` stay; a schema with no `stories` table is refused
-    with one line naming the statement to run, as for `window_start` (ADR-174)
-  - `configs/clustering.yaml`: the six keys of "Settings", with `story_floor`,
-    `story_stage` and `merge_stage` null
-  - the report of "The report", with the questions asked ahead and not needed, the items
-    with a mark, and a line when a run turned into a replay
-  - tests: every bullet of "Testing" except the story question, the monthly check and the
-    two prompts, with vectors made by hand and fake providers
-  - `find_pairs` and `cosine_matrix` stay for `cluster sample` and `cluster study`
-  - no model is called and nothing runs on `canon_v6`
-  **Done when:** the four checks of `CLAUDE.md` pass with `test_migrations_match_models`
-  live, `uv run alembic check` exits 0, `public` is at `0014`, and `CHANGELOG.md` has the
-  entry with the test count.
-
 - [ ] **[phase 5]** The event trial on `canon_v6` (ADR-193, ADR-197). Step 2 of "The order
   of the work".
   - the DDL of `0014` run by hand in `canon_v6` once, as ADR-174 did; the clusters of
@@ -134,7 +107,23 @@ brainstorming of the story prompt (`## Discovered`).
   two sentences of the pair. The trial build of `canon_v6` ran as a background command
   with its output in a cp1252 file. It paid 1,612 calls for $1.79, crashed at the first
   stopped join and wrote no row. `cluster label` sets `errors="replace"` on its output
-  (`cli.py:1057`); the build does not. Observed 2026-10-12 UTC.
+  (`cli.py:1057`); the build does not. Observed 2026-10-12 UTC. Read 2026-10-15: the
+  pairwise build and that log line are gone with ADR-193; `cluster add` and `cluster build`
+  log no sentence, and still set no `errors="replace"` on their output.
+
+- [phase 5] The search of a new item reads the HNSW index whenever the planner picks it —
+  `clusterer.py`, `nearest_events`. HNSW is approximate, and pgvector builds its graph with
+  random levels. So two replays of one schema can find other events at the edge of the
+  search, and "a second replay writes the same events" (ADR-193) holds for sure only when
+  the planner scans the table. In `tests/test_stories.py`, with vectors made by hand at
+  exactly 0 to each other, one full run of three missed an event at a distance of 0.06;
+  the tests now turn index scans off. Not measured on real vectors. Observed 2026-10-15.
+
+- [phase 5] `cluster study` prints, per value of `t_low`, the pairs "a build sends to the
+  arbiter" — `clusterer.py`, `Study.run`, `LowLine.to_arbiter`. The number counts the
+  pairwise table of `plan_pairs`, which was the old build. Since ADR-193 the build asks per
+  item, at most the candidates of its search, so the line no longer counts what a build
+  asks. Read 2026-10-15.
 
 - [phase 9] `eval/llm_cache/` is not in git — `.gitignore:16`. The clusters of a build
   depend on the arbiter answers it holds, and a machine with an empty cache asks every

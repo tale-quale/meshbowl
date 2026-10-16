@@ -2,14 +2,15 @@
 # Design: docs/epics/clustering.md, "Settings".
 #
 # `cluster sample` and `cluster label` read the first block and `sample`. The four values
-# in the middle are the owner's, of 2026-10-14 (ADR-191).
+# in the middle are the owner's, of 2026-10-14 (ADR-191). `cluster add` and `cluster build`
+# take every value from this file; no flag replaces one (ADR-193).
 
 version: 1
 
 max_gap_days: 10              # ADR-015: two posts further apart are never compared
 auto_gap_hours: 72            # only a pair inside it merges by similarity alone (ADR-169)
 link_max_posts_per_channel: 2
-max_unanswered_share: 0.02    # over it a build writes nothing (ADR-173)
+max_unanswered_share: 0.02    # ADR-173; read by no command since ADR-193
 
 # Set by the owner after the study (ADR-172), on the two-model trial build (ADR-191).
 t_high: 0.85
@@ -19,18 +20,28 @@ arbiter_stage: dedup_arbiter  # Jev 1.13, a decision model (ADR-186)
 
 # Read only when one decision model is the arbiter, with no middle stage (ADR-182,
 # ADR-190): a probability at this value or over it is a "yes". Above 0 and under 1.
-# `--arbiter-cut` replaces it for a run. With a middle stage it must be null.
+# With a middle stage it must be null.
 arbiter_cut: null
 
 # The two-model arbiter (ADR-186 to ADR-190, docs/epics/two-model-arbiter.md). With
 # `middle_stage` set, `arbiter_stage` is a decision model and its probability decides:
 # at `middle_high` or over it a "yes", at `middle_low` or under it a "no", and in between
 # the chat model of `middle_stage` answers. The zone is checked at every load:
-# 0 < middle_low < middle_high < 1. `--middle-stage`, `--middle-low` and `--middle-high`
-# replace them for a run.
+# 0 < middle_low < middle_high < 1.
 middle_stage: dedup_arbiter_middle   # Qwen3.8 Flash with thinking (ADR-188)
 middle_low: 0.2
 middle_high: 0.8
 
 sample:
   floor: 0.55
+
+# Stories and events (ADR-192 to ADR-197, docs/epics/stories-and-events.md, "Settings").
+# `cluster add` and `cluster build` read these. `max_gap_days` and `max_unanswered_share`
+# no longer apply to them; they stay for `cluster sample` and `cluster study`.
+search_width: 5          # nearest open events a new item looks at, as different stories (ADR-193)
+story_close_days: 90     # a story with no new item for this long, by post time, closes (ADR-195)
+story_floor: null        # set by the owner after the story study (ADR-194)
+story_stage: null        # `story_judge` after the decision; empty = each event is its own story
+merge_stage: null        # the monthly check stays off until its question is measured (ADR-195)
+late_hours: 24           # an item older than the newest settled one by more turns the run into a replay
+failed_runs_limit: 3     # after so many failed runs an item becomes its own story, with a mark
