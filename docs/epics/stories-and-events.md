@@ -14,8 +14,8 @@ monthly check off (see "How step 1 was built"). Two parts wait for their own bra
 bridge merge (ADR-199), which is step 2a of "The order of the work".
 
 **2026-10-17:** step 2a is built and replayed on `canon_v6` (see "How the bridge merge was
-built"). The file `eval/clusters/canon_v6_bridge_2026-10-17.md` waits for the owner's
-reading.
+built"). The owner read the file `eval/clusters/canon_v6_bridge_2026-10-17.md` the same
+day (its part 7); the bridge merge is not changed.
 
 This file replaces three parts of `clustering.md`: "Which items" and "Running it again"
 (a build from nothing, ADR-168), "Joining" (ADR-170), and the rule that the steps of a
@@ -678,6 +678,12 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
   wrong on 21 labelled pairs, against 23 in the trial. $0.0004 and 4 min 36 s, with the
   cache of the trial. Part 6 of `eval/clusters/canon_v6_bridge_2026-10-17.md` reads the
   three merges of the estimate that did not happen.
+- **Read by the owner** the same day, part 7 of that file: 8 of the 9 merges are right;
+  merge 4 is right for the critics of Resident Evil but keeps a release date that the
+  arbiter had joined before the bridge, through an item that holds two news. No merge is a
+  new error. Of the six splits, Google stays split, and Baltika stays two events, as
+  ADR-198 keeps it. The one-post rule (OpenAI's agents) and the chain guard (Meta's
+  glasses) kept two events of one story apart, rightly.
 
 ## The order of the work
 
@@ -690,8 +696,8 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
    the design did not expect. **Done 2026-10-16:** see "The event trial and its reading".
 2a. **The bridge merge** (ADR-199), with tests, then a replay of `canon_v6` and a file for
    the owner: the merges it made, the splits of the trial it repaired, and the labelled
-   pairs it got wrong against the trial. **Built 2026-10-17**; the file waits for the
-   owner's reading.
+   pairs it got wrong against the trial. **Built and read 2026-10-17:** see "How the
+   bridge merge was built".
 3. `cluster sample --round 3`, the new guide in `cluster label`. The owner labels.
 4. The brainstorming of the story prompt, the merge prompt and how the merge question is
    measured (`## Discovered`).

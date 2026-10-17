@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-10-17 — The owner's reading of the bridge replay
+
+Step 2a of "The order of the work" of `docs/epics/stories-and-events.md` is closed. No
+code changed; 1,264 tests, as in the entry below.
+
+- Part 7 of `eval/clusters/canon_v6_bridge_2026-10-17.md`: 8 of the 9 merges are right.
+  Merge 4 keeps one wrong item from before the bridge: an item that holds two news had
+  joined a release date to the critics of Resident Evil in the trial. No merge is a new
+  error. Google stays split; Baltika stays two events, as the owner kept ADR-198. The
+  one-post rule and the chain guard kept two events of one story apart, rightly, for
+  OpenAI's agents and Meta's glasses. Read with throwaway scripts over the stored events,
+  the posts and the vectors; no model was called.
+- `TODO.md`, `## Discovered`: two entries for the owner's brainstorming, tuning the event
+  stage against these cases (phase 5), and the users of the bot as one more check of
+  unclear events (phase 8).
+
 ## 2026-10-17 — The bridge merge, and its replay of `canon_v6`
 
 ADR-199, ADR-200. Step 2a of "The order of the work" of `docs/epics/stories-and-events.md`.

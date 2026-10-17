@@ -2123,3 +2123,40 @@ Search it by keyword and read only the matching item. Never read it whole.
   join against the closest item (Risk 4). Not tuned.
   **Closed 2026-10-16:** the owner read the file; part 8 holds the reading (ADR-198 to
   ADR-200).
+- [x] **[phase 5]** The bridge merge (ADR-199, ADR-200). Step 2a of "The order of the
+  work"; section "Two young events that one item bridges become one".
+  - `clusterer.py`: after every join of an item, by a forward, a free join or the arbiter,
+    the five steps of "The rule": the other candidate events of the item's search, seeds
+    at most `bridge_hours` apart, a partner at `t_low` or more, the one-post rule; the
+    event question with the same pair and cache key, highest similarity first; the guard
+    on the two seeds when they are under `t_low`; the later event, by seed post time and
+    then id, moves into the earlier one with its story; the centroid computed again; no
+    answer stops the run at the item
+  - `configs/clustering.yaml`: `bridge_hours: 24`, read and checked at load as the other
+    keys of "Settings"
+  - the report: the line `bridges:` (questions, events merged, stopped by the guard), and
+    `bridge` among the calls by kind; the dry run counts the bridge questions in its
+    estimate, as it counts the guard
+  - tests: the bridge bullet of "Testing"; settling with asking ahead still equals settling
+    one at a time; a second replay writes the same events and asks no model
+  - then the key check prints `8c8`; `cluster build --schema canon_v6 --dry-run`; an
+    estimate over $2 is reported to the owner and not run; else the replay with
+    `--max-usd` at the estimate plus one half
+  - a throwaway script writes `eval/clusters/canon_v6_bridge_<date>.md`: the report; every
+    merge with the sentences of both events; which of the six splits of part 3 of
+    `canon_v6_events_2026-10-15.md` are repaired; the labelled pairs this replay gets wrong
+    against the replay of 2026-10-15 (its part 5); the calls, the cost and the time. The
+    file is committed; the script is not
+  - stop and report to the owner when the merges differ from part 8 of the trial file in a
+    way the design did not expect; do not tune
+  **Done when:** the four checks of `CLAUDE.md` pass, the file exists, `CHANGELOG.md` has
+  the entry with the test count and says how each part of the file was computed, and the
+  owner has the file. The item then waits for the owner's reading.
+  **Built 2026-10-17:** built and replayed; the four checks pass;
+  `eval/clusters/canon_v6_bridge_2026-10-17.md` is committed. 9 merges, each one of the 12
+  of part 8; three of part 8 did not happen, and part 6 of the file says why.
+  **Read by the owner, 2026-10-17:** 8 of 9 merges right; merge 4 keeps a wrong join from
+  before the bridge; Baltika stays two events (ADR-198 kept); the one-post rule and the
+  guard rightly kept OpenAI's and Meta's two events apart. Part 7 of the file. The tuning
+  the owner asked for is in `## Discovered`.
+

@@ -102,7 +102,7 @@ for all pairs. Live: `kod_ru`, 123 posts over 8 days, 164 items, all with a vect
 - Every model stage is sized for tens of thousands of posts at the lowest cost that keeps accuracy (ADR-189)
 - Set 2026-10-14 (ADR-191): `t_high` 0.85, `t_low` 0.60, Jev 1.13 with Qwen3.8 thinking in 0.2 to 0.8; `canon_v6` has 1,052 clusters
 - Clusters grow and have two levels, story → event → item; a new item searches the nearest open events, no item-by-item table (`docs/epics/stories-and-events.md`, ADR-192 to ADR-197); step 1 built 2026-10-15
-- Event trial read 2026-10-16: a date and its event stay two events (ADR-198); an item that two young events both take merges them (ADR-199); that bridge merge built and replayed 2026-10-17, waits for the owner's reading
+- Event trial read 2026-10-16: a date and its event stay two events (ADR-198); an item that two young events both take merges them (ADR-199); that bridge merge built, replayed and read 2026-10-17
 - Ranker with config-driven weights, replayable without re-crawling; a missing sample: ADR-160; baseline: ADR-162
 
 **Done when:** re-ranking a past week from stored data changes no input, only order.
