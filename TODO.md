@@ -31,6 +31,18 @@ wait for the brainstorming of the story prompt (`## Discovered`).
 
 ## Discovered
 
+- [phase 5] [design] No document lists the commands and tools the owner runs from time to
+  time. The owner asked on 2026-10-17 to build one and write it in the epics, because they
+  will ask about them often: every command or tool that is run time to time should be
+  documented. What exists: `cli.py` has 18 commands in seven groups (`seed-channels`,
+  `sweep`; `corpus capture|load|verify`; `facets seed`; `canon run|export|probe`;
+  `embed run`; `keywords build`; `cluster sample|label|study|add|build|recheck`), each with
+  its `--help` text only. `README.md` shows `alembic upgrade head`, `seed-channels`,
+  `sweep`, `embed run` and the checks; the key check is in `CLAUDE.md`; the other commands
+  are described only inside the epic of their stage (`cluster label` in `clustering.md`
+  and `stories-and-events.md`). On 2026-10-17 the question "how to run `cluster label`"
+  was answered by reading `cli.py` and `clusterer.py`.
+
 - [phase 5] [design] The story prompt and the merge prompt of `stories-and-events.md`
   ("The story question") were drafted on 2026-10-15 from 14 channels and their topics. The
   merge question compares two whole stories and has no way to be measured: the labels are
