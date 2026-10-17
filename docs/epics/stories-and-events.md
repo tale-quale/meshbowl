@@ -15,7 +15,8 @@ bridge merge (ADR-199), which is step 2a of "The order of the work".
 
 **2026-10-17:** step 2a is built and replayed on `canon_v6` (see "How the bridge merge was
 built"). The owner read the file `eval/clusters/canon_v6_bridge_2026-10-17.md` the same
-day (its part 7); the bridge merge is not changed.
+day (its part 7); the bridge merge is not changed. The owner labelled round 3 the same day,
+so step 3 is done.
 
 This file replaces three parts of `clustering.md`: "Which items" and "Running it again"
 (a build from nothing, ADR-168), "Joining" (ADR-170), and the rule that the steps of a
@@ -364,6 +365,10 @@ battery problems are that kind of `n`, and one story.
   `cluster label`, and the guide is shown once, before the first pair of round 3. The
   event study reads the lines of rounds 1 and 2 only, so it reads none of round 3; the
   story study will read the round-3 lines.
+- **Labelled 2026-10-17** by the owner: 139 lines with `round: 3` in `eval/gold/pairs.jsonl`,
+  one per pair of the sample. 4 are `s` and none is `y`: 2 of the 100 fresh pairs and 2 of
+  the 39 `different` pairs (both iPhone 18 on sale in Russia against its missing functions
+  there).
 
 ### The story study
 
@@ -699,6 +704,7 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
    pairs it got wrong against the trial. **Built and read 2026-10-17:** see "How the
    bridge merge was built".
 3. `cluster sample --round 3`, the new guide in `cluster label`. The owner labels.
+   **Labelled 2026-10-17:** see "The labels of round 3".
 4. The brainstorming of the story prompt, the merge prompt and how the merge question is
    measured (`## Discovered`).
 5. The story question, `cluster study --stories`, and the monthly check, built switched

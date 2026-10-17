@@ -2160,3 +2160,21 @@ Search it by keyword and read only the matching item. Never read it whole.
   guard rightly kept OpenAI's and Meta's two events apart. Part 7 of the file. The tuning
   the owner asked for is in `## Discovered`.
 
+- [x] **[phase 5]** Round 3 of labels for the story question (ADR-194). Step 3 of "The
+  order of the work"; section "The labels of round 3".
+  - `cluster sample --round 3`: about 100 pairs of two channels from 0.40 to 0.70 with no
+    labelled pair among them, ordered and short as rounds 1 and 2; then the 39 pairs
+    labelled `different`, again; file `eval/gold/pairs_round3.sample.jsonl`
+  - `cluster label`: for a pair of round 3, the new guide (`y` the same happening, `s` the
+    same story and another event, `n` another story), with the rule and the five examples
+    of ADR-194; a new answer to a pair of an earlier round is a new line with `round: 3`,
+    and the line of the earlier round stays for the event study
+  - tests: the sample, the guide shown for round 3 only, the second line for a pair of an
+    earlier round
+  **Done when:** the four checks pass, the sample file is committed, and `CHANGELOG.md`
+  has the entry. The owner then labels; this item waits for that.
+  **Waits for the owner's labels, 2026-10-15:** built, and the sample is drawn and
+  committed: 100 of 22,554 fresh pairs and the 39 `different` pairs, 139 in all
+  (`## Discovered` has how the 100 spread).
+  **Labelled 2026-10-17:** 139 lines with `round: 3`, one per pair of the sample.
+

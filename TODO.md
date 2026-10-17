@@ -9,27 +9,22 @@ check of `CLAUDE.md` must print `8c8`.
 
 Design for the three items on stories and events: `docs/epics/stories-and-events.md`
 (ADR-192 to ADR-197). Step 2, the event trial, is read (ADR-198 to ADR-200); step 2a, the
-bridge merge, is built and read (2026-10-17). Steps 4 to 6 of its "The order of the work"
-wait for the brainstorming of the story prompt (`## Discovered`).
-
-- [ ] **[phase 5]** Round 3 of labels for the story question (ADR-194). Step 3 of "The
-  order of the work"; section "The labels of round 3".
-  - `cluster sample --round 3`: about 100 pairs of two channels from 0.40 to 0.70 with no
-    labelled pair among them, ordered and short as rounds 1 and 2; then the 39 pairs
-    labelled `different`, again; file `eval/gold/pairs_round3.sample.jsonl`
-  - `cluster label`: for a pair of round 3, the new guide (`y` the same happening, `s` the
-    same story and another event, `n` another story), with the rule and the five examples
-    of ADR-194; a new answer to a pair of an earlier round is a new line with `round: 3`,
-    and the line of the earlier round stays for the event study
-  - tests: the sample, the guide shown for round 3 only, the second line for a pair of an
-    earlier round
-  **Done when:** the four checks pass, the sample file is committed, and `CHANGELOG.md`
-  has the entry. The owner then labels; this item waits for that.
-  **Waits for the owner's labels, 2026-10-15:** built, and the sample is drawn and
-  committed: 100 of 22,554 fresh pairs and the 39 `different` pairs, 139 in all
-  (`## Discovered` has how the 100 spread).
+bridge merge, is built and read (2026-10-17); step 3, round 3 of labels, is labelled
+(2026-10-17). Steps 4 to 6 of its "The order of the work" wait for the brainstorming of the
+story prompt (`## Discovered`).
 
 ## Discovered
+
+- [phase 5] Round 3 holds 4 `s` labels of 139 and no `y` — `eval/gold/pairs.jsonl`,
+  labelled 2026-10-17. 98 of the 100 fresh pairs and 37 of the 39 `different` pairs are
+  `n`. The four `s`: iPhone 18 on sale in Russia against its missing functions there,
+  twice (0.60 and 0.55, both of the 39); flies and nicotine against a fly in a brewery
+  (0.42); the youth festival in Yekaterinburg (0.55). "The story study" of
+  `stories-and-events.md` counts, per candidate, the found ones, and per `story_floor`
+  from 0.40 to 0.60 the `s` labels a floor would lose. With 4 `s` labels, 4 found of 4
+  has a 95% interval of 51% to 100% (`wilson`). The floors lose 0 (0.40), 1 (0.45 and
+  0.50), 2 (0.55) and 3 (0.60) of the 4. The other side has 135 `n` labels: 0 wrong "yes"
+  of 135 is 0% to 2.8%.
 
 - [phase 5] [design] No document lists the commands and tools the owner runs from time to
   time. The owner asked on 2026-10-17 to build one and write it in the epics, because they

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-10-17 — The owner's labels of round 3
+
+Step 3 of "The order of the work" of `docs/epics/stories-and-events.md` is closed. No code
+changed; 1,264 tests, as in the entry below.
+
+- `eval/gold/pairs.jsonl`: 139 lines with `round: 3`, one per pair of
+  `eval/gold/pairs_round3.sample.jsonl`. The lines of rounds 1 and 2 are unchanged.
+- 4 of the 139 are `s`, the same story and another event, and none is `y`. Of the 100 fresh
+  pairs, 2 are `s` (at 0.42 and 0.55). Of the 39 `different` pairs shown again, 2 are `s`:
+  iPhone 18 on sale in Russia against its missing functions there (0.60 and 0.55).
+- `TODO.md`, `## Discovered`: what 4 `s` labels can measure in the story study (phase 5).
+
 ## 2026-10-17 — The owner's reading of the bridge replay
 
 Step 2a of "The order of the work" of `docs/epics/stories-and-events.md` is closed. No
