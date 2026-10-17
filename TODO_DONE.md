@@ -2098,3 +2098,28 @@ Search it by keyword and read only the matching item. Never read it whole.
   live, `uv run alembic check` exits 0, `public` is at `0014`, and `CHANGELOG.md` has the
   entry with the test count.
 
+- [x] **[phase 5]** The event trial on `canon_v6` (ADR-193, ADR-197). Step 2 of "The order
+  of the work".
+  - the DDL of `0014` run by hand in `canon_v6` once, as ADR-174 did; the clusters of
+    ADR-191 are read first and saved to `eval/clusters/canon_v6_adr191.jsonl` (item content
+    hash → cluster), because the replay deletes them
+  - the key check prints `8c8`; `cluster build --schema canon_v6 --dry-run`; an estimate
+    over $2 is reported to the owner and not run; then the replay with `--max-usd` at the
+    estimate plus one half
+  - a throwaway script writes `eval/clusters/canon_v6_events_<date>.md`: the counts of the
+    report; the ADR-191 clusters kept the same, split, and joined, with the sentences of
+    each split and each join; the happenings split into two or more events; the labelled
+    pairs the replay got wrong, against those the build of 2026-10-14 got wrong; the calls,
+    the cost and the time. The file is committed; the script is not
+  - stop and report to the owner when the events differ in a way the design did not
+    expect; do not tune
+  **Done when:** the file exists, `CHANGELOG.md` says how each part was computed, and the
+  owner has the file. This item waits for the owner's reading of the file.
+  **Waits for the owner's reading, 2026-10-15:** the file is
+  `eval/clusters/canon_v6_events_2026-10-15.md`. The owner ran the delete and the DDL by
+  hand; the replay paid $0.0027. 1,005 of 1,052 clusters kept, 6 split, 21 events join two
+  or more clusters; on the labels the replay is wrong on 23 pairs, the build of 2026-10-14
+  on 20. Most joins are a rumour or a leak and its release in one event, made by a free
+  join against the closest item (Risk 4). Not tuned.
+  **Closed 2026-10-16:** the owner read the file; part 8 holds the reading (ADR-198 to
+  ADR-200).

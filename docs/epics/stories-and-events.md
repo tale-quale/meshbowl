@@ -10,6 +10,9 @@ their outcome. Step 1 of "The order of the work" is built: migration `0014`, `cl
 monthly check off (see "How step 1 was built"). Two parts wait for their own brainstorming
 (`TODO.md`, `## Discovered`): the story and merge prompts, and topics that never go quiet.
 
+**2026-10-16:** step 2, the event trial, is read (ADR-198 to ADR-200). It adds one step, the
+bridge merge (ADR-199), which is step 2a of "The order of the work" and not built yet.
+
 This file replaces three parts of `clustering.md`: "Which items" and "Running it again"
 (a build from nothing, ADR-168), "Joining" (ADR-170), and the rule that the steps of a
 story stay apart (ADR-164). The rest of `clustering.md` stays true: what one happening is,
@@ -158,7 +161,9 @@ question said "no" to that event: a "no" means another happening, not another st
 An event stays open as long as its story is open. There is no limit by days inside an
 event: the arbiter sees the dates (ADR-195).
 
-After a join, the event's centroid and the story's last post time are updated.
+After a join, the event's centroid and the story's last post time are updated. Then the
+bridge merge can join the item's event with another young event the item also belongs to
+(ADR-199, "Two young events that one item bridges become one").
 
 ### An item with no answer
 
@@ -401,7 +406,7 @@ collects dead entries, which lower its recall until a vacuum removes them. Autov
 run on `clusters`. Phase 9 sets its schedule and watches the size of the index.
 
 An event number now survives a run: `cluster add` adds and never renumbers. Only a replay
-makes new numbers. The point of `PLAN.md`, "Cluster numbers change at every build", is so
+makes new numbers, and a bridge merge deletes the number of its later event (ADR-199). The point of `PLAN.md`, "Cluster numbers change at every build", is so
 narrowed to replays.
 
 **A scratch schema.** Alembic migrates `public` only. `cluster add` and `cluster build`
@@ -456,16 +461,17 @@ meshbowl cluster recheck --schema NAME --month YYYY-MM [--max-usd X]
   empty it refuses with one line, and `cluster add` and `cluster build` skip the check.
 - **`--dry-run`** asks no model. It prints how many items it would settle, how many have a
   candidate in the arbiter range, and an estimate from the measured cost per call; the guard,
-  story and merge questions come on top, and the line says so.
+  bridge, story and merge questions come on top, and the line says so.
 
 ### The report
 
 ```
 items: 214 settled, 0 without a vector; stopped at none
 events: 31 joined free (vector), 2 by forward, 58 by the arbiter (zone 0.20 to 0.80; second model: 16 in the middle, 0 after a failed first call), 3 stopped by the guard
+bridges: 9 questions, 2 events merged, 1 stopped by the guard
 stories: 12 new events in an existing story, 109 new stories; 4 stories closed
 monthly check 2026-10: 140 stories looked at, 6 merges, 2 reopened
-model calls: 151 for $0.0193 (event 96, guard 3, story 47, merge 5), 12 asked ahead and not needed
+model calls: 151 for $0.0193 (event 96, guard 3, bridge 10, story 47, merge 5), 12 asked ahead and not needed
 time: 2 min 10 s
 ```
 
@@ -481,6 +487,7 @@ story_stage: null        # `story_judge` after the decision; empty = each event 
 merge_stage: null        # the monthly check stays off until its question is measured (ADR-195)
 late_hours: 24           # an item older than the newest settled one by more turns the run into a replay
 failed_runs_limit: 3     # after so many failed runs an item becomes its own story, with a mark
+bridge_hours: 24         # two events whose seeds are at most this far apart can be bridged (ADR-199)
 ```
 
 `max_gap_days` and `max_unanswered_share` no longer apply to the build; they stay for
@@ -521,6 +528,133 @@ What the design left to the build:
 - `configs/clustering.yaml` has seven keys of "Settings", with `failed_runs_limit`.
   `story_stage` and `merge_stage` set are refused with one line: neither stage is built.
 
+## The event trial and its reading (ADR-198 to ADR-200)
+
+Step 2 of "The order of the work". The replay of 2026-10-15 is in
+`eval/clusters/canon_v6_events_2026-10-15.md`, and part 8 of that file holds this reading.
+The owner read it on 2026-10-15 and 2026-10-16. The event question, its prompt and its
+values do not change. One step is added: the bridge merge (ADR-199).
+
+**What the replay did.** 1,005 of the 1,052 clusters of ADR-191 were kept the same, 6 were
+split, and 21 events join two or more of them. "Kept the same" means the same as ADR-191,
+not right: both builds make some of the same errors, and only the labels count them. On
+the labels of rounds 1 and 2 the replay is wrong on 23 pairs, the build of 2026-10-14 on
+20. Of the 4 pairs only the replay gets wrong, 2 are splits (Resident Evil's premiere,
+Google) and 2 are step joins (Yandex, Kanye West). The replay paid $0.0027 and took
+5 min 50 s.
+
+**The causes of the six splits**, read from the cache with no model call:
+
+- Four: the first two reports of the happening are just under `t_low`, so they are never
+  compared, and each starts an event. The Chinese ship (0.54), the Resident Evil reviews
+  (0.59), the Resident Evil premiere moved to 26 September (0.59), the Opus 5.5 animation
+  (0.595). Later reports join one event or the other.
+- Baltika: the arbiter said "no" to "will release on 18 September" against "released".
+- Google: the arbiter said "yes" to the partner, and the chain guard asked against the
+  event's seed, at 0.575: Jev 0.47, Qwen3.8 "no".
+
+**The 21 joins.** About 15 repair a happening the build of 2026-10-14 had split: iOS 27,
+Valve Steam Frame, Discord, Oracle, the Gollum photos and others. About 5 put two steps of
+one story into one event: the Opus 5.5 rumour and its release, GPT-6 Sol "seen at some
+users" and its release, Kanye West's "no application" and "gone from the site", Yandex's
+weights and a later benchmark, the Steel Ball Run date and its new opening. One is unclear
+(OpenAI's six reports). The step joins come from a free join or an arbiter "yes" against the
+closest member (Risk 4). The build of 2026-10-14 made most of the same errors.
+
+### A date and its event stay two happenings (ADR-198)
+
+The arbiter prompt and ADR-164 stay as they are: an announced date, a plan, a rumour or a
+leak is another happening than the event itself, so they are two events. Joining them for
+the reader is the work of the story question, which is not built yet.
+
+- **The labels, counted.** A rumour against its release: 6 `story`, 0 `same`. A date
+  against its event: 4 `story`, 3 `same`, and 2 borderline `same` (a teaser hint against an
+  announcement). So the labels are clear for rumours and split for dates. The owner kept the
+  rule for both: it keeps the arbiter as measured, and dates are a few pairs either way.
+- **Works as it should.** "Resident Evil comes out in Russia on 3 October", "moved to 26
+  September" and "came out in Russia" are three events, and each counts its own channels.
+  Once the story question puts them into one story, the digest shows one entry: the
+  strongest of the three leads, which may be the date and not the release (ADR-196).
+- **Mistakes it keeps.**
+  - Until the story question is built, every event is its own story. Baltika's
+    announcement and its release are two digest entries.
+  - The story question runs only for an item that no event took (step 4). Its only number
+    so far is weak: Jev found 24 of 38 `story` pairs, with a question that defined a story
+    otherwise (ADR-181). With "when unsure, false", about 1 in 3 such pairs may stay two
+    entries. The story study measures it again.
+  - The rule holds only where the arbiter decides. A free join reads vectors, and in the
+    labels 6 of the 38 `story` pairs are at 0.85 or more. That shows steps at such
+    similarity exist; how often they come in real news is not measured. So `technomotel`'s
+    Baltika item, "announced ... released in collaboration", sits in the announcement
+    event. And once one Opus 5.5 release joined the rumour's event, the later releases
+    found it as their closest member and joined too: that event's seed is the rumour.
+- **Labels that disagree with the rule.** Five `same` labels of rounds 1 and 2 pair a date,
+  a plan or a teaser with the event: Resident Evil "starts in Russia" against "premiere
+  moved to 26 September"; Steel Ball Run "new episode out" against "comes out 25
+  September"; the two Burger King give-away items; and the two Minecraft pairs of a teaser
+  hint against the Sift announcement. All five are wrong in both builds, so they do not
+  change the gap between them. How they are shown to the owner again is settled with the
+  round 3 sample (`TODO.md`, `## Discovered`).
+
+### Two young events that one item bridges become one (ADR-199)
+
+A happening whose first two reports are just under `t_low` starts two events, and each
+counts only its own channels. A later report often belongs to both. The bridge merge uses
+that report.
+
+**The rule.** After an item joins an event, by a forward, a free join or the arbiter:
+
+1. Take the other candidate events of the item's search (step 2). Keep those whose seed was
+   published at most `bridge_hours`, 24, before or after the seed of the item's event, and
+   whose closest item to the new item is at `t_low` or more. Skip an event when the merge
+   would put two items of one post into one event.
+2. Ask the arbiter about the new item and that closest item: the same pair, prompt and
+   cache key as the event question. The events are taken by that similarity, highest
+   first.
+3. On a "yes", the guard: when the two seeds are under `t_low` to each other, the arbiter
+   also answers seed against seed. A "no" there, and no merge.
+4. A merge moves the later event, by its seed's post time and then its id, into the
+   earlier one. Its items keep their `join_reason`; the centroid is computed again; the
+   later event's row is deleted. When the two events are in two stories, the later story's
+   events move into the earlier story, which takes the later last post time, and the later
+   story's row is deleted.
+5. Several events can pass; each is checked against the event as it is after the merges
+   before.
+
+A missing answer stops the run at the item, as every question does ("An item with no
+answer"). A replay asks the same questions and gets the same saved answers. Questions may
+be asked ahead under the same rule: the result must equal settling one at a time.
+
+**Measured on `canon_v6`**, from the cache, with no model call, in one pass over the
+replay's events. It is an estimate: in a real run a merge changes what later items see.
+
+| Form | More questions | Merges |
+|---|---|---|
+| Within 24 hours | 158, about 0.1 per item | 12 |
+| No time limit | 577, about 0.37 per item | 14, with long chains such as 14 Kanye West items |
+
+Of the 12 merges within 24 hours, 5 join the parts of the splits above; Google's would not
+happen, because its seeds fail the guard. Of the 7 others, read by hand: 4 look right (GPT-6
+Astra, which the owner labelled `same`; Redmi Note 17; OpenAI's agents in US government
+sites; the fly brain in a robot), and 3 are doubtful (Windows KB5124008 problems against
+Microsoft's confirmation; Roskomnadzor's order against the MikroTik hacking; Meta's two
+glasses of one Connect show). The 4 good ones are splits the build of 2026-10-14 made too.
+So early splits are about 8 of 1,050 happenings, not 4, and the bridge repairs most of them.
+
+**Cost at full scale.** About 0.1 more event question per item: about 110,000 Jev calls a
+month, about $4, and about 31,000 more for Qwen3.8 thinking, about $12. About **$12 to $20
+a month**, and about **1.5 to 2 hours a day** more of the thinking model, on top of the 5
+to 9 hours of "Cost and time at scale". The guard questions come on top; they are few.
+
+- **Works as it should.** The Opus 5.5 animation, two events of 2 channels, becomes one of
+  4 channels. The Kanye West chain does not grow, because its events started days apart.
+- **Mistakes it makes.** Up to 3 doubtful merges per 1,050 happenings on `canon_v6`, each
+  behind an arbiter "yes" on a pair. A split whose events started more than 24 hours apart,
+  or whose seeds fail the guard (Google), stays split. A merge deletes the later event's
+  number, so "an event number survives a run" holds except there.
+- **Measure again** when the corpus has 100 or more channels, with `search_width`: more
+  channels post more first reports in the first minutes.
+
 ## The order of the work
 
 1. Migration `0014`, the tables, `cluster add`, `cluster build` as a replay, closing, and
@@ -529,7 +663,10 @@ What the design left to the build:
    Compare its events with the 1,052 clusters of ADR-191: the same, split, joined. Count
    the happenings split into two or more events, because each part counts only its own
    channels for the ranker. Stop and report to the owner when the events differ in a way
-   the design did not expect.
+   the design did not expect. **Done 2026-10-16:** see "The event trial and its reading".
+2a. **The bridge merge** (ADR-199), with tests, then a replay of `canon_v6` and a file for
+   the owner: the merges it made, the splits of the trial it repaired, and the labelled
+   pairs it got wrong against the trial.
 3. `cluster sample --round 3`, the new guide in `cluster label`. The owner labels.
 4. The brainstorming of the story prompt, the merge prompt and how the merge question is
    measured (`## Discovered`).
@@ -550,6 +687,8 @@ A million posts a month is about 1.1 million items. Rough, from `canon_v6`:
   300 of those join free. So about 0.3 to 0.5 checks per item: 330,000 to 550,000 Jev calls
   a month, about $13 to $21, plus 28% of them for Qwen3.8 thinking, about $35 to $59. About
   **$50 to $80 a month**.
+- **Bridge merge.** About 0.1 more event question per item: about **$12 to $20 a month**,
+  and 1.5 to 2 hours a day more of the thinking model (ADR-199).
 - **Story checks.** Not measured. At 0.2 to 0.4 per item: about $9 to $18 a month with Jev,
   or about $84 to $170 with Qwen3.8 thinking. The study decides.
 - **Monthly check.** One merge question per new story near an older one; small next to the
@@ -591,6 +730,11 @@ Every test uses vectors made by hand and fake providers.
 - the search covers `search_width` different stories, not events
 - free joins come before arbiter joins over all candidates; the guard checks arbiter joins
   only
+- the bridge merge: after a forward, a free join and an arbiter join; only events whose
+  seeds are at most `bridge_hours` apart and with a partner at `t_low` or more; a "no", and a
+  "yes" whose seeds fail the guard, merge nothing; the later event moves into the earlier
+  one, with its story; the one-post rule holds; several events can merge; no answer stops
+  the run at the item
 - the monthly check: off with `merge_stage` empty, `cluster recheck` refuses; a merged
   story takes the later last post time and reopens only within `story_close_days`
 - stories over time: closing by post time; a closed story is not searched; the monthly check
@@ -620,12 +764,15 @@ Every test uses vectors made by hand and fake providers.
 4. **Old labels and a new meaning.** The event thresholds and the arbiter were measured on
    pairs of items, and the event question still asks pairs of items. But a free join now
    reads the closest member only, not every pair; the event trial (step 2) shows what that
-   changes.
+   changes. It showed about 5 of 21 new joins putting two steps of one story into one event,
+   mostly errors the build of 2026-10-14 also made (ADR-198).
 5. **Memory and time at full scale**, above.
 6. **A happening split early stays split.** Two events of one happening each count only
    their own channels, so it can rank lower than a smaller happening that did not split.
    One digest entry per story hides the double line, not the weaker score. The event trial
-   counts how often this happens; merging events is out of scope.
+   found about 8 of 1,050 happenings on `canon_v6` split this way. The bridge merge
+   (ADR-199) repairs most of them; a split whose events started more than 24 hours apart, or
+   whose seeds fail the guard, stays split.
 7. **A wrong merge has no exit.** A replay asks the same question and gets the same saved
    answer. Only a new model or prompt, or a later admin tool (phase 8), undoes it. That is
    why the monthly check is built switched off.
@@ -647,7 +794,8 @@ the clusters of `canon_v6`; parts 1 and 9 of `eval/clusters/canon_v6_2026-10-14.
 ## Out of scope
 
 The ranker formula. The digest (phase 6) and the story button (phase 8). Schedules
-(phase 9). Merging two events of one story. Resolving names. The final story and merge
+(phase 9). Merging two events of one story; the bridge merge joins two events of one
+happening only (ADR-199). Resolving names. The final story and merge
 prompts, and how the merge question is measured. A forced close of topics that never go
 quiet. A manual split of a wrong merge (phase 8). A change of the embedder or of the event
 arbiter. `cluster sample` and `cluster study` still compare every pair in memory: they read

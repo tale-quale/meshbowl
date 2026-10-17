@@ -321,3 +321,26 @@ event each.
 
 Across all six cuts the arbiter said "yes" to every pair it was asked, except the Baltika
 pair.
+
+## 8. The owner's reading, 2026-10-16
+
+Read with throwaway scripts over the replay's events and the cache; no model was called.
+The decisions are ADR-198 to ADR-200 in `docs/epics/decision-log.md`; the design is
+`docs/epics/stories-and-events.md`, "The event trial and its reading".
+
+- **The fourth split** (Opus 5.5 animation): its two seeds are at 0.595, under `t_low`; the
+  same cause as three others. **Google**: confirmed, the chain guard. The `whackdoor` item
+  got "yes" against the `provod` partner (Jev 0.92); against the seed, at 0.575, Jev said
+  0.47 and Qwen3.8 "no".
+- **Part 4, the 21 joins:** about 15 repair a happening the build of 2026-10-14 had split;
+  about 5 put two steps of one story into one event (Opus 5.5 rumour and release, GPT-6
+  Sol, Kanye West, Yandex, Steel Ball Run); one is unclear (OpenAI's six reports).
+- **Part 5:** of the 4 pairs only the replay gets wrong, 2 are splits and 2 step joins. The
+  `same` labels that pair a date or a teaser with its event (5) are all wrong in both builds.
+- **The labels on steps, counted:** a rumour against its release, 6 `story` and 0 `same`;
+  a date against its event, 4 `story`, 3 `same` and 2 borderline `same`.
+- **A date and its event stay two happenings** (ADR-198).
+- **The bridge merge** (ADR-199), measured over the replay's events: within 24 hours, 158
+  more questions and 12 merges (5 join the parts of splits of part 3, Google's blocked by the
+  guard; 4 more look right; 3 doubtful); with no time limit, 577 more questions and 14
+  merges, with long chains. The owner chose the 24-hour form.

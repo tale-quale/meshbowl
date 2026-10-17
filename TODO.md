@@ -8,32 +8,39 @@ arbiter: `docs/epics/two-model-arbiter.md`. Before any command that calls a mode
 check of `CLAUDE.md` must print `8c8`.
 
 Design for the three items on stories and events: `docs/epics/stories-and-events.md`
-(ADR-192 to ADR-197). Steps 4 to 6 of its "The order of the work" wait for the
+(ADR-192 to ADR-197). Step 2, the event trial, is read (ADR-198 to ADR-200); step 2a, the
+bridge merge, is ready. Steps 4 to 6 of its "The order of the work" wait for the
 brainstorming of the story prompt (`## Discovered`).
 
-- [ ] **[phase 5]** The event trial on `canon_v6` (ADR-193, ADR-197). Step 2 of "The order
-  of the work".
-  - the DDL of `0014` run by hand in `canon_v6` once, as ADR-174 did; the clusters of
-    ADR-191 are read first and saved to `eval/clusters/canon_v6_adr191.jsonl` (item content
-    hash → cluster), because the replay deletes them
-  - the key check prints `8c8`; `cluster build --schema canon_v6 --dry-run`; an estimate
-    over $2 is reported to the owner and not run; then the replay with `--max-usd` at the
-    estimate plus one half
-  - a throwaway script writes `eval/clusters/canon_v6_events_<date>.md`: the counts of the
-    report; the ADR-191 clusters kept the same, split, and joined, with the sentences of
-    each split and each join; the happenings split into two or more events; the labelled
-    pairs the replay got wrong, against those the build of 2026-10-14 got wrong; the calls,
-    the cost and the time. The file is committed; the script is not
-  - stop and report to the owner when the events differ in a way the design did not
-    expect; do not tune
-  **Done when:** the file exists, `CHANGELOG.md` says how each part was computed, and the
-  owner has the file. This item waits for the owner's reading of the file.
-  **Waits for the owner's reading, 2026-10-15:** the file is
-  `eval/clusters/canon_v6_events_2026-10-15.md`. The owner ran the delete and the DDL by
-  hand; the replay paid $0.0027. 1,005 of 1,052 clusters kept, 6 split, 21 events join two
-  or more clusters; on the labels the replay is wrong on 23 pairs, the build of 2026-10-14
-  on 20. Most joins are a rumour or a leak and its release in one event, made by a free
-  join against the closest item (Risk 4). Not tuned.
+- [ ] **[phase 5]** The bridge merge (ADR-199, ADR-200). Step 2a of "The order of the
+  work"; section "Two young events that one item bridges become one".
+  - `clusterer.py`: after every join of an item, by a forward, a free join or the arbiter,
+    the five steps of "The rule": the other candidate events of the item's search, seeds
+    at most `bridge_hours` apart, a partner at `t_low` or more, the one-post rule; the
+    event question with the same pair and cache key, highest similarity first; the guard
+    on the two seeds when they are under `t_low`; the later event, by seed post time and
+    then id, moves into the earlier one with its story; the centroid computed again; no
+    answer stops the run at the item
+  - `configs/clustering.yaml`: `bridge_hours: 24`, read and checked at load as the other
+    keys of "Settings"
+  - the report: the line `bridges:` (questions, events merged, stopped by the guard), and
+    `bridge` among the calls by kind; the dry run counts the bridge questions in its
+    estimate, as it counts the guard
+  - tests: the bridge bullet of "Testing"; settling with asking ahead still equals settling
+    one at a time; a second replay writes the same events and asks no model
+  - then the key check prints `8c8`; `cluster build --schema canon_v6 --dry-run`; an
+    estimate over $2 is reported to the owner and not run; else the replay with
+    `--max-usd` at the estimate plus one half
+  - a throwaway script writes `eval/clusters/canon_v6_bridge_<date>.md`: the report; every
+    merge with the sentences of both events; which of the six splits of part 3 of
+    `canon_v6_events_2026-10-15.md` are repaired; the labelled pairs this replay gets wrong
+    against the replay of 2026-10-15 (its part 5); the calls, the cost and the time. The
+    file is committed; the script is not
+  - stop and report to the owner when the merges differ from part 8 of the trial file in a
+    way the design did not expect; do not tune
+  **Done when:** the four checks of `CLAUDE.md` pass, the file exists, `CHANGELOG.md` has
+  the entry with the test count and says how each part of the file was computed, and the
+  owner has the file. The item then waits for the owner's reading.
 
 - [ ] **[phase 5]** Round 3 of labels for the story question (ADR-194). Step 3 of "The
   order of the work"; section "The labels of round 3".
@@ -53,31 +60,6 @@ brainstorming of the story prompt (`## Discovered`).
   (`## Discovered` has how the 100 spread).
 
 ## Discovered
-
-- [phase 5] [design] The owner's reading of the event trial and of the round 3 sample,
-  started 2026-10-15, to go on in a brainstorming session. What is left to check by hand:
-  1. `eval/clusters/canon_v6_events_2026-10-15.md`, part 3, the splits: read. The owner
-     judged five of six as one event each. Part 7 holds their causes from the cache: early
-     reports under `t_low` never compared (3), the arbiter's "no" for a date against the
-     release (Baltika), most likely the chain guard (Google). Open: the fourth split of 4
-     items, not judged and its cause not read; the Google cause, not confirmed.
-  2. Part 4, the 21 events that join two or more clusters of ADR-191: not read. Most put a
-     rumour or a leak and its release into one event, by a free join against the closest
-     item (Risk 4), e.g. "Claude Opus 5.5 may be released today" with the release.
-  3. Part 5, the labelled pairs: not read. The replay is wrong on 23, the build of
-     2026-10-14 on 20; four are wrong in the replay only, one in that build only.
-  4. Part 1 and 6, the report, the cost and the time: not read. See also the entry on 0.17 s
-     of database work per item, below.
-  5. Whether a date and the event itself, or a plan and its release, are one happening:
-     the arbiter prompt and ADR-164 say two, the owner read Baltika and the Resident Evil
-     premiere as one.
-  6. Whether a split early must stay split (Risk 6, merging events out of scope): three of
-     the six splits are two early reports just under 0.60.
-  7. The round 3 sample, before any label: keep it, or draw it again with the same number of
-     pairs per band of 0.05 (see the entry on how the 100 pairs spread, below). A sample
-     file is never overwritten, so a new draw needs the file deleted first.
-  8. The other new entries of 2026-10-15 below: the HNSW search that is approximate, the
-     study line that counts the old table, the event study that reads no round 3 label.
 
 - [phase 5] [design] The story prompt and the merge prompt of `stories-and-events.md`
   ("The story question") were drafted on 2026-10-15 from 14 channels and their topics. The
@@ -170,6 +152,10 @@ brainstorming of the story prompt (`## Discovered`).
   2026-10-15 as one stratum. By band: 0.40 68, 0.45 16, 0.50 11, 0.55 3, 0.60 0, 0.65 2.
   So 5 pairs are at 0.55 or more, where the floors of the story study from 0.55 to 0.60
   are told apart. The file is not labelled yet; a sample file is never overwritten.
+  ADR-198 names five `same` labels of rounds 1 and 2 to show the owner again: Resident
+  Evil "starts in Russia" against "premiere moved to 26 September"; Steel Ball Run "new
+  episode out" against "comes out 25 September"; the Burger King give-away pair; two
+  Minecraft pairs of a teaser hint against the Sift announcement.
 
 - [phase 5] `cluster build` over `canon_v6` took 5 min 50 s, of which 1 min 27 s asking
   the models: about 0.17 s per item of database work for the search and the writes, where
