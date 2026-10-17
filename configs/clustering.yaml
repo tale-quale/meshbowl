@@ -45,3 +45,4 @@ story_stage: null        # `story_judge` after the decision; empty = each event 
 merge_stage: null        # the monthly check stays off until its question is measured (ADR-195)
 late_hours: 24           # an item older than the newest settled one by more turns the run into a replay
 failed_runs_limit: 3     # after so many failed runs an item becomes its own story, with a mark
+bridge_hours: 24         # two events whose seeds are at most this far apart can be bridged (ADR-199)

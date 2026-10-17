@@ -1264,6 +1264,10 @@ def _print_cluster_run(report: ClusterReport) -> None:
         f"{report.guard_stopped} stopped by the guard"
     )
     print(
+        f"bridges: {report.bridge_questions} questions, {report.bridge_merged} events merged, "
+        f"{report.bridge_guard_stopped} stopped by the guard"
+    )
+    print(
         f"stories: {report.new_events_in_story} new events in an existing story, "
         f"{report.new_stories} new stories; {report.closed} stories closed"
     )
@@ -1359,8 +1363,9 @@ def _print_cluster_dry_run(report: ClusterReport) -> None:
             print(f"{report.middle_stage} thinks, and its thinking tokens are not in this estimate")
     print(f"estimated cost: ${report.estimate_usd:.4f}")
     print(
-        'an answer the cache does not hold was taken as "no": the guard questions a "yes" '
-        "would bring come on top; the story and merge questions are off"
+        'an answer the cache does not hold was taken as "no": the bridge questions after the '
+        'joins it found are counted; the guard questions a "yes" would bring, and the bridge '
+        "questions of a join it would bring, come on top; the story and merge questions are off"
     )
 
 

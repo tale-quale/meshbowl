@@ -1,5 +1,50 @@
 # Changelog
 
+## 2026-10-17 — The bridge merge, and its replay of `canon_v6`
+
+ADR-199, ADR-200. Step 2a of "The order of the work" of `docs/epics/stories-and-events.md`.
+It waits for the owner's reading of the file now.
+
+- `clusterer.py`: after an item joins an event by a forward, a free join or the arbiter, the
+  other candidate events of its search are bridged by the five steps of "The rule": seeds
+  at most `bridge_hours` apart, a closest item at `t_low` or more, the one-post rule, the
+  event question with the same pair and cache key, highest similarity first, and the guard
+  on the two seeds under `t_low`. The later event, by seed post time and then id, moves
+  into the earlier one with its story; the centroid is computed again; the later rows are
+  deleted. The questions are asked before the join is written, so no answer stops the run
+  at the item and leaves no row of it. What the design left to the build is in the epic,
+  "How the bridge merge was built".
+- `configs/clustering.yaml`: `bridge_hours: 24`, read at load; a file without it fails.
+- The report: the line `bridges:` (questions, events merged, stopped by the guard), and
+  `bridge` among the calls by kind. The dry run counts the bridge questions after the
+  joins it finds, and its note says so.
+- Tests: 20 new in `tests/test_stories.py` (the bridge bullet of "Testing", asking ahead,
+  a second replay, the dry run) and the config tests. Three older tests of the steps had
+  their two events start 1 hour apart, so the new rule bridged them; their seeds are now 30
+  hours apart, and each still tests its own rule. 1,264 tests pass.
+- The key check printed `8c8`. `cluster build --schema canon_v6 --dry-run` estimated
+  $0.0004, with 926 first answers in the cache and 2 to ask. The replay ran with
+  `--max-usd 0.0006`, with `PYTHONUTF8=1`: 1,566 items settled in 1,027 events, 58 bridge
+  questions, 9 events merged, 0 stopped by the guard; 3 calls for $0.0004 (billed
+  $0.0004), 1,165 answers from the cache; 4 min 36 s. Exit code 0.
+- `eval/clusters/canon_v6_bridge_2026-10-17.md`, written by a throwaway script that is not
+  committed. Part 1 is the printed report. Part 2 lists each merge with both events as
+  they were at that moment: the script replays the cache once more as a dry run, which
+  asks no model and writes nothing, and records each merge; the stored replay has the same
+  9 merges, counted as events with two or more seeds. Part 3 takes each split cluster of
+  part 3 of the trial file, finds its items by channel and sentence, and calls it repaired
+  when they are all in one event now. Part 4 counts the labelled pairs this replay gets
+  wrong by the rule of part 5 of the trial file, and compares them by sentences with the
+  lists of that part. Part 5 sums `llm_calls` of `canon_v6` from the start of the run.
+  Part 6 reads the three merges part 8 of the trial expected and this replay did not make,
+  with a dry run that prints the bridge candidates of chosen items, and the cache.
+- Result: 9 merges, each one of the 12 of part 8; 4 of the 6 splits of the trial repaired
+  (Baltika and Google stay split); wrong on 21 labelled pairs against 23 in the trial (2
+  `same` pairs repaired, none made wrong). Not made: Google (its partner is at 0.598, under
+  `t_low`), OpenAI's agents on US government sites (two items of one post), Meta's two
+  glasses (the chain guard kept the item out of the Ray-Ban event, and no later item took
+  both events).
+
 ## 2026-10-15 — The event trial on `canon_v6`, and the sample of round 3
 
 ADR-193, ADR-194, ADR-197. Steps 2 and 3 of "The order of the work" of

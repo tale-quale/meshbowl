@@ -234,6 +234,8 @@ def test_the_committed_config_holds_the_settings_of_the_design() -> None:
     assert (config.search_width, config.story_close_days, config.late_hours) == (5, 90, 24)
     assert (config.story_floor, config.story_stage, config.merge_stage) == (None, None, None)
     assert config.failed_runs_limit == 3
+    # The bridge merge (ADR-199).
+    assert config.bridge == timedelta(hours=24)
 
 
 def test_the_four_values_of_the_owner_are_read_when_they_are_set(tmp_path: Path) -> None:
@@ -245,7 +247,8 @@ def test_the_four_values_of_the_owner_are_read_when_they_are_set(tmp_path: Path)
         "middle_stage: dedup_arbiter_middle\nmiddle_low: 0.3\nmiddle_high: 0.7\n"
         "sample:\n  floor: 0.6\n"
         "search_width: 7\nstory_close_days: 60\nstory_floor: 0.45\nstory_stage: story_judge\n"
-        "merge_stage: merge_judge\nlate_hours: 12\nfailed_runs_limit: 2\n",
+        "merge_stage: merge_judge\nlate_hours: 12\nfailed_runs_limit: 2\n"
+        "bridge_hours: 36\n",
         encoding="utf-8",
     )
 
@@ -269,6 +272,7 @@ def test_the_four_values_of_the_owner_are_read_when_they_are_set(tmp_path: Path)
     assert config.failed_runs_limit == 2
     assert config.story_close == timedelta(days=60)
     assert config.late == timedelta(hours=12)
+    assert config.bridge == timedelta(hours=36)
 
 
 @pytest.mark.parametrize("cut", ["0", "1", "1.5"])
@@ -319,6 +323,7 @@ def test_a_zone_that_is_not_inside_0_and_1_in_order_fails_at_every_load(
         "merge_stage",
         "late_hours",
         "failed_runs_limit",
+        "bridge_hours",
     ],
 )
 def test_a_config_that_lacks_a_setting_fails_at_load(tmp_path: Path, missing: str) -> None:
@@ -343,6 +348,7 @@ def test_a_config_that_lacks_a_setting_fails_at_load(tmp_path: Path, missing: st
         "merge_stage": "merge_stage: null",
         "late_hours": "late_hours: 24",
         "failed_runs_limit": "failed_runs_limit: 3",
+        "bridge_hours": "bridge_hours: 24",
     }
     del lines[missing]
     path = tmp_path / "clustering.yaml"

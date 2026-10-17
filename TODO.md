@@ -9,7 +9,7 @@ check of `CLAUDE.md` must print `8c8`.
 
 Design for the three items on stories and events: `docs/epics/stories-and-events.md`
 (ADR-192 to ADR-197). Step 2, the event trial, is read (ADR-198 to ADR-200); step 2a, the
-bridge merge, is ready. Steps 4 to 6 of its "The order of the work" wait for the
+bridge merge, is built and waits for the owner's reading. Steps 4 to 6 of its "The order of the work" wait for the
 brainstorming of the story prompt (`## Discovered`).
 
 - [ ] **[phase 5]** The bridge merge (ADR-199, ADR-200). Step 2a of "The order of the
@@ -41,6 +41,9 @@ brainstorming of the story prompt (`## Discovered`).
   **Done when:** the four checks of `CLAUDE.md` pass, the file exists, `CHANGELOG.md` has
   the entry with the test count and says how each part of the file was computed, and the
   owner has the file. The item then waits for the owner's reading.
+  **Waits for the owner's reading, 2026-10-17:** built and replayed; the four checks pass;
+  `eval/clusters/canon_v6_bridge_2026-10-17.md` is committed. 9 merges, each one of the 12
+  of part 8; three of part 8 did not happen, and part 6 of the file says why.
 
 - [ ] **[phase 5]** Round 3 of labels for the story question (ADR-194). Step 3 of "The
   order of the work"; section "The labels of round 3".

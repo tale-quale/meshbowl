@@ -213,6 +213,9 @@ class ClusteringConfig:
     late_hours: int = 24
     #: After so many failed runs an item becomes its own story, with a mark (ADR-197).
     failed_runs_limit: int = 3
+    #: Two events whose seeds are at most this far apart can be bridged by an item that
+    #: both take (ADR-199).
+    bridge_hours: int = 24
 
     @classmethod
     def load(cls, path: Path | None = None) -> ClusteringConfig:
@@ -247,6 +250,7 @@ class ClusteringConfig:
                 merge_stage=optional("merge_stage", str),
                 late_hours=int(raw["late_hours"]),
                 failed_runs_limit=int(raw["failed_runs_limit"]),
+                bridge_hours=int(raw["bridge_hours"]),
             )
         except (KeyError, TypeError) as exc:
             raise ValueError(f"configs/clustering.yaml lacks a setting: {exc}") from exc
@@ -268,6 +272,10 @@ class ClusteringConfig:
     @property
     def late(self) -> timedelta:
         return timedelta(hours=self.late_hours)
+
+    @property
+    def bridge(self) -> timedelta:
+        return timedelta(hours=self.bridge_hours)
 
 
 # ------------------------------------------------------------------------------- rows
@@ -1552,7 +1560,9 @@ CHUNK_ITEMS = 32
 #: Why a question was asked, as the report counts its calls.
 EVENT_QUESTION = "event"
 GUARD_QUESTION = "guard"
-QUESTION_KINDS = (EVENT_QUESTION, GUARD_QUESTION)
+#: The bridge merge asks the event question and, for its guard, seed against seed (ADR-199).
+BRIDGE_QUESTION = "bridge"
+QUESTION_KINDS = (EVENT_QUESTION, GUARD_QUESTION, BRIDGE_QUESTION)
 
 #: Why a run stopped at an item.
 STOP_FAILED = "a needed call has no answer"
@@ -1662,6 +1672,11 @@ class ClusterReport:
     arbiter: int = 0
     link: int = 0
     guard_stopped: int = 0
+    #: The bridge merge (ADR-199): the event questions it put, the events it merged into
+    #: another, and the "yes" answers its guard on the two seeds stopped.
+    bridge_questions: int = 0
+    bridge_merged: int = 0
+    bridge_guard_stopped: int = 0
     #: Items with a candidate in the arbiter range.
     with_candidate: int = 0
     new_events_in_story: int = 0
@@ -2231,7 +2246,10 @@ class ClusterRun:
         forward = await self._forward_target(item)
         if forward is not None:
             event, similarity = forward
-            await self._join(event, item, "forward", similarity)
+            bridged = await self._bridges(item, event, await self._candidates(item))
+            if isinstance(bridged, Answer):
+                return await self._no_answer(item, bridged)
+            await self._join(event, item, "forward", similarity, bridged)
             report.forward += 1
             await self._settled(item)
             return None
@@ -2240,7 +2258,10 @@ class ClusterRun:
         free = [candidate for candidate in candidates if candidate.free]
         if free:
             best = min(free, key=_closest)
-            await self._join(best.event, item, "vector", best.pair.similarity)
+            bridged = await self._bridges(item, best.event, candidates)
+            if isinstance(bridged, Answer):
+                return await self._no_answer(item, bridged)
+            await self._join(best.event, item, "vector", best.pair.similarity, bridged)
             report.free += 1
             await self._settled(item)
             return None
@@ -2270,7 +2291,12 @@ class ClusterRun:
                     if not guard.value:
                         report.guard_stopped += 1
                         continue
-            await self._join(candidate.event, item, pair.signal.link or "arbiter", pair.similarity)
+            bridged = await self._bridges(item, candidate.event, candidates)
+            if isinstance(bridged, Answer):
+                return await self._no_answer(item, bridged)
+            await self._join(
+                candidate.event, item, pair.signal.link or "arbiter", pair.similarity, bridged
+            )
             report.arbiter += 1
             report.link += pair.signal.link is not None
             await self._settled(item)
@@ -2387,6 +2413,56 @@ class ClusterRun:
             )
         return candidates
 
+    async def _bridges(
+        self, item: ClusterItem, event: Event, candidates: Sequence[Candidate]
+    ) -> list[Event] | Answer:
+        """The bridge merge (ADR-199): the other events of the item's search that merge
+        with ``event`` once the item joins it, in the order they merge, or the answer that
+        is missing.
+
+        Worked out before anything is written, so an item with no answer leaves no row. The
+        candidates are taken by the similarity of their closest item, highest first. One
+        passes when that item is at ``t_low`` or more, its seed is at most ``bridge_hours``
+        from the seed of the event as it is after the merges before, the merge puts no two
+        items of one post into one event, the arbiter says "yes" about the item and that
+        closest item, and, when the two seeds are under ``t_low`` to each other, "yes" about
+        the two seeds too.
+        """
+        report = self._report
+        t_low = self._values_of_run.t_low
+        seed = min((*event.members, item), key=self._seed_order)
+        post_ids = event.post_ids | {item.post_id}
+        merging: list[Event] = []
+        for candidate in sorted(candidates, key=_closest):
+            other = candidate.event
+            if other is event or candidate.pair.similarity < t_low or other.post_ids & post_ids:
+                continue
+            other_seed = other.seed(self._posts)
+            if abs(self._time(other_seed) - self._time(seed)) > self._config.bridge:
+                continue
+            report.bridge_questions += 1
+            answer = await self._answer(candidate.pair, BRIDGE_QUESTION)
+            if answer.value is None:
+                return answer
+            if not answer.value:
+                continue
+            seeds = self._pair(seed, other_seed)
+            if seeds.similarity < t_low:
+                guard = await self._answer(seeds, BRIDGE_QUESTION)
+                if guard.value is None:
+                    return guard
+                if not guard.value:
+                    report.bridge_guard_stopped += 1
+                    continue
+            merging.append(other)
+            seed = min(seed, other_seed, key=self._seed_order)
+            post_ids |= other.post_ids
+        return merging
+
+    def _seed_order(self, item: ClusterItem) -> tuple[datetime, str, int]:
+        """The order in which the first item of an event is its seed, as in :meth:`Event.seed`."""
+        return (self._time(item), item.content_sha256, item.id)
+
     def _pair(self, item: ClusterItem, other: ClusterItem) -> Pair:
         """The two items as a pair: the pair the arbiter was tested on (ADR-193)."""
         a, b = sorted((item, other), key=lambda found: (found.content_sha256, found.id))
@@ -2448,8 +2524,16 @@ class ClusterRun:
             self._oldest_open = moment
         self._report.new_stories += 1
 
-    async def _join(self, event: Event, item: ClusterItem, reason: str, similarity: float) -> None:
-        """The item joins the event: its centroid and its story's times follow."""
+    async def _join(
+        self,
+        event: Event,
+        item: ClusterItem,
+        reason: str,
+        similarity: float,
+        bridged: Sequence[Event] = (),
+    ) -> None:
+        """The item joins the event: its centroid and its story's times follow. Then the
+        events of the bridge merge merge with it, one after another (ADR-199)."""
         event.members.append(item)
         event.total = event.total + self._vectors[item.id]
         event.post_ids.add(item.post_id)
@@ -2471,6 +2555,64 @@ class ClusterRun:
                 last_published_at=func.greatest(Story.last_published_at, moment),
             )
         )
+        for other in bridged:
+            event = await self._merge(event, other)
+
+    async def _merge(self, event: Event, other: Event) -> Event:
+        """Merge two events, and return the one that stays (ADR-199).
+
+        The later event, by its seed's post time and then its id, moves into the earlier
+        one: its items keep their ``join_reason``, the centroid is computed again, and its
+        row is deleted. When the two are in two stories, the later event's story moves along.
+        """
+        earlier, later = sorted(
+            (event, other), key=lambda found: (self._time(found.seed(self._posts)), found.id)
+        )
+        earlier.members.extend(later.members)
+        earlier.total = earlier.total + later.total
+        earlier.post_ids |= later.post_ids
+        for member in later.members:
+            self._event_of[member.id] = earlier.id
+        del self._events[later.id]
+        self._events_of_story[later.story_id].remove(later.id)
+        await self._session.execute(
+            update(ClusterNews)
+            .where(ClusterNews.cluster_id == later.id)
+            .values(cluster_id=earlier.id)
+        )
+        await self._session.execute(delete(Cluster).where(Cluster.id == later.id))
+        await self._session.execute(
+            update(Cluster).where(Cluster.id == earlier.id).values(**self._event_columns(earlier))
+        )
+        if later.story_id != earlier.story_id:
+            await self._merge_stories(earlier.story_id, later.story_id)
+        self._report.bridge_merged += 1
+        return earlier
+
+    async def _merge_stories(self, kept: int, gone: int) -> None:
+        """The events of story ``gone`` move into story ``kept``, which takes the earlier
+        first and the later last post time; the row of ``gone`` is deleted."""
+        moved = self._events_of_story.pop(gone, [])
+        for event_id in moved:
+            self._events[event_id].story_id = kept
+        self._events_of_story.setdefault(kept, []).extend(moved)
+        await self._session.execute(
+            update(Cluster).where(Cluster.story_id == gone).values(story_id=kept)
+        )
+        first, last = (
+            await self._session.execute(
+                select(Story.first_published_at, Story.last_published_at).where(Story.id == gone)
+            )
+        ).one()
+        await self._session.execute(
+            update(Story)
+            .where(Story.id == kept)
+            .values(
+                first_published_at=func.least(Story.first_published_at, first),
+                last_published_at=func.greatest(Story.last_published_at, last),
+            )
+        )
+        await self._session.execute(delete(Story).where(Story.id == gone))
 
     def _event_columns(self, event: Event) -> dict[str, Any]:
         """The columns of an event that follow its items (ADR-011, ADR-013)."""

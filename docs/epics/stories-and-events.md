@@ -11,7 +11,11 @@ monthly check off (see "How step 1 was built"). Two parts wait for their own bra
 (`TODO.md`, `## Discovered`): the story and merge prompts, and topics that never go quiet.
 
 **2026-10-16:** step 2, the event trial, is read (ADR-198 to ADR-200). It adds one step, the
-bridge merge (ADR-199), which is step 2a of "The order of the work" and not built yet.
+bridge merge (ADR-199), which is step 2a of "The order of the work".
+
+**2026-10-17:** step 2a is built and replayed on `canon_v6` (see "How the bridge merge was
+built"). The file `eval/clusters/canon_v6_bridge_2026-10-17.md` waits for the owner's
+reading.
 
 This file replaces three parts of `clustering.md`: "Which items" and "Running it again"
 (a build from nothing, ADR-168), "Joining" (ADR-170), and the rule that the steps of a
@@ -655,6 +659,26 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
 - **Measure again** when the corpus has 100 or more channels, with `search_width`: more
   channels post more first reports in the first minutes.
 
+**How the bridge merge was built**, 2026-10-17. `ClusterRun._bridges` and `_merge` in
+`pipeline/clusterer.py`; tests in `tests/test_stories.py`. What the design left to the build:
+
+- **Worked out before the join is written.** The bridge questions of an item are asked
+  before its row is written, so an item with no answer leaves no row and the next run
+  starts from it.
+- **After a forward** the item's search runs too, for its candidates; before, a forward
+  needed no search.
+- **The event after the merges before** is its items and its posts, and its seed is the
+  first of them by post time: each candidate is checked against that seed.
+- **The later story** is the story of the later event; it moves along with that event.
+- **Not asked ahead.** A bridge question is asked when an item needs it. An answer asked
+  ahead as an event question is read, since it is the same pair and cache key.
+- **The calls** of the bridge question and of its guard count as kind `bridge`.
+- **Measured** in the replay of 2026-10-17: 58 bridge questions, about 0.04 per item, not
+  the 0.1 of the estimate above; 9 merges; 4 of the 6 splits of the trial repaired;
+  wrong on 21 labelled pairs, against 23 in the trial. $0.0004 and 4 min 36 s, with the
+  cache of the trial. Part 6 of `eval/clusters/canon_v6_bridge_2026-10-17.md` reads the
+  three merges of the estimate that did not happen.
+
 ## The order of the work
 
 1. Migration `0014`, the tables, `cluster add`, `cluster build` as a replay, closing, and
@@ -666,7 +690,8 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
    the design did not expect. **Done 2026-10-16:** see "The event trial and its reading".
 2a. **The bridge merge** (ADR-199), with tests, then a replay of `canon_v6` and a file for
    the owner: the merges it made, the splits of the trial it repaired, and the labelled
-   pairs it got wrong against the trial.
+   pairs it got wrong against the trial. **Built 2026-10-17**; the file waits for the
+   owner's reading.
 3. `cluster sample --round 3`, the new guide in `cluster label`. The owner labels.
 4. The brainstorming of the story prompt, the merge prompt and how the merge question is
    measured (`## Discovered`).

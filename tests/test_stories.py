@@ -35,6 +35,7 @@ from meshbowl.llm.base import DECISION_SCHEMA, LLMRequest, LLMResult
 from meshbowl.llm.cache import CachedProvider
 from meshbowl.llm.routing import Routing
 from meshbowl.pipeline.clusterer import (
+    BRIDGE_QUESTION,
     EVENT_QUESTION,
     GUARD_QUESTION,
     MIDDLE,
@@ -406,6 +407,8 @@ async def test_settling_with_asking_ahead_equals_settling_one_at_a_time(
 # --------------------------------------------------------------------------- the steps
 
 LEFT, RIGHT, PARTNER, SEED, NEW = "Слева.", "Справа.", "Партнёр.", "Начало.", "Новое."
+#: LEFT and RIGHT start more than ``bridge_hours`` apart, so NEW bridges nothing (ADR-199).
+APART = (0.0, 30.0, 31.0)
 
 
 async def two_events_and_an_item(
@@ -414,8 +417,10 @@ async def two_events_and_an_item(
     *,
     hours: Sequence[float] = (0.0, 1.0, 2.0),
     channels: Sequence[int] = (0, 1, 2),
+    forward: bool = False,
 ) -> None:
-    """Three posts: LEFT, RIGHT, then NEW. ``sims`` uses 0, 1 and 2 for them."""
+    """Three posts: LEFT, RIGHT, then NEW. ``sims`` uses 0, 1 and 2 for them. With
+    ``forward`` the post of NEW forwards the post of LEFT."""
     names = [await add_channel(session, name) for name in ("alpha", "beta", "gamma")]
     vectors = shaped(3, sims)
     for place, sentence in enumerate((LEFT, RIGHT, NEW)):
@@ -425,6 +430,7 @@ async def two_events_and_an_item(
             10 + place,
             (sentence, vectors[place]),
             hours=hours[place],
+            forward=("alpha", 10) if forward and sentence == NEW else None,
         )
     await session.commit()
 
@@ -474,6 +480,7 @@ async def test_free_joins_come_before_arbiter_joins_over_all_candidates(
     await two_events_and_an_item(
         committing_session,
         {(0, 2): 0.95, (1, 2): 0.88, (0, 1): 0.70},
+        hours=APART,
         channels=(0, 1, 0),
     )
     arbiter = Arbiter({(LEFT, RIGHT): False})
@@ -498,7 +505,9 @@ async def test_the_candidates_are_asked_closest_first_and_the_first_yes_wins(
     joined: frozenset[str],
     questions: list[tuple[str, str]],
 ) -> None:
-    await two_events_and_an_item(committing_session, {(0, 2): 0.80, (1, 2): 0.70, (0, 1): 0.2})
+    await two_events_and_an_item(
+        committing_session, {(0, 2): 0.80, (1, 2): 0.70, (0, 1): 0.2}, hours=APART
+    )
     arbiter = Arbiter(said)
 
     await cluster_run(committing_session, arbiter, ask_ahead=False).replay()
@@ -599,6 +608,299 @@ async def test_an_item_near_nothing_is_a_new_event_in_a_new_story(
     await cluster_run(happenings, Arbiter(SAID)).replay()
 
     assert frozenset({frozenset({ALONE})}) in await stories_of(happenings)
+
+
+# ------------------------------------------------------------------- the bridge merge
+#
+# stories-and-events.md, "Two young events that one item bridges become one" (ADR-199).
+
+#: LEFT and RIGHT are under t_low to each other, so each starts an event; NEW takes both.
+BRIDGED = {(0, 1): 0.55, (0, 2): 0.80, (1, 2): 0.75}
+MID, FAR = "Посередине.", "Далеко."
+
+
+async def sequence_value(session: AsyncSession, table: str) -> int:
+    """The last id the sequence of ``table`` gave."""
+    name = (
+        await session.execute(text(f"SELECT pg_get_serial_sequence('{table}', 'id')"))
+    ).scalar_one()
+    value: int = (await session.execute(text(f"SELECT last_value FROM {name}"))).scalar_one()
+    return value
+
+
+@pytest.mark.parametrize(
+    ("sims", "forward", "reason", "kinds", "channels"),
+    [
+        (BRIDGED, False, ("arbiter", 0.80), {EVENT_QUESTION: 1, BRIDGE_QUESTION: 2}, 3),
+        ({**BRIDGED, (0, 2): 0.90}, False, ("vector", 0.90), {BRIDGE_QUESTION: 2}, 3),
+        # A forward is not an independent channel (ADR-013).
+        (BRIDGED, True, ("forward", 0.80), {BRIDGE_QUESTION: 2}, 2),
+    ],
+    ids=["after an arbiter join", "after a free join", "after a forward"],
+)
+async def test_an_item_that_two_young_events_take_merges_them(
+    committing_session: AsyncSession,
+    sims: dict[tuple[int, int], float],
+    forward: bool,
+    reason: tuple[str, float],
+    kinds: dict[str, int],
+    channels: int,
+) -> None:
+    await two_events_and_an_item(committing_session, sims, forward=forward)
+    arbiter = Arbiter()
+
+    report = await cluster_run(committing_session, arbiter, ask_ahead=False).replay()
+
+    assert await events_of(committing_session) == {frozenset({LEFT, RIGHT, NEW})}
+    # The bridge question, then the guard on the two seeds, which are under t_low.
+    assert arbiter.asked[-2:] == asked((RIGHT, NEW), (LEFT, RIGHT))
+    # The items of the event that moved keep their join_reason.
+    assert await reasons_of(committing_session) == {
+        LEFT: ("seed", None),
+        RIGHT: ("seed", None),
+        NEW: reason,
+    }
+    assert (report.bridge_questions, report.bridge_merged, report.bridge_guard_stopped) == (
+        1,
+        1,
+        0,
+    )
+    assert report.kind_calls == kinds
+    assert report.new_stories == 2
+    event = (await committing_session.execute(select(Cluster))).scalar_one()
+    story = (await committing_session.execute(select(Story))).scalar_one()
+    assert (event.story_id, event.size, event.independent_channels) == (story.id, 3, channels)
+    assert (story.first_published_at, story.last_published_at) == (T0, T0 + timedelta(hours=2))
+    vectors = [
+        np.asarray(vector, dtype=np.float64)
+        for vector in (await committing_session.execute(select(News.embedding))).scalars()
+    ]
+    mean = np.mean([vector / np.linalg.norm(vector) for vector in vectors], axis=0)
+    assert np.allclose(np.asarray(event.centroid), mean / np.linalg.norm(mean), atol=1e-6)
+
+
+async def test_the_later_event_moves_into_the_earlier_one_with_its_story(
+    committing_session: AsyncSession,
+) -> None:
+    # NEW is closer to RIGHT: it joins the later event, and that event moves.
+    await two_events_and_an_item(committing_session, {(0, 1): 0.55, (0, 2): 0.75, (1, 2): 0.80})
+    arbiter = Arbiter()
+
+    report = await cluster_run(committing_session, arbiter, ask_ahead=False).replay()
+
+    assert arbiter.asked == asked((RIGHT, NEW), (LEFT, NEW), (LEFT, RIGHT))
+    assert await events_of(committing_session) == {frozenset({LEFT, RIGHT, NEW})}
+    assert report.bridge_merged == 1
+    # LEFT's event and story were made first, so they have the smaller of the two numbers.
+    event = (await committing_session.execute(select(Cluster))).scalar_one()
+    story = (await committing_session.execute(select(Story))).scalar_one()
+    assert event.id == await sequence_value(committing_session, "clusters") - 1
+    assert story.id == await sequence_value(committing_session, "stories") - 1
+    assert (event.story_id, event.first_published_at) == (story.id, T0)
+
+
+@pytest.mark.parametrize(
+    ("sims", "hours", "merged"),
+    [
+        (BRIDGED, (0.0, 24.0, 25.0), True),
+        (BRIDGED, (0.0, 25.0, 26.0), False),
+        ({**BRIDGED, (1, 2): 0.58}, (0.0, 1.0, 2.0), False),
+    ],
+    ids=["seeds 24 hours apart", "seeds 25 hours apart", "partner under t_low"],
+)
+async def test_only_young_events_with_a_partner_at_t_low_are_bridged(
+    committing_session: AsyncSession,
+    sims: dict[tuple[int, int], float],
+    hours: tuple[float, ...],
+    merged: bool,
+) -> None:
+    await two_events_and_an_item(committing_session, sims, hours=hours)
+    arbiter = Arbiter()
+
+    report = await cluster_run(committing_session, arbiter, ask_ahead=False).replay()
+
+    together = frozenset({LEFT, RIGHT, NEW}) in await events_of(committing_session)
+    assert together is merged
+    assert report.bridge_questions == int(merged)
+    assert (frozenset({RIGHT, NEW}) in arbiter.asked) is merged
+
+
+@pytest.mark.parametrize(
+    ("sims", "said", "questions", "stopped"),
+    [
+        (BRIDGED, {(RIGHT, NEW): False}, [(LEFT, NEW), (RIGHT, NEW)], 0),
+        (BRIDGED, {(LEFT, RIGHT): False}, [(LEFT, NEW), (RIGHT, NEW), (LEFT, RIGHT)], 1),
+    ],
+    ids=["a no", "a yes whose seeds fail the guard"],
+)
+async def test_a_no_and_a_yes_whose_seeds_fail_the_guard_merge_nothing(
+    committing_session: AsyncSession,
+    sims: dict[tuple[int, int], float],
+    said: dict[tuple[str, str], bool],
+    questions: list[tuple[str, str]],
+    stopped: int,
+) -> None:
+    await two_events_and_an_item(committing_session, sims)
+    arbiter = Arbiter(said)
+
+    report = await cluster_run(committing_session, arbiter, ask_ahead=False).replay()
+
+    assert await events_of(committing_session) == {frozenset({LEFT, NEW}), frozenset({RIGHT})}
+    assert arbiter.asked == asked(*questions)
+    assert (report.bridge_merged, report.bridge_guard_stopped) == (0, stopped)
+    assert len((await committing_session.execute(select(Story))).scalars().all()) == 2
+
+
+async def test_seeds_at_t_low_or_more_are_not_guarded(committing_session: AsyncSession) -> None:
+    # The arbiter said "no" to LEFT and RIGHT; the bridge reads the item, not the seeds.
+    await two_events_and_an_item(committing_session, {**BRIDGED, (0, 1): 0.62})
+    arbiter = Arbiter({(LEFT, RIGHT): False})
+
+    await cluster_run(committing_session, arbiter, ask_ahead=False).replay()
+
+    assert arbiter.asked == asked((LEFT, RIGHT), (LEFT, NEW), (RIGHT, NEW))
+    assert await events_of(committing_session) == {frozenset({LEFT, RIGHT, NEW})}
+
+
+async def test_a_bridge_never_puts_two_items_of_one_post_into_one_event(
+    committing_session: AsyncSession,
+) -> None:
+    # The post of RIGHT has a second item, MID, which joins LEFT free.
+    alpha, beta, gamma = [await add_channel(committing_session, name) for name in ("a", "b", "c")]
+    vectors = shaped(
+        4, {(0, 1): 0.90, (0, 2): 0.55, (0, 3): 0.80, (1, 2): 0.30, (1, 3): 0.75, (2, 3): 0.75}
+    )
+    await add_post(committing_session, alpha, 1, (LEFT, vectors[0]))
+    await add_post(committing_session, beta, 1, (MID, vectors[1]), (RIGHT, vectors[2]), hours=1)
+    await add_post(committing_session, gamma, 1, (NEW, vectors[3]), hours=2)
+    await committing_session.commit()
+    arbiter = Arbiter()
+
+    report = await cluster_run(committing_session, arbiter, ask_ahead=False).replay()
+
+    assert await events_of(committing_session) == {
+        frozenset({LEFT, MID, NEW}),
+        frozenset({RIGHT}),
+    }
+    assert arbiter.asked == asked((LEFT, NEW))
+    assert report.bridge_questions == 0
+
+
+async def four_young_events(session: AsyncSession, hours: Sequence[float]) -> None:
+    """LEFT, MID and FAR start three events, under t_low to each other; NEW takes all
+    three: MID at 0.80, LEFT at 0.75, FAR at 0.70. ``hours`` gives the four post times."""
+    channels = [await add_channel(session, name) for name in ("a", "b", "c", "d")]
+    vectors = shaped(
+        4, {(0, 1): 0.5, (0, 2): 0.5, (1, 2): 0.5, (0, 3): 0.75, (1, 3): 0.80, (2, 3): 0.70}
+    )
+    for place, sentence in enumerate((LEFT, MID, FAR, NEW)):
+        await add_post(session, channels[place], 1, (sentence, vectors[place]), hours=hours[place])
+    await session.commit()
+
+
+async def test_several_events_merge_highest_similarity_first(
+    committing_session: AsyncSession,
+) -> None:
+    await four_young_events(committing_session, (0.0, 1.0, 2.0, 3.0))
+    arbiter = Arbiter()
+
+    report = await cluster_run(committing_session, arbiter, ask_ahead=False).replay()
+
+    assert await events_of(committing_session) == {frozenset({LEFT, MID, FAR, NEW})}
+    # After the first merge the seed of the event is LEFT, so FAR's guard asks LEFT.
+    assert arbiter.asked == asked((MID, NEW), (LEFT, NEW), (LEFT, MID), (FAR, NEW), (FAR, LEFT))
+    assert (report.bridge_questions, report.bridge_merged) == (2, 2)
+    assert len((await committing_session.execute(select(Story))).scalars().all()) == 1
+
+
+async def test_each_event_is_checked_against_the_event_after_the_merges_before(
+    committing_session: AsyncSession,
+) -> None:
+    # MID's seed is 20 hours from LEFT's and from FAR's; once LEFT merges in, the seed of
+    # the event is LEFT, 40 hours from FAR.
+    await four_young_events(committing_session, (0.0, 20.0, 40.0, 41.0))
+    arbiter = Arbiter()
+
+    report = await cluster_run(committing_session, arbiter, ask_ahead=False).replay()
+
+    assert await events_of(committing_session) == {
+        frozenset({LEFT, MID, NEW}),
+        frozenset({FAR}),
+    }
+    assert arbiter.asked == asked((MID, NEW), (LEFT, NEW), (LEFT, MID))
+    assert (report.bridge_questions, report.bridge_merged) == (1, 1)
+
+
+@pytest.mark.parametrize("missing", [(RIGHT, NEW), (LEFT, RIGHT)], ids=["question", "guard"])
+async def test_a_bridge_with_no_answer_stops_the_run_at_the_item(
+    committing_session: AsyncSession, missing: tuple[str, str]
+) -> None:
+    await two_events_and_an_item(committing_session, BRIDGED)
+
+    report = await cluster_run(committing_session, Arbiter({missing: None})).replay()
+
+    assert report.stopped_at is not None
+    assert report.stopped_at.reason == STOP_FAILED
+    # NEW is not written: the next run starts from it.
+    assert await events_of(committing_session) == {frozenset({LEFT}), frozenset({RIGHT})}
+    assert await failure_rows(committing_session) == [(NEW, 1, "502")]
+
+
+@pytest.mark.parametrize("chunk_items", [1, 2, 32])
+async def test_bridging_with_asking_ahead_equals_bridging_one_at_a_time(
+    committing_session: AsyncSession, chunk_items: int
+) -> None:
+    await four_young_events(committing_session, (0.0, 20.0, 40.0, 41.0))
+    said = {(LEFT, NEW): False}
+    one_at_a_time = Arbiter(said)
+    await cluster_run(committing_session, one_at_a_time, ask_ahead=False).replay()
+    alone = (await stories_of(committing_session), await reasons_of(committing_session))
+
+    ahead = Arbiter(said)
+    await cluster_run(committing_session, ahead, chunk_items=chunk_items).replay()
+
+    assert (await stories_of(committing_session), await reasons_of(committing_session)) == alone
+    assert set(one_at_a_time.asked) <= set(ahead.asked)
+
+
+async def test_a_second_replay_writes_the_same_bridged_events_and_asks_no_model(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await four_young_events(committing_session, (0.0, 1.0, 2.0, 3.0))
+    arbiter = Arbiter()
+    cached = CachedProvider(arbiter, routing=Routing.load(), root=tmp_path)
+    first = await cluster_run(committing_session, cached).replay()
+    before = (await stories_of(committing_session), await reasons_of(committing_session))
+    calls = arbiter.calls
+
+    second = await cluster_run(committing_session, cached).replay()
+
+    assert first.bridge_merged == second.bridge_merged == 2
+    assert (await stories_of(committing_session), await reasons_of(committing_session)) == before
+    assert arbiter.calls == calls
+    assert (second.calls, second.cost_usd) == (0, Decimal(0))
+
+
+async def test_a_dry_run_counts_the_bridge_questions_in_its_estimate(
+    committing_session: AsyncSession, tmp_path: Path
+) -> None:
+    await two_events_and_an_item(committing_session, BRIDGED)
+    # Only the event question is in the cache: the bridge and its guard are new calls.
+    cached = CachedProvider(
+        Arbiter({(RIGHT, NEW): None, (LEFT, RIGHT): None}), routing=Routing.load(), root=tmp_path
+    )
+    await cluster_run(committing_session, cached, ask_ahead=False).replay()
+    before = await table_counts(committing_session)
+
+    report = await cluster_run(
+        committing_session, None, cache_root=tmp_path, ask_ahead=False
+    ).replay(dry_run=True)
+
+    assert await table_counts(committing_session) == before
+    assert report.questions == {EVENT_QUESTION: 1, BRIDGE_QUESTION: 1}
+    assert (report.cached_first, report.new_first) == (1, 1)
+    assert report.bridge_questions == 1
+    assert report.estimate_usd == report.per_call_usd * 1
 
 
 # ------------------------------------------------------------------------ the search
@@ -934,7 +1236,9 @@ async def test_the_ceiling_stops_the_run_and_counts_as_no_failure(
 async def test_a_failed_question_asked_ahead_and_not_needed_stops_nothing(
     committing_session: AsyncSession,
 ) -> None:
-    await two_events_and_an_item(committing_session, {(0, 2): 0.80, (1, 2): 0.70, (0, 1): 0.2})
+    await two_events_and_an_item(
+        committing_session, {(0, 2): 0.80, (1, 2): 0.70, (0, 1): 0.2}, hours=APART
+    )
     arbiter = Arbiter({(RIGHT, NEW): None})
 
     report = await cluster_run(committing_session, arbiter).replay()
@@ -1203,9 +1507,10 @@ async def test_the_run_command_prints_the_report_and_exits_zero(
         "events: 2 joined free (vector), 1 by forward, 2 by the arbiter (1 through a link), "
         "0 stopped by the guard"
     )
-    assert lines[2] == "stories: 0 new events in an existing story, 8 new stories; 0 stories closed"
-    assert lines[3] == "monthly check: off, merge_stage is empty"
-    assert lines[4].startswith("model calls: ")
+    assert lines[2] == "bridges: 0 questions, 0 events merged, 0 stopped by the guard"
+    assert lines[3] == "stories: 0 new events in an existing story, 8 new stories; 0 stories closed"
+    assert lines[4] == "monthly check: off, merge_stage is empty"
+    assert lines[5].startswith("model calls: ")
     assert lines[-1] == "items with a mark: none"
     assert await events_of(happenings) == EXPECTED
 
@@ -1338,11 +1643,14 @@ def test_the_report_lines_of_two_models_and_a_mark_read_as_the_design_shows_them
         arbiter=58,
         link=4,
         guard_stopped=3,
+        bridge_questions=9,
+        bridge_merged=2,
+        bridge_guard_stopped=1,
         new_stories=109,
         closed=4,
         middle=16,
-        kind_calls={EVENT_QUESTION: 96, GUARD_QUESTION: 3},
-        calls=99,
+        kind_calls={EVENT_QUESTION: 96, GUARD_QUESTION: 3, BRIDGE_QUESTION: 10},
+        calls=109,
         cost_usd=Decimal("0.0193"),
         ahead_unused=12,
         written=True,
@@ -1354,15 +1662,16 @@ def test_the_report_lines_of_two_models_and_a_mark_read_as_the_design_shows_them
     _print_cluster_run(report)
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[:6] == [
+    assert lines[:7] == [
         "items: 214 settled, 0 without a vector; stopped at none",
         "the run turned into a replay: 1 item(s) are more than 24 hours older",
         "events: 31 joined free (vector), 2 by forward, 58 by the arbiter (4 through a link; "
         "zone 0.20 to 0.80; second model: 16 in the middle, 0 after a failed first call), "
         "3 stopped by the guard",
+        "bridges: 9 questions, 2 events merged, 1 stopped by the guard",
         "stories: 0 new events in an existing story, 109 new stories; 4 stories closed",
         "monthly check: off, merge_stage is empty",
-        "model calls: 99 for $0.0193, 0 from the cache (event 96, guard 3); "
+        "model calls: 109 for $0.0193, 0 from the cache (event 96, guard 3, bridge 10); "
         "12 asked ahead and not needed",
     ]
     assert lines[-2:] == [
