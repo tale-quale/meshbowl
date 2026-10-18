@@ -13,6 +13,49 @@ bridge merge, is built and read (2026-10-17); step 3, round 3 of labels, is labe
 (2026-10-17). Steps 4 to 6 of its "The order of the work" wait for the brainstorming of the
 story prompt (`## Discovered`).
 
+Design for the two items of step 3a, the second snapshot and round 4:
+`docs/epics/second-snapshot.md` (ADR-201 to ADR-203). Do them in this order.
+
+- [ ] **[phase 5]** The second snapshot and the schema `canon_v7` (ADR-201, ADR-203).
+  Sections 1 to 3 of "What is built and run".
+  - test: `corpus load` of two snapshots into one schema, as "Testing" says
+  - `corpus capture --from 2026-09-28 --to 2026-10-16`; resume on a stop; `corpus verify
+    2026-09-28_2026-10-16` passes; report a channel whose stop is not `window_edge` or
+    `history_end` after a resume
+  - the key check prints `8c8`; then the seven steps of "The schema `canon_v7`" in order,
+    with the ceilings named there: both loads, `facets seed`, the `canon run` dry run,
+    `canon run`, the item check against `canon_v6`, `embed run`, the `cluster build` dry
+    run and the build with `PYTHONUTF8=1`
+  - stop and report, paying nothing more: a dry run that prices posts of the first window;
+    an item of `canon_v6` missing from `canon_v7`; a label of `eval/gold/pairs.jsonl` that
+    does not find its two items after the embedding
+  - a throwaway script writes `eval/clusters/canon_v7_<date>.md`, parts 1 to 3 of "The
+    file for the owner". The file is committed; the script is not
+  - do not tune the event stage, and do not run `keywords build`
+  **Done when:** the four checks pass; `eval/corpus/2026-09-28_2026-10-16/posts.jsonl` and
+  `manifest.json` are committed, with `finished_at` set; `canon_v7` holds every item of
+  `canon_v6`, and 0 labels are left out; the file exists; `CHANGELOG.md` has the entry
+  with the test count, the posts, items and events, the cost of each paid step, and how
+  each part of the file was computed.
+- [ ] **[phase 5]** Round 4 of labels (ADR-202, ADR-203). Section 4 of "What is built and
+  run". Needs the item above.
+  - `cluster sample --round 4`: pairs of two channels from 0.40 up to 0.70 (0.70 out),
+    inside `max_gap_days`, no label of any round, the two items in two different events of
+    the schema; six bands, 10, 10, 45, 45, 45 and 45 pairs, each in the sha256 order of
+    round 4; a short band fills no other and the output names it; file
+    `eval/gold/pairs_round4.sample.jsonl`, never overwritten
+  - `cluster label`: the guide of round 3, shown once before the first pair of round 4;
+    answers are lines with `round: 4`
+  - the gold reader counts rounds 3 and 4 as story rounds; the event study still reads
+    rounds 1 and 2 only
+  - tests: the sampler and labeller bullets of "Testing"
+  - then `cluster sample --round 4 --schema canon_v7`, and commit the sample file
+  **Done when:** the four checks pass, the sample file is committed, and `CHANGELOG.md`
+  has the entry with the pairs per band. The owner then labels; this item waits for that.
+  After the labels, the `CHANGELOG.md` entry gives `y`, `s` and `n` per band, each with
+  its 95% interval (`wilson`), and the item waits for the owner's decision: go on to step
+  4, or label more.
+
 ## Discovered
 
 - [phase 5] Round 3 holds 4 `s` labels of 139 and no `y` — `eval/gold/pairs.jsonl`,

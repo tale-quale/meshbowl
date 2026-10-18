@@ -16,7 +16,8 @@ bridge merge (ADR-199), which is step 2a of "The order of the work".
 **2026-10-17:** step 2a is built and replayed on `canon_v6` (see "How the bridge merge was
 built"). The owner read the file `eval/clusters/canon_v6_bridge_2026-10-17.md` the same
 day (its part 7); the bridge merge is not changed. The owner labelled round 3 the same day,
-so step 3 is done.
+so step 3 is done. Round 3 gave 4 `s` labels, so the owner chose a second snapshot and a
+round 4 the same day: step 3a, designed in `second-snapshot.md` (ADR-201 to ADR-203).
 
 This file replaces three parts of `clustering.md`: "Which items" and "Running it again"
 (a build from nothing, ADR-168), "Joining" (ADR-170), and the rule that the steps of a
@@ -372,13 +373,15 @@ battery problems are that kind of `n`, and one story.
 
 ### The story study
 
-`cluster study --stories` reads the round-3 labels. A "yes" is right on `y` and `s`, and
-wrong on `n`. Per candidate model: the wrong "yes" answers, the found ones, the failed
+`cluster study --stories` reads the labels of rounds 3 and 4 (ADR-202). A "yes" is right
+on `y` and `s`, and wrong on `n`. Per candidate model: the wrong "yes" answers, the found ones, the failed
 calls, the cost per call, and **the time** a month of story questions at a million posts
 would take with 8 in flight; and per value of `story_floor` from 0.40 to 0.60 in steps of
-0.05, the `s` labels it would lose and the story questions a replay of `canon_v6` would
+0.05, the `s` labels it would lose and the story questions a replay of `canon_v7` would
 ask. Every rate is printed with its number of labels and its 95% interval (ADR-165): about
-100 labels cannot tell two floors 0.05 apart. It proposes nothing the owner must take. The
+100 labels cannot tell two floors 0.05 apart. Rates are printed per band and per round,
+never as one rate over rounds 3 and 4: the two were drawn in different shapes, from
+`canon_v6` and `canon_v7` (ADR-203). It proposes nothing the owner must take. The
 candidates are Jev 1.13 and the chat models of the arbiter study. Run the skill
 `llm-evaluation` before building it (ADR-176).
 
@@ -705,11 +708,15 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
    bridge merge was built".
 3. `cluster sample --round 3`, the new guide in `cluster label`. The owner labels.
    **Labelled 2026-10-17:** see "The labels of round 3".
+3a. **The second snapshot and round 4** (ADR-201 to ADR-203): the capture of 2026-09-28 to
+   2026-10-16, the schema `canon_v7` of both snapshots and its build, a file for the owner,
+   and 200 pairs of round 4. The owner labels, reads the count of `s` labels, and decides
+   to go on or label more. Design in `second-snapshot.md`.
 4. The brainstorming of the story prompt, the merge prompt and how the merge question is
    measured (`## Discovered`).
 5. The story question, `cluster study --stories`, and the monthly check, built switched
    off.
-6. The study, a replay of `canon_v6` with the proposed story stage and floor, and a file for
+6. The study, a replay of `canon_v7` with the proposed story stage and floor, and a file for
    the owner: the 20 largest stories with their events, every story the story question
    joined, and the labelled pairs the replay got wrong. The owner decides the
    story stage, the floor, and yes or no.

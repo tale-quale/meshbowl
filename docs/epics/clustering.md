@@ -1022,4 +1022,5 @@ build and of the owner's look.
 No ranker and no score. No joining of the steps of a story. No schedule and no build per
 window: phase 9. No entity signal: names are not resolved (`canonicalizer.md`). No
 `manual` join: the admin tools are phase 8. No change to the canonicalizer or the
-embedder. No second corpus, and no held-out labels.
+embedder. No second corpus, and no held-out labels. The second snapshot of ADR-201 came
+later, for the story labels (`second-snapshot.md`).

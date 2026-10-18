@@ -102,7 +102,8 @@ This says nothing about a sample of 1 or 6 hours. The snapshot has none.
 
 - `2026-09-14_2026-09-27` is not captured again. A new capture today would read the same
   posts at 11 to 25 days of age.
-- No second snapshot is built in phase 5.
+- No second snapshot is built in phase 5. Superseded in part by ADR-201: a second
+  snapshot is built for the story labels (`second-snapshot.md`). It adds no early sample.
 - No early sample is computed from a growth curve. Every row of `post_metrics` is what one
   page showed at one moment (`post-metrics.md`, rule 4).
 - The sample cut-off of every ranking of the snapshot is the `finished_at` of its
