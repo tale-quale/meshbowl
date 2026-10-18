@@ -166,6 +166,11 @@ as the files before it. For information: round 4 does not wait for it.
   last. `q` stops at any pair, and the next run starts at the first pair with no answer.
 - About two hours of the owner's time, in one sitting or several.
 
+**How round 4 was built (2026-10-18).** An item with no event is in no pair of round 4,
+as it cannot be shown to be in two events; after a build every item has one. The guide
+is shown once before the first open pair of each story round, so once for round 4 when
+round 3 is fully labelled. Its text is the guide of round 3, word for word.
+
 The guess for the `s` labels comes from the two-event shares above, not from a
 measurement: about 40, almost all at 0.55 to 0.70. The pairs of the earlier rounds were
 drawn another way, so the fresh pairs of round 4 can give fewer.

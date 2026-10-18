@@ -1863,7 +1863,8 @@ def test_the_parser_takes_the_two_cluster_commands() -> None:
     assert parser.parse_args(["cluster", "sample", "--round", "2"]).schema is None
     assert parser.parse_args(["cluster", "label"]).cluster_command == "label"
     assert parser.parse_args(["cluster", "sample", "--round", "3"]).round_number == 3
-    for wrong in (["cluster", "sample"], ["cluster", "sample", "--round", "4"], ["cluster"]):
+    assert parser.parse_args(["cluster", "sample", "--round", "4"]).round_number == 4
+    for wrong in (["cluster", "sample"], ["cluster", "sample", "--round", "5"], ["cluster"]):
         with pytest.raises(SystemExit):
             parser.parse_args(wrong)
 
@@ -3894,3 +3895,176 @@ def test_a_pair_of_an_earlier_round_gets_a_second_line_in_round_3(tmp_path: Path
     report, shown, _script = session_over([first, again], path, [])
     assert (report.answered, report.labelled) == (0, 2)
     assert not any(text.startswith("pair ") for text in shown)
+
+
+# ------------------------------------------------------------------------------ round 4
+#
+# docs/epics/second-snapshot.md, "Round 4 of labels" (ADR-202): pairs of two channels from
+# 0.40 up to 0.70 with no label, in two different events, six bands with their quotas.
+
+GAP = timedelta(days=SETTINGS.max_gap_days)
+
+
+def round4_pair(number: int, similarity: float, **changes: Any) -> Pair:
+    """A pair of items ``2 * number`` and ``2 * number + 1``, each in its own event."""
+    found = Pair(
+        a=item(2 * number, 2 * number),
+        b=item(2 * number + 1, 2 * number + 1),
+        similarity=similarity,
+        one_channel=False,
+        gap=timedelta(hours=3),
+    )
+    if found.a.content_sha256 > found.b.content_sha256:
+        found = replace(found, a=found.b, b=found.a)
+    return replace(found, **changes)
+
+
+def own_events(pairs: Sequence[Pair]) -> dict[int, int]:
+    return {side.id: 1000 + side.id for pair in pairs for side in (pair.a, pair.b)}
+
+
+def test_round_4_draws_each_band_up_to_its_quota_in_the_order_of_round_4() -> None:
+    pairs = [round4_pair(number, 0.40 + number * 0.001) for number in range(12)]
+    pairs += [round4_pair(100 + number, 0.47) for number in range(3)]
+    pairs += [round4_pair(200 + number, 0.52) for number in range(50)]
+    # The two ends: 0.40 is in, 0.70 is out, and so is a pair just under 0.40.
+    pairs += [round4_pair(300, 0.6999), round4_pair(301, 0.70), round4_pair(302, 0.3999)]
+
+    drawn = clusterer_module.draw_round4(pairs, (), own_events(pairs), GAP)
+
+    bands = {stratum.stratum: stratum for stratum in drawn}
+    assert list(bands) == [
+        "band_0.40",
+        "band_0.45",
+        "band_0.50",
+        "band_0.55",
+        "band_0.60",
+        "band_0.65",
+    ]
+    counts = {name: (len(found.taken), found.exist, found.quota) for name, found in bands.items()}
+    assert counts == {
+        "band_0.40": (10, 12, 10),
+        "band_0.45": (3, 3, 10),
+        "band_0.50": (45, 50, 45),
+        "band_0.55": (0, 0, 45),
+        "band_0.60": (0, 0, 45),
+        "band_0.65": (1, 1, 45),
+    }
+    for found in drawn:
+        everyone = sorted(
+            (
+                pair
+                for pair in pairs
+                if band_of(pair.similarity) == band_of(found.taken[0].similarity)
+            )
+            if found.taken
+            else (),
+            key=lambda pair: sample_order("round4", pair.key),
+        )
+        assert [pair.key for pair in found.taken] == [
+            pair.key for pair in everyone if 0.40 <= pair.similarity < 0.70
+        ][: found.quota]
+    assert bands["band_0.65"].taken[0].similarity == 0.6999
+
+
+def test_round_4_draws_no_labelled_one_channel_far_or_one_event_pair() -> None:
+    kept = round4_pair(1, 0.60)
+    labelled = round4_pair(2, 0.60)
+    one_channel = round4_pair(3, 0.60, one_channel=True)
+    far = round4_pair(4, 0.60, gap=GAP + timedelta(seconds=1))
+    at_the_gap = round4_pair(5, 0.60, gap=GAP)
+    one_event = round4_pair(6, 0.60)
+    no_event = round4_pair(7, 0.60)
+    pairs = [kept, labelled, one_channel, far, at_the_gap, one_event, no_event]
+    events = own_events(pairs)
+    events[one_event.b.id] = events[one_event.a.id]
+    del events[no_event.a.id]
+
+    drawn = clusterer_module.draw_round4(pairs, {labelled.key}, events, GAP)
+
+    band = next(found for found in drawn if found.stratum == "band_0.60")
+    assert {pair.key for pair in band.taken} == {kept.key, at_the_gap.key}
+    assert band.exist == 2
+
+
+async def test_the_sample_of_round_4_is_written_once_with_round_4_lines(
+    committing_session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = committing_session
+    await labelled_corpus(session, tmp_path)
+    alpha, beta = (
+        (await session.execute(select(Channel).order_by(Channel.username))).scalars().all()
+    )
+    fresh = [0.42, 0.57, 0.63, 0.66]
+    for number, similarity in enumerate(fresh):
+        left, right = twins(300 + 2 * number, similarity)
+        await add_post(session, alpha, 500 + number, (f"Свежее {number}.", left), hours=number)
+        await add_post(
+            session, beta, 600 + number, (f"Свежее эхо {number}.", right), hours=number + 1
+        )
+    await session.commit()
+    ids = (await session.execute(select(News.id, News.canonical_sentence))).all()
+    events = {news_id: news_id for news_id, _sentence in ids}
+    # The pair at 0.63 is in one event, so it is the event stage's answer, not a question.
+    by_sentence = {sentence: news_id for news_id, sentence in ids}
+    events[by_sentence["Свежее эхо 2."]] = by_sentence["Свежее 2."]
+
+    async def read_events(_session: AsyncSession) -> dict[int, int]:
+        return events
+
+    monkeypatch.setattr(clusterer_module, "read_events", read_events)
+    before = await table_counts(session)
+
+    report = await clusterer_module.sample_round4(session, SETTINGS, LABEL, root=tmp_path)
+
+    lines = _read_sample(sample_path(4, tmp_path))
+    assert {line["round"] for line in lines} == {4}
+    # Every labelled pair of the corpus is left out; the three fresh ones in two events stay.
+    assert sorted((line["stratum"], line["similarity"]) for line in lines) == [
+        ("band_0.40", 0.42),
+        ("band_0.55", 0.57),
+        ("band_0.65", 0.66),
+    ]
+    assert report.pairs == 3
+    assert await table_counts(session) == before
+
+    with pytest.raises(SampleExists):
+        await clusterer_module.sample_round4(session, SETTINGS, LABEL, root=tmp_path)
+
+
+def test_the_guide_is_shown_once_before_the_first_pair_of_round_4_and_answers_say_round_4(
+    tmp_path: Path,
+) -> None:
+    lines = [sample(1, round=4), sample(2, round=4), sample(3, round=4)]
+    path = gold_path(tmp_path)
+
+    report, shown, _script = session_over(lines, path, ["s", "y", "n"])
+
+    assert shown.count(clusterer_module.STORY_GUIDE) == 1
+    pairs = [place for place, text in enumerate(shown) if text.startswith("pair ")]
+    assert shown.index(clusterer_module.STORY_GUIDE) == pairs[0] - 1
+    story_keys = "[y] the same happening   [s] the same story, another event   [n] another story"
+    assert all(story_keys in shown[place] for place in pairs)
+    gold = read_gold(path)
+    assert [line["round"] for line in gold] == [4, 4, 4]
+    assert sorted(line["label"] for line in gold) == ["different", "same", "story"]
+    assert report.answered == 3
+
+
+def test_the_gold_reader_counts_rounds_3_and_4_as_story_rounds() -> None:
+    gold = [
+        answer(sample(1), "same"),
+        answer(sample(2, round=2), "different"),
+        answer(sample(3, round=3), "story"),
+        answer(sample(4, round=4), "story"),
+        answer(sample(1, round=4), "story"),
+    ]
+
+    events = last_answers(gold)
+    stories = last_answers(gold, story=True)
+
+    assert {line["round"] for line in events.values()} == {1, 2}
+    assert {line["round"] for line in stories.values()} == {3, 4}
+    assert len(stories) == 3
+    key = (sample(1)["a"], sample(1)["b"])
+    assert (events[key]["label"], stories[key]["label"]) == ("same", "story")

@@ -65,6 +65,7 @@ from meshbowl.pipeline.clusterer import (
     sample_round1,
     sample_round2,
     sample_round3,
+    sample_round4,
     stories_refusal,
 )
 from meshbowl.pipeline.collector import (
@@ -853,7 +854,7 @@ async def cmd_cluster_sample(schema: str | None, round_number: int) -> int:
     """
     config = ClusteringConfig.load()
     label = EmbedderConfig.load().label
-    draw = {1: sample_round1, 2: sample_round2, 3: sample_round3}[round_number]
+    draw = {1: sample_round1, 2: sample_round2, 3: sample_round3, 4: sample_round4}[round_number]
     try:
         async with session_scope() as session:
             if schema:
@@ -1577,9 +1578,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--round",
         dest="round_number",
         type=int,
-        choices=(1, 2, 3),
+        choices=(1, 2, 3, 4),
         required=True,
-        help="the round of labels the sample is for; round 3 is about stories (ADR-194)",
+        help="the round of labels the sample is for; rounds 3 and 4 are about stories "
+        "(ADR-194, ADR-202)",
     )
     cluster_commands.add_parser(
         "label", help="answer the pairs that have no label yet; reads no database"

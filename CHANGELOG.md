@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-10-18 — Round 4 of labels: the sampler, the labeller, and the sample
+
+ADR-202, ADR-203. Section 4 of "What is built and run" of `docs/epics/second-snapshot.md`.
+It waits for the owner's labels now.
+
+- `clusterer.py`: `cluster sample --round 4` draws pairs of two channels from 0.40 up to
+  0.70 (0.70 out), inside `max_gap_days`, with no label of any round, whose two items are
+  in two different events of the schema. Six bands, 10, 10, 45, 45, 45 and 45 pairs, each
+  in the sha256 order of round 4; a short band gives what it has and the output says
+  "short of". The file is `eval/gold/pairs_round4.sample.jsonl`, never overwritten.
+- `cluster label` shows the guide of round 3 once before the first pair of round 4, with
+  the keys of a story; each answer is a line with `round: 4`. The gold reader counts rounds
+  3 and 4 as story rounds; the event study reads rounds 1 and 2 only.
+- Tests: 5 new in `tests/test_clusterer.py`, the sampler and labeller bullets of "Testing"
+  and the gold reader; the parser test now takes `--round 4` and refuses 5. 1,270 tests.
+- `cluster sample --round 4 --schema canon_v7`: 200 pairs, no band short. Pairs per band,
+  taken of those that exist: 0.40 10 of 47,094; 0.45 10 of 18,211; 0.50 45 of 7,237; 0.55
+  45 of 3,091; 0.60 45 of 1,328; 0.65 45 of 687. Checked with a throwaway script: no pair
+  has a label in `eval/gold/pairs.jsonl`, none is of one channel, none is inside one event.
+
 ## 2026-10-18 — The second snapshot and the schema `canon_v7`
 
 ADR-201, ADR-203. Sections 1 to 3 of "What is built and run" of

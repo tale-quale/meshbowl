@@ -123,6 +123,10 @@ TELEGRAM_HOSTS = ("t.me", "telegram.me")
 LABELS = ("same", "story", "different", "unsure")
 #: The round of labels under the guide of a story (ADR-194).
 STORY_ROUND = 3
+#: The second round under that guide, drawn from `canon_v7` (ADR-202).
+ROUND4 = 4
+#: The rounds whose lines the story study reads; the event study reads the others.
+STORY_ROUNDS = (STORY_ROUND, ROUND4)
 #: The letter the owner types, and the label it writes.
 ANSWERS = {"y": "same", "s": "story", "n": "different", "u": "unsure"}
 
@@ -853,11 +857,11 @@ def last_answers(
 ) -> dict[PairKey, Mapping[str, Any]]:
     """The answer that stands for each pair: the last line of a pair wins.
 
-    The event study reads the lines of rounds 1 and 2. Round 3 asks under the guide of a
-    story (ADR-194), so its lines are read with ``story`` only, and a pair of an earlier
-    round keeps its earlier line for the event study.
+    The event study reads the lines of rounds 1 and 2. Rounds 3 and 4 ask under the guide
+    of a story (ADR-194, ADR-202), so their lines are read with ``story`` only, and a pair
+    of an earlier round keeps its earlier line for the event study.
     """
-    return {pair_key(line): line for line in gold if (round_of(line) == STORY_ROUND) is story}
+    return {pair_key(line): line for line in gold if (round_of(line) in STORY_ROUNDS) is story}
 
 
 @dataclass(frozen=True, slots=True)
@@ -954,7 +958,7 @@ def render_pair(line: Mapping[str, Any], place: int, total: int) -> str:
         f"     {line[f'{side}_sentence']}"
         for number, side in ((1, "a"), (2, "b"))
     )
-    keys = _STORY_KEYS_LINES if round_of(line) == STORY_ROUND else _KEYS_LINES
+    keys = _STORY_KEYS_LINES if round_of(line) in STORY_ROUNDS else _KEYS_LINES
     return f"pair {place} of {total}\n\n{sides}\n\n{keys}"
 
 
@@ -987,14 +991,15 @@ def label_pairs(
 
     A pair is open per round: a pair of round 1 or 2 that round 3 shows again gets a new
     line with ``round: 3``, and its earlier line stays (ADR-194). The guide of round 3 is
-    shown once, before the first pair of round 3.
+    shown once, before the first pair of round 3, and once before the first pair of
+    round 4 (ADR-202).
     """
     by_key = {(pair_key(line), round_of(line)): line for line in samples}
     order = sorted(by_key, key=lambda key: (label_order(key[0]), key[1]))
     total = len(order)
     labelled = {(pair_key(line), round_of(line)) for line in read_gold(gold_file)} & set(by_key)
     answered = 0
-    guided = False
+    guided: set[int] = set()
 
     def next_open(start: int) -> int | None:
         return next((place for place in range(start, total) if order[place] not in labelled), None)
@@ -1002,9 +1007,9 @@ def label_pairs(
     place = next_open(0)
     while place is not None:
         key = order[place]
-        if key[1] == STORY_ROUND and not guided:
+        if key[1] in STORY_ROUNDS and key[1] not in guided:
             show(STORY_GUIDE)
-            guided = True
+            guided.add(key[1])
         show(render_pair(by_key[key], place + 1, total))
         answer = _answer(ask)
         while answer not in (*ANSWERS, "b", "q"):
@@ -3353,6 +3358,95 @@ async def sample_round3(
         path=path,
         written=bool(lines),
         gone=gone,
+    )
+
+
+# --------------------------------------------------------------------------- round 4
+
+#: Round 4 (ADR-202, ``second-snapshot.md``, "Round 4 of labels"): pairs of two channels
+#: from 0.40 up to 0.70 with no label, whose two items are in two different events, drawn
+#: per band of 0.05 up to its quota.
+ROUND4_FROM = 0.40
+ROUND4_UNDER = 0.70
+ROUND4_QUOTAS = {0.40: 10, 0.45: 10, 0.50: 45, 0.55: 45, 0.60: 45, 0.65: 45}
+
+
+def draw_round4(
+    pairs: Iterable[Pair],
+    labelled: Iterable[PairKey],
+    event_of: Mapping[int, int],
+    max_gap: timedelta,
+) -> list[Drawn]:
+    """The sample of round 4: one stratum per band, each in the sha256 order of the round.
+
+    A pair is drawn when its two posts are of two channels at most ``max_gap`` apart, it
+    has no label of any round, and ``event_of`` puts its two items in two different
+    events. An item with no event is in no pair. A band with fewer pairs than its quota
+    gives what it has, and no other band takes its place.
+    """
+    taken_before = set(labelled)
+    bands: dict[float, list[Pair]] = {edge: [] for edge in ROUND4_QUOTAS}
+    for pair in pairs:
+        if (
+            pair.one_channel
+            or pair.gap > max_gap
+            or not ROUND4_FROM <= pair.similarity < ROUND4_UNDER
+            or pair.key in taken_before
+        ):
+            continue
+        first, second = event_of.get(pair.a.id), event_of.get(pair.b.id)
+        if first is None or second is None or first == second:
+            continue
+        bands[band_of(pair.similarity)].append(pair)
+    name = round_name(ROUND4)
+    drawn = []
+    for edge, quota in ROUND4_QUOTAS.items():
+        ordered = sorted(bands[edge], key=lambda pair: sample_order(name, pair.key))
+        drawn.append(Drawn(band_name(edge), quota, len(ordered), tuple(ordered[:quota])))
+    return drawn
+
+
+async def read_events(session: AsyncSession) -> dict[int, int]:
+    """The event of each item that has one, by item id."""
+    rows = await session.execute(select(ClusterNews.news_id, ClusterNews.cluster_id))
+    return dict(rows.tuples().all())
+
+
+async def sample_round4(
+    session: AsyncSession, settings: ClusteringConfig, label: str, *, root: Path | None = None
+) -> SampleReport:
+    """Draw the sample of round 4 from the schema, its events and the gold file.
+
+    Raises :class:`SampleExists` before the database is read when the file is there.
+    """
+    path = sample_path(ROUND4, root)
+    if path.exists():
+        raise SampleExists(path)
+    gold = read_gold(gold_path(root))
+    corpus = await read_corpus(session, label)
+    space = Space.of(corpus, settings)
+    drawn = draw_round4(
+        space.pairs(settings, floor=ROUND4_FROM),
+        {pair_key(line) for line in gold},
+        await read_events(session),
+        settings.max_gap,
+    )
+    lines = [
+        sample_line(
+            pair, corpus.posts, round_number=ROUND4, stratum=stratum.stratum, embedding_model=label
+        )
+        for stratum in drawn
+        for pair in stratum.taken
+    ]
+    if lines:
+        write_sample(path, lines)
+    return SampleReport(
+        label=label,
+        items=len(corpus.items),
+        without_vector=corpus.without_vector,
+        drawn=tuple(drawn),
+        path=path,
+        written=bool(lines),
     )
 
 

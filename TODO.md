@@ -31,6 +31,8 @@ Design for the two items of step 3a, the second snapshot and round 4:
   - then `cluster sample --round 4 --schema canon_v7`, and commit the sample file
   **Done when:** the four checks pass, the sample file is committed, and `CHANGELOG.md`
   has the entry with the pairs per band. The owner then labels; this item waits for that.
+  Status 2026-10-18: built, tested, and the sample of 200 pairs is committed. Waits for the
+  owner's labels: `uv run python -m meshbowl.cli cluster label`.
   After the labels, the `CHANGELOG.md` entry gives `y`, `s` and `n` per band, each with
   its 95% interval (`wilson`), and the item waits for the owner's decision: go on to step
   4, or label more.
