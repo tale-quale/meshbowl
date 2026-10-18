@@ -365,7 +365,7 @@ one at a time, in the order of the sha256 of its two content hashes. So the stra
 mixed, and the order says nothing.
 
 ```
-pair 37 of 120
+round 1 · pair 37 of 120
 
   1  kod_ru · 2026-09-22 14:05 UTC · https://t.me/kod_ru/27650
      <canonical sentence>
@@ -378,15 +378,20 @@ pair 37 of 120
 >
 ```
 
-- "of 120" counts the pairs of all sample files that exist. The number in front is the
-  place of the pair among them.
+- A session reads only the open rounds: the rounds whose sample still holds a pair with
+  no label. The earliest open round comes first, and the next open round follows in the
+  same session. With no open round it says so in one line and asks nothing (ADR-204).
+- "of 120" counts the pairs of the round's sample file. The number in front is the place
+  of the pair among them, in the order above, so a labelled pair keeps its number.
 - The similarity and the stratum are never shown. The owner must not learn the answer
   from the number.
 - The answer is one letter and Enter. Any other input asks again.
 - Each answer is written to the gold file at once. `q` or a closed window loses nothing,
   and the next start goes on with the first pair that has no label.
-- `b` shows the pair before again. Its new answer is a new line, and the last line of a
-  pair wins.
+- `b` shows the pair before again, inside the same round only; on the first pair of a
+  round it shows "this is the first pair". Its new answer is a new line, and the last line
+  of a pair wins.
+- The end line counts per open round: `round 4: 120 of 200 pairs have a label, 80 left`.
 - The command reads no database. A sample line holds all it shows.
 
 **The guide for the owner.** Ask one question: do both items report the same thing that

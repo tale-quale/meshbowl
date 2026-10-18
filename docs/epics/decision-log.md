@@ -261,6 +261,24 @@ Measured, 2026-10-17, for the session: the live database holds no post after 202
 
 **Short:** The design of `docs/epics/second-snapshot.md` was reviewed after it was confirmed, verdict REVISE, and the owner accepted every proposed outcome. Accepted with a change of the design: round 4 draws only pairs whose two items are in two events (objection 2; measured: 166 of 723 fresh pairs at 0.60 to 0.70 lie in one event of `canon_v6`); the bands become 10, 10, 45, 45, 45, 45 (9). Accepted as fixes of the file: the `s` count is reported after the labels and the owner decides, with no fixed bar (1); the story study prints rates per band and per round, never one rate over both rounds (3); a test loads two snapshots into one schema (4); the lost-label count is 0 on `canon_v6` today, so a loss is one `canon_v7` made (5); the item check moves to right after `canon run`, before the embedding and the paid build, since a cache hit does not prove the same item (6); "later events fall after the window" is a reason, not a measurement, and the sure gain is pairs up to 10 days apart across the boundary (10); a channel that stops early is reported, and 0.70 is out of the bands (11 and 12, in part); `q` stops labelling and the next run resumes (the User Advocate). Rejected: young view counts on the last days (the first snapshot was captured the same way, and ADR-159 accepts one late sample) (7); tiredness on the high bands (`cluster label` already mixes the strata by `label_order`, and round 3 took about 26 seconds a pair) (8); a channel problem behind the stopped live sweeps (no sweep was run after the live checks) (11, in part); a committed script for the owner's file (the files before it were made the same way) (12, in part). The Constraint Guardian found nothing: about 220 of 5,000 daily requests, about 55 MB for the sample, under $1.
 
+### ADR-204 — `cluster label` counts and steps back inside one open round · accepted
+
+**Short:** `cluster label` loads only the rounds that still hold a pair without a label, earliest round first; it shows `round N · pair K of M`, with K the place of the pair among the pairs of its round and M their count; `b` steps back inside the same round only, and on the first pair of a round shows "this is the first pair"; the end line counts per open round; with every round labelled it says so in one line and asks nothing; the guide starts "This round asks about stories" in place of "Round 3 asks about stories". Rejected: counting over all sample files (ADR-166 as built: round 4 showed "pair 1 of 559" and jumped over the hidden labelled pairs, and `b` could land on a pair of an older round); counting only the pairs still open at the start (a restart would renumber the round, and `b` could not reach an answer of an earlier session).
+
+Understanding summary, confirmed 2026-10-18:
+
+- What: a fix to the counter, the back key and the end line of `cluster label`.
+- Why: the owner saw "pair 1 of 559" at round 4, and "of 220" and "of 359" at rounds 2 and 3, and read it as every old pair asked again.
+- For whom: the owner, in each labelling session.
+- Constraints: the gold file and the sample files stay as they are; no label changes.
+- Success: round 4 shows "pair 1 of 200" and counts to 200; `b` never shows a pair of an older round.
+- Not in scope: sampling, the studies, the meaning of a label.
+
+Measured, 2026-10-18, on a copy of the gold file: the session skips all 359 labelled pairs and shows only pairs of round 4, numbered 1, 5, 6 of 559; the gold file holds 359 lines, one per pair of rounds 1 to 3, so no earlier `b` wrote a second line for an old pair.
+
+Assumptions written into the design: the order inside a round stays the sha256 order; a round 4 answer given before the fix stays and the next start goes on from the first open pair; this small fix has no epic file of its own, and the section "The command `cluster label`" of `clustering.md` holds it.
+
+
 ## Classification
 
 ### ADR-018 — Four facet axes · accepted
