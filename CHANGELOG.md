@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-10-18 — `cluster label` counts and steps back inside one open round
+
+ADR-204. Section "The command `cluster label`" of `docs/epics/clustering.md`.
+
+- `clusterer.py`: `label_pairs` reads only the open rounds, earliest first, and the next
+  open round follows in the same session. The first line of a pair is
+  `round N · pair K of M`, with K the place among all pairs of round N and M their count.
+  `b` steps back inside the round only, also onto an answer of an earlier session; on the
+  first pair of a round it shows "this is the first pair". The guide starts "This round
+  asks about stories."
+- `cli.py`: the end line is one per open round, `round N: X of M pairs have a label, L
+  left`; with no open round, one line says every round is labelled, and nothing is asked.
+- Tests: 4 new in `tests/test_clusterer.py`, and the old test of two rounds mixed in one
+  count is gone; the label tests read the new first line. 1,273 tests.
+- On a copy of the real gold file the first pair is `round 4 · pair 1 of 200`, no pair of
+  rounds 1 to 3 is shown, and the end line is `round 4: 0 of 200 pairs have a label, 200
+  left`. `eval/gold/` is not changed.
+
 ## 2026-10-18 — Round 4 of labels: the sampler, the labeller, and the sample
 
 ADR-202, ADR-203. Section 4 of "What is built and run" of `docs/epics/second-snapshot.md`.

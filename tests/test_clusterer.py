@@ -1247,9 +1247,22 @@ def session_over(
     return report, shown, script
 
 
+def counts(report: clusterer_module.LabelReport) -> list[tuple[int, int, int]]:
+    """Per open round: its number, its pairs, and its pairs with a label."""
+    return [(count.round, count.total, count.labelled) for count in report.rounds]
+
+
+def is_pair(text: str) -> bool:
+    return re.match(r"round \d+ · pair \d+ of \d+$", text.splitlines()[0]) is not None
+
+
+def first_lines(shown: Sequence[str]) -> list[str]:
+    return [text.splitlines()[0] for text in shown]
+
+
 def test_a_pair_is_shown_as_the_design_draws_it() -> None:
     assert render_pair(sample(0), 37, 120) == (
-        "pair 37 of 120\n"
+        "round 1 · pair 37 of 120\n"
         "\n"
         "  1  kod_ru · 2026-09-22 14:05 UTC · https://t.me/kod_ru/27650\n"
         "     Компания выпустила модель номер 0.\n"
@@ -1282,7 +1295,8 @@ def test_each_of_the_four_labels_is_written_at_once(tmp_path: Path) -> None:
     assert [(line["a"], line["b"]) for line in gold] == [
         (line["a"], line["b"]) for line in ordered(lines)
     ]
-    assert (report.total, report.answered, report.labelled) == (4, 4, 4)
+    assert report.answered == 4
+    assert counts(report) == [(1, 4, 4)]
 
 
 def test_an_answer_is_a_line_of_the_gold_file_with_the_fields_of_the_design(tmp_path: Path) -> None:
@@ -1312,8 +1326,12 @@ def test_a_wrong_letter_asks_again(tmp_path: Path) -> None:
     # Four wrong inputs, one answer, then the input closed on the second pair.
     assert script.prompts == ["> "] * 6
     assert [line["label"] for line in read_gold(path)] == ["same"]
-    assert [text.splitlines()[0] for text in shown] == ["pair 1 of 2", "pair 2 of 2"]
-    assert (report.answered, report.labelled) == (1, 1)
+    assert [text.splitlines()[0] for text in shown] == [
+        "round 1 · pair 1 of 2",
+        "round 1 · pair 2 of 2",
+    ]
+    assert report.answered == 1
+    assert counts(report) == [(1, 2, 1)]
 
 
 def test_b_shows_the_pair_before_again_and_its_last_line_wins(tmp_path: Path) -> None:
@@ -1324,11 +1342,11 @@ def test_b_shows_the_pair_before_again_and_its_last_line_wins(tmp_path: Path) ->
     report, shown, _script = session_over(lines, path, ["y", "b", "n", "s", "q"])
 
     assert [text.splitlines()[0] for text in shown] == [
-        "pair 1 of 3",
-        "pair 2 of 3",
-        "pair 1 of 3",
-        "pair 2 of 3",
-        "pair 3 of 3",
+        "round 1 · pair 1 of 3",
+        "round 1 · pair 2 of 3",
+        "round 1 · pair 1 of 3",
+        "round 1 · pair 2 of 3",
+        "round 1 · pair 3 of 3",
     ]
     gold = read_gold(path)
     assert [(line["a"], line["label"]) for line in gold] == [
@@ -1339,7 +1357,8 @@ def test_b_shows_the_pair_before_again_and_its_last_line_wins(tmp_path: Path) ->
     answers = last_answers(gold)
     assert answers[(first["a"], first["b"])]["label"] == "different"
     assert (third["a"], third["b"]) not in answers
-    assert (report.answered, report.labelled) == (3, 2)
+    assert report.answered == 3
+    assert counts(report) == [(1, 3, 2)]
 
 
 def test_after_two_steps_back_the_session_goes_on_with_the_next_pair_without_a_label(
@@ -1352,15 +1371,16 @@ def test_after_two_steps_back_the_session_goes_on_with_the_next_pair_without_a_l
 
     # Pair 2 keeps its label, so after the new answer for pair 1 comes pair 3.
     assert [text.splitlines()[0] for text in shown] == [
-        "pair 1 of 4",
-        "pair 2 of 4",
-        "pair 3 of 4",
-        "pair 2 of 4",
-        "pair 1 of 4",
-        "pair 3 of 4",
+        "round 1 · pair 1 of 4",
+        "round 1 · pair 2 of 4",
+        "round 1 · pair 3 of 4",
+        "round 1 · pair 2 of 4",
+        "round 1 · pair 1 of 4",
+        "round 1 · pair 3 of 4",
     ]
     assert [line["label"] for line in read_gold(path)] == ["same", "same", "different"]
-    assert (report.answered, report.labelled) == (3, 2)
+    assert report.answered == 3
+    assert counts(report) == [(1, 4, 2)]
 
 
 def test_b_on_the_first_pair_stays_on_it(tmp_path: Path) -> None:
@@ -1370,10 +1390,10 @@ def test_b_on_the_first_pair_stays_on_it(tmp_path: Path) -> None:
     _report, shown, _script = session_over(lines, path, ["b", "y", "q"])
 
     assert [text.splitlines()[0] for text in shown] == [
-        "pair 1 of 2",
+        "round 1 · pair 1 of 2",
         "this is the first pair",
-        "pair 1 of 2",
-        "pair 2 of 2",
+        "round 1 · pair 1 of 2",
+        "round 1 · pair 2 of 2",
     ]
     assert [line["label"] for line in read_gold(path)] == ["same"]
 
@@ -1386,7 +1406,11 @@ def test_b_reaches_a_pair_that_an_earlier_start_answered(tmp_path: Path) -> None
 
     _report, shown, _script = session_over(lines, path, ["b", "u", "q"])
 
-    assert [text.splitlines()[0] for text in shown] == ["pair 2 of 3", "pair 1 of 3", "pair 2 of 3"]
+    assert [text.splitlines()[0] for text in shown] == [
+        "round 1 · pair 2 of 3",
+        "round 1 · pair 1 of 3",
+        "round 1 · pair 2 of 3",
+    ]
     assert last_answers(read_gold(path))[(first["a"], first["b"])]["label"] == "unsure"
 
 
@@ -1397,11 +1421,16 @@ def test_a_second_start_goes_on_with_the_first_pair_that_has_no_label(tmp_path: 
 
     report, shown, _script = session_over(lines, path, ["s"])
 
-    assert (first_report.answered, first_report.labelled) == (2, 2)
+    assert first_report.answered == 2
+    assert counts(first_report) == [(1, 5, 2)]
     # The input closed after one answer: nothing is lost, and nothing is asked twice.
-    assert [text.splitlines()[0] for text in shown] == ["pair 3 of 5", "pair 4 of 5"]
+    assert [text.splitlines()[0] for text in shown] == [
+        "round 1 · pair 3 of 5",
+        "round 1 · pair 4 of 5",
+    ]
     assert [line["label"] for line in read_gold(path)] == ["same", "different", "story"]
-    assert (report.total, report.answered, report.labelled) == (5, 1, 3)
+    assert report.answered == 1
+    assert counts(report) == [(1, 5, 3)]
 
 
 def test_with_every_pair_labelled_nothing_is_shown(tmp_path: Path) -> None:
@@ -1413,7 +1442,7 @@ def test_with_every_pair_labelled_nothing_is_shown(tmp_path: Path) -> None:
 
     assert shown == []
     assert script.prompts == []
-    assert (report.total, report.answered, report.labelled) == (2, 0, 2)
+    assert (report.rounds, report.answered) == ((), 0)
 
 
 def test_the_similarity_and_the_stratum_are_never_shown(tmp_path: Path) -> None:
@@ -1433,23 +1462,94 @@ def test_the_similarity_and_the_stratum_are_never_shown(tmp_path: Path) -> None:
     assert "some/model@abc" not in output
 
 
-def test_the_pairs_of_two_sample_files_are_counted_and_placed_together(tmp_path: Path) -> None:
-    write_sample(sample_path(1, tmp_path), [sample(1), sample(2), sample(3)])
-    write_sample(sample_path(2, tmp_path), [sample(4, round=2), sample(5, round=2)])
+def test_two_open_rounds_come_in_order_with_their_own_counters(tmp_path: Path) -> None:
+    round_1 = [sample(1), sample(2), sample(3)]
+    round_2 = [sample(4, round=2), sample(5, round=2)]
+    write_sample(sample_path(2, tmp_path), round_2)
+    write_sample(sample_path(1, tmp_path), round_1)
     lines = read_samples(tmp_path)
 
     report, shown, _script = session_over(lines, gold_path(tmp_path), ["y"] * 5)
 
-    assert [text.splitlines()[0] for text in shown] == [
-        f"pair {place} of 5" for place in range(1, 6)
+    # Round 1 first, in the sha256 order of the two hashes, then round 2 from 1 again.
+    assert first_lines(shown) == [
+        "round 1 · pair 1 of 3",
+        "round 1 · pair 2 of 3",
+        "round 1 · pair 3 of 3",
+        "round 2 · pair 1 of 2",
+        "round 2 · pair 2 of 2",
     ]
     gold = read_gold(gold_path(tmp_path))
-    # The order is that of the sha256 of the two hashes, so the two rounds are mixed.
     assert [(line["a"], line["b"]) for line in gold] == [
-        (line["a"], line["b"]) for line in ordered(lines)
+        (line["a"], line["b"]) for line in [*ordered(round_1), *ordered(round_2)]
     ]
-    assert sorted(line["round"] for line in gold) == [1, 1, 1, 2, 2]
-    assert report.total == 5
+    assert [line["round"] for line in gold] == [1, 1, 1, 2, 2]
+    assert counts(report) == [(1, 3, 3), (2, 2, 2)]
+
+
+def rounds_1_2_labelled_and_3_open(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """Rounds 1 and 2 fully labelled and round 3 open, with one pair of round 1 in round 3."""
+    round_1 = [sample(number) for number in range(1, 4)]
+    round_2 = [sample(number, round=2) for number in range(4, 6)]
+    round_3 = [sample(number, round=3) for number in range(6, 9)]
+    round_3.append(sample(1, round=3, stratum="different_again"))
+    for line in [*round_1, *round_2]:
+        append_gold(path, answer(line, "different"))
+    return [*round_1, *round_2, *round_3], [line["a"] for line in ordered(round_3)]
+
+
+def test_with_rounds_1_and_2_labelled_only_round_3_is_shown_and_counted(tmp_path: Path) -> None:
+    path = gold_path(tmp_path)
+    lines, round_3 = rounds_1_2_labelled_and_3_open(path)
+
+    report, shown, _script = session_over(lines, path, ["y", "s", "n", "u"])
+
+    assert [text for text in first_lines(shown) if is_pair(text)] == [
+        f"round 3 · pair {place} of 4" for place in range(1, 5)
+    ]
+    written = read_gold(path)[5:]
+    assert [line["a"] for line in written] == round_3
+    assert {line["round"] for line in written} == {3}
+    assert counts(report) == [(3, 4, 4)]
+
+
+def test_b_on_the_first_pair_of_a_round_shows_no_pair_of_an_earlier_round(tmp_path: Path) -> None:
+    path = gold_path(tmp_path)
+    lines, _round_3 = rounds_1_2_labelled_and_3_open(path)
+
+    _report, shown, _script = session_over(lines, path, ["b", "y", "b", "b", "q"])
+
+    assert shown[0] == clusterer_module.STORY_GUIDE
+    assert first_lines(shown[1:]) == [
+        "round 3 · pair 1 of 4",
+        "this is the first pair",
+        "round 3 · pair 1 of 4",
+        "round 3 · pair 2 of 4",
+        "round 3 · pair 1 of 4",
+        "this is the first pair",
+        "round 3 · pair 1 of 4",
+    ]
+
+
+def test_two_open_rounds_count_from_the_labels_already_given(tmp_path: Path) -> None:
+    round_1 = ordered([sample(number) for number in range(1, 4)])
+    round_2 = ordered([sample(number, round=2) for number in range(4, 7)])
+    path = gold_path(tmp_path)
+    append_gold(path, answer(round_1[0], "same"))
+    append_gold(path, answer(round_2[1], "same"))
+
+    report, shown, _script = session_over([*round_1, *round_2], path, ["y", "y", "y", "b", "q"])
+
+    # A labelled pair keeps its number, and `b` reaches it inside its round only.
+    assert first_lines(shown) == [
+        "round 1 · pair 2 of 3",
+        "round 1 · pair 3 of 3",
+        "round 2 · pair 1 of 3",
+        "round 2 · pair 3 of 3",
+        "round 2 · pair 2 of 3",
+    ]
+    assert report.answered == 3
+    assert counts(report) == [(1, 3, 3), (2, 3, 2)]
 
 
 def test_the_order_of_the_pairs_is_the_sha256_of_the_two_hashes() -> None:
@@ -1465,8 +1565,8 @@ def test_a_label_of_a_pair_outside_the_sample_files_is_not_counted(tmp_path: Pat
 
     report, shown, _script = session_over(lines, path, ["q"])
 
-    assert shown[0].startswith("pair 1 of 2")
-    assert (report.total, report.labelled) == (2, 0)
+    assert shown[0].startswith("round 1 · pair 1 of 2")
+    assert counts(report) == [(1, 2, 0)]
 
 
 # ------------------------------------------------------------------------ the database
@@ -1811,18 +1911,34 @@ def test_the_label_command_asks_writes_and_says_what_is_left(
     assert cmd_cluster_label() == 0
 
     output = capsys.readouterr().out
-    assert output.count("pair 1 of 3") == output.count("pair 3 of 3") == 1
+    assert output.count("round 1 · pair 1 of 3") == output.count("round 1 · pair 3 of 3") == 1
     assert "[y] same happening" in output
-    assert output.splitlines()[-1] == "2 of 3 pairs have a label, 1 left"
+    assert output.splitlines()[-1] == "round 1: 2 of 3 pairs have a label, 1 left"
     for hidden in ("0.83", "band_0.80"):
         assert hidden not in output
     gold = read_gold(gold_path(tmp_path))
     assert [line["label"] for line in gold] == ["same", "story"]
     assert all(line["labelled_at"].endswith("Z") for line in gold)
 
-    typed(monkeypatch, ["n"])
+    write_sample(sample_path(2, tmp_path), [sample(4, round=2), sample(5, round=2)])
+    typed(monkeypatch, ["n", "y", "q"])
     assert cmd_cluster_label() == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "3 of 3 pairs have a label, 0 left"
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "round 1: 3 of 3 pairs have a label, 0 left",
+        "round 2: 1 of 2 pairs have a label, 1 left",
+    ]
+
+    typed(monkeypatch, ["s"])
+    assert cmd_cluster_label() == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "round 2: 2 of 2 pairs have a label, 0 left"
+
+    script = typed(monkeypatch, ["y"])
+    assert cmd_cluster_label() == 0
+    # With no open round: one line, and no question.
+    assert capsys.readouterr().out.splitlines() == [
+        "every round is labelled: there is no pair to ask about"
+    ]
+    assert script.prompts == []
 
 
 def test_the_label_command_with_no_sample_file_is_one_line_and_exit_code_one(
@@ -3858,12 +3974,14 @@ def test_the_guide_of_a_story_is_shown_once_and_for_round_3_only(tmp_path: Path)
 
     assert shown.count(clusterer_module.STORY_GUIDE) == 1
     guide = shown.index(clusterer_module.STORY_GUIDE)
-    pairs = [text for text in shown if text.startswith("pair ")]
+    pairs = [text for text in shown if is_pair(text)]
     story_keys = "[y] the same happening   [s] the same story, another event   [n] another story"
     first_story = next(place for place, text in enumerate(shown) if story_keys in text)
     assert guide == first_story - 1
     assert sum(story_keys in text for text in pairs) == 2
     assert sum("[n] different" in text for text in pairs) == 2
+    # It names no round, so it holds for round 3 and round 4 (ADR-204).
+    assert clusterer_module.STORY_GUIDE.startswith("This round asks about stories. A story is")
     # The rule and the five examples of ADR-194.
     for example in ("GPT-6 Sol", "Anthropic", "iPhone 19", "Kanye West", "Sift"):
         assert example in clusterer_module.STORY_GUIDE
@@ -3885,16 +4003,18 @@ def test_a_pair_of_an_earlier_round_gets_a_second_line_in_round_3(tmp_path: Path
 
     gold = read_gold(path)
     assert [(line["round"], line["label"]) for line in gold] == [(1, "different"), (3, "story")]
-    assert (report.total, report.answered, report.labelled) == (2, 1, 2)
+    # Round 1 has its label, so only round 3 is open.
+    assert report.answered == 1
+    assert counts(report) == [(3, 1, 1)]
     key = (first["a"], first["b"])
     # The event study keeps the line of round 1; the story study reads round 3.
     assert last_answers(gold)[key]["label"] == "different"
     assert last_answers(gold, story=True)[key]["label"] == "story"
-    assert sum(text.startswith("pair ") for text in shown) == 1
+    assert sum(is_pair(text) for text in shown) == 1
 
     report, shown, _script = session_over([first, again], path, [])
-    assert (report.answered, report.labelled) == (0, 2)
-    assert not any(text.startswith("pair ") for text in shown)
+    assert (report.rounds, report.answered) == ((), 0)
+    assert not any(is_pair(text) for text in shown)
 
 
 # ------------------------------------------------------------------------------ round 4
@@ -4041,7 +4161,7 @@ def test_the_guide_is_shown_once_before_the_first_pair_of_round_4_and_answers_sa
     report, shown, _script = session_over(lines, path, ["s", "y", "n"])
 
     assert shown.count(clusterer_module.STORY_GUIDE) == 1
-    pairs = [place for place, text in enumerate(shown) if text.startswith("pair ")]
+    pairs = [place for place, text in enumerate(shown) if is_pair(text)]
     assert shown.index(clusterer_module.STORY_GUIDE) == pairs[0] - 1
     story_keys = "[y] the same happening   [s] the same story, another event   [n] another story"
     assert all(story_keys in shown[place] for place in pairs)

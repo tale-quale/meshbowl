@@ -929,10 +929,10 @@ _STORY_KEYS_LINES = (
     "[u] cannot tell          [b] back one pair                   [q] stop"
 )
 
-#: The guide of round 3: the rule of a story and the owner's five examples (ADR-194). It is
-#: shown once, before the first pair of round 3.
+#: The guide of a story round: the rule of a story and the owner's five examples (ADR-194).
+#: It is shown once, before the first pair of each story round.
 STORY_GUIDE = """\
-Round 3 asks about stories. A story is one subject and its direct steps: one product, one
+This round asks about stories. A story is one subject and its direct steps: one product, one
 plan or one event, and what follows from it. Another main actor, also in a reply, is
 another story. Another version or another instance of the subject is another story. A
 later time alone never makes another story.
@@ -959,19 +959,32 @@ def render_pair(line: Mapping[str, Any], place: int, total: int) -> str:
         for number, side in ((1, "a"), (2, "b"))
     )
     keys = _STORY_KEYS_LINES if round_of(line) in STORY_ROUNDS else _KEYS_LINES
-    return f"pair {place} of {total}\n\n{sides}\n\n{keys}"
+    return f"round {round_of(line)} · pair {place} of {total}\n\n{sides}\n\n{keys}"
+
+
+@dataclass(frozen=True, slots=True)
+class RoundCount:
+    """One round that was open when ``cluster label`` started, as the session left it."""
+
+    round: int
+    #: The pairs of the round's sample.
+    total: int
+    #: The pairs of the round with a line of that round in the gold file.
+    labelled: int
+
+    @property
+    def left(self) -> int:
+        return self.total - self.labelled
 
 
 @dataclass(frozen=True, slots=True)
 class LabelReport:
     """What one start of ``cluster label`` did."""
 
-    #: The pairs of all sample files.
-    total: int
+    #: The rounds that were open at the start, earliest first. Empty: every round is labelled.
+    rounds: tuple[RoundCount, ...]
     #: The answers written by this start. A pair answered again counts again.
     answered: int
-    #: The pairs with a label when it ended.
-    labelled: int
 
 
 def label_pairs(
@@ -982,61 +995,85 @@ def label_pairs(
     show: Callable[[str], None],
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> LabelReport:
-    """Show each pair that has no label yet, and write each answer at once.
+    """Show each pair of the open rounds that has no label yet, and write each answer at once.
 
-    ``ask`` is ``input`` and ``show`` is ``print``, and a test replaces both. The pairs
-    come in the order of :func:`label_order`. ``b`` goes one pair back in that order; its
-    new answer is a new line, and the last line of a pair wins. ``q``, or an input that
-    is closed, stops: every answer is in the file already.
+    ``ask`` is ``input`` and ``show`` is ``print``, and a test replaces both. A round is
+    open while its sample holds a pair with no line of that round in the gold file. The
+    open rounds come earliest first, in one session. Inside a round the pairs come in the
+    order of :func:`label_order`, and a pair is numbered by its place among all pairs of
+    its round, labelled ones too (ADR-204). ``b`` goes one pair back inside the round, also
+    onto a pair an earlier start answered; its new answer is a new line, and the last line
+    of a pair wins. ``q``, or an input that is closed, stops: every answer is in the file
+    already.
 
     A pair is open per round: a pair of round 1 or 2 that round 3 shows again gets a new
-    line with ``round: 3``, and its earlier line stays (ADR-194). The guide of round 3 is
+    line with ``round: 3``, and its earlier line stays (ADR-194). The guide of a story is
     shown once, before the first pair of round 3, and once before the first pair of
     round 4 (ADR-202).
     """
     by_key = {(pair_key(line), round_of(line)): line for line in samples}
-    order = sorted(by_key, key=lambda key: (label_order(key[0]), key[1]))
-    total = len(order)
+    rounds: dict[int, list[tuple[PairKey, int]]] = {}
+    for key in sorted(by_key, key=lambda key: (key[1], label_order(key[0]))):
+        rounds.setdefault(key[1], []).append(key)
     labelled = {(pair_key(line), round_of(line)) for line in read_gold(gold_file)} & set(by_key)
+    open_rounds = [
+        number for number, order in rounds.items() if any(key not in labelled for key in order)
+    ]
     answered = 0
-    guided: set[int] = set()
 
-    def next_open(start: int) -> int | None:
-        return next((place for place in range(start, total) if order[place] not in labelled), None)
-
-    place = next_open(0)
-    while place is not None:
-        key = order[place]
-        if key[1] in STORY_ROUNDS and key[1] not in guided:
-            show(STORY_GUIDE)
-            guided.add(key[1])
-        show(render_pair(by_key[key], place + 1, total))
-        answer = _answer(ask)
-        while answer not in (*ANSWERS, "b", "q"):
-            answer = _answer(ask)
-        if answer == "q":
-            break
-        if answer == "b":
-            if place == 0:
-                show("this is the first pair")
-            else:
-                place -= 1
-            continue
-        sample = by_key[key]
-        append_gold(
-            gold_file,
-            {
-                "a": key[0][0],
-                "b": key[0][1],
-                "label": ANSWERS[answer],
-                **{name: value for name, value in sample.items() if name not in ("a", "b")},
-                "labelled_at": _stamp(now()),
-            },
+    def next_open(order: Sequence[tuple[PairKey, int]], start: int) -> int | None:
+        return next(
+            (place for place in range(start, len(order)) if order[place] not in labelled), None
         )
-        labelled.add(key)
-        answered += 1
-        place = next_open(place + 1)
-    return LabelReport(total=total, answered=answered, labelled=len(labelled))
+
+    def ask_round(order: Sequence[tuple[PairKey, int]]) -> bool:
+        """Ask the open pairs of one round. False when the owner stopped."""
+        nonlocal answered
+        place = next_open(order, 0)
+        while place is not None:
+            key = order[place]
+            show(render_pair(by_key[key], place + 1, len(order)))
+            answer = _answer(ask)
+            while answer not in (*ANSWERS, "b", "q"):
+                answer = _answer(ask)
+            if answer == "q":
+                return False
+            if answer == "b":
+                if place == 0:
+                    show("this is the first pair")
+                else:
+                    place -= 1
+                continue
+            sample = by_key[key]
+            append_gold(
+                gold_file,
+                {
+                    "a": key[0][0],
+                    "b": key[0][1],
+                    "label": ANSWERS[answer],
+                    **{name: value for name, value in sample.items() if name not in ("a", "b")},
+                    "labelled_at": _stamp(now()),
+                },
+            )
+            labelled.add(key)
+            answered += 1
+            place = next_open(order, place + 1)
+        return True
+
+    for number in open_rounds:
+        if number in STORY_ROUNDS:
+            show(STORY_GUIDE)
+        if not ask_round(rounds[number]):
+            break
+    counts = tuple(
+        RoundCount(
+            round=number,
+            total=len(rounds[number]),
+            labelled=sum(key in labelled for key in rounds[number]),
+        )
+        for number in open_rounds
+    )
+    return LabelReport(rounds=counts, answered=answered)
 
 
 def _answer(ask: Callable[[str], str]) -> str:

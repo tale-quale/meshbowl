@@ -265,19 +265,6 @@ Measured, 2026-10-17, for the session: the live database holds no post after 202
 
 **Short:** `cluster label` loads only the rounds that still hold a pair without a label, earliest round first; it shows `round N · pair K of M`, with K the place of the pair among the pairs of its round and M their count; `b` steps back inside the same round only, and on the first pair of a round shows "this is the first pair"; the end line counts per open round; with every round labelled it says so in one line and asks nothing; the guide starts "This round asks about stories" in place of "Round 3 asks about stories". Rejected: counting over all sample files (ADR-166 as built: round 4 showed "pair 1 of 559" and jumped over the hidden labelled pairs, and `b` could land on a pair of an older round); counting only the pairs still open at the start (a restart would renumber the round, and `b` could not reach an answer of an earlier session).
 
-Understanding summary, confirmed 2026-10-18:
-
-- What: a fix to the counter, the back key and the end line of `cluster label`.
-- Why: the owner saw "pair 1 of 559" at round 4, and "of 220" and "of 359" at rounds 2 and 3, and read it as every old pair asked again.
-- For whom: the owner, in each labelling session.
-- Constraints: the gold file and the sample files stay as they are; no label changes.
-- Success: round 4 shows "pair 1 of 200" and counts to 200; `b` never shows a pair of an older round.
-- Not in scope: sampling, the studies, the meaning of a label.
-
-Measured, 2026-10-18, on a copy of the gold file: the session skips all 359 labelled pairs and shows only pairs of round 4, numbered 1, 5, 6 of 559; the gold file holds 359 lines, one per pair of rounds 1 to 3, so no earlier `b` wrote a second line for an old pair.
-
-Assumptions written into the design: the order inside a round stays the sha256 order; a round 4 answer given before the fix stays and the next start goes on from the first open pair; this small fix has no epic file of its own, and the section "The command `cluster label`" of `clustering.md` holds it.
-
 
 ## Classification
 

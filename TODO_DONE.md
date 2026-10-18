@@ -2199,3 +2199,27 @@ Search it by keyword and read only the matching item. Never read it whole.
   `canon_v6`, and 0 labels are left out; the file exists; `CHANGELOG.md` has the entry
   with the test count, the posts, items and events, the cost of each paid step, and how
   each part of the file was computed.
+- [x] **[phase 5]** `cluster label` counts and steps back inside one open round (ADR-204).
+  Section "The command `cluster label`" of `clustering.md`. Do it before the owner labels
+  round 4.
+  - `label_pairs` reads only the open rounds: a round whose sample holds a pair with no
+    line of that round in the gold file. Earliest open round first; the next open round
+    follows in the same session. Order inside a round: `label_order`, as now
+  - the first line of a pair is `round N · pair K of M`: K the place among all pairs of
+    round N, labelled ones too, M the pairs of round N
+  - `b` goes back inside the same round only, also onto a pair answered in an earlier
+    session; on the first pair of a round: "this is the first pair"
+  - the end line of `cmd_cluster_label`, one per open round:
+    `round N: X of M pairs have a label, L left`; with no open round, one line that says
+    every round is labelled, and no question
+  - `STORY_GUIDE` starts "This round asks about stories." in place of "Round 3 asks about
+    stories."; the rest of the text stays
+  - tests: a gold file with rounds 1 and 2 fully labelled and round 3 open shows only
+    round 3, numbered 1 to M of round 3; `b` on the first pair of round 3 does not show a
+    pair of round 2; two open rounds come in order with their own counters; no open round
+    asks nothing; the existing label tests pass with the new first line
+  - a run on a copy of the real gold file shows `round 4 · pair 1 of 200` first and no
+    pair of rounds 1 to 3
+  **Done when:** the four checks pass and `CHANGELOG.md` has the entry with the test count.
+  `eval/gold/` is not changed.
+

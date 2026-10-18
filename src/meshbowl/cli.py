@@ -1153,8 +1153,15 @@ def cmd_cluster_label() -> int:
     except GoldFileInvalid as exc:
         print(exc)
         return 1
-    left = report.total - report.labelled
-    print(f"\n{report.labelled} of {report.total} pairs have a label, {left} left")
+    if not report.rounds:
+        print("every round is labelled: there is no pair to ask about")
+        return 0
+    print()
+    for count in report.rounds:
+        print(
+            f"round {count.round}: {count.labelled} of {count.total} pairs have a label, "
+            f"{count.left} left"
+        )
     return 0
 
 

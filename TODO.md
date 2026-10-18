@@ -16,30 +16,6 @@ story prompt (`## Discovered`).
 Design for the two items of step 3a, the second snapshot and round 4:
 `docs/epics/second-snapshot.md` (ADR-201 to ADR-203). Do them in this order.
 
-- [ ] **[phase 5]** `cluster label` counts and steps back inside one open round (ADR-204).
-  Section "The command `cluster label`" of `clustering.md`. Do it before the owner labels
-  round 4.
-  - `label_pairs` reads only the open rounds: a round whose sample holds a pair with no
-    line of that round in the gold file. Earliest open round first; the next open round
-    follows in the same session. Order inside a round: `label_order`, as now
-  - the first line of a pair is `round N · pair K of M`: K the place among all pairs of
-    round N, labelled ones too, M the pairs of round N
-  - `b` goes back inside the same round only, also onto a pair answered in an earlier
-    session; on the first pair of a round: "this is the first pair"
-  - the end line of `cmd_cluster_label`, one per open round:
-    `round N: X of M pairs have a label, L left`; with no open round, one line that says
-    every round is labelled, and no question
-  - `STORY_GUIDE` starts "This round asks about stories." in place of "Round 3 asks about
-    stories."; the rest of the text stays
-  - tests: a gold file with rounds 1 and 2 fully labelled and round 3 open shows only
-    round 3, numbered 1 to M of round 3; `b` on the first pair of round 3 does not show a
-    pair of round 2; two open rounds come in order with their own counters; no open round
-    asks nothing; the existing label tests pass with the new first line
-  - a run on a copy of the real gold file shows `round 4 · pair 1 of 200` first and no
-    pair of rounds 1 to 3
-  **Done when:** the four checks pass and `CHANGELOG.md` has the entry with the test count.
-  `eval/gold/` is not changed.
-
 - [ ] **[phase 5]** Round 4 of labels (ADR-202, ADR-203). Section 4 of "What is built and
   run". Needs the item above.
   - `cluster sample --round 4`: pairs of two channels from 0.40 up to 0.70 (0.70 out),
