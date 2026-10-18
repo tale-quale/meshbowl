@@ -2178,3 +2178,24 @@ Search it by keyword and read only the matching item. Never read it whole.
   (`## Discovered` has how the 100 spread).
   **Labelled 2026-10-17:** 139 lines with `round: 3`, one per pair of the sample.
 
+- [x] **[phase 5]** The second snapshot and the schema `canon_v7` (ADR-201, ADR-203).
+  Sections 1 to 3 of "What is built and run".
+  - test: `corpus load` of two snapshots into one schema, as "Testing" says
+  - `corpus capture --from 2026-09-28 --to 2026-10-16`; resume on a stop; `corpus verify
+    2026-09-28_2026-10-16` passes; report a channel whose stop is not `window_edge` or
+    `history_end` after a resume
+  - the key check prints `8c8`; then the seven steps of "The schema `canon_v7`" in order,
+    with the ceilings named there: both loads, `facets seed`, the `canon run` dry run,
+    `canon run`, the item check against `canon_v6`, `embed run`, the `cluster build` dry
+    run and the build with `PYTHONUTF8=1`
+  - stop and report, paying nothing more: a dry run that prices posts of the first window;
+    an item of `canon_v6` missing from `canon_v7`; a label of `eval/gold/pairs.jsonl` that
+    does not find its two items after the embedding
+  - a throwaway script writes `eval/clusters/canon_v7_<date>.md`, parts 1 to 3 of "The
+    file for the owner". The file is committed; the script is not
+  - do not tune the event stage, and do not run `keywords build`
+  **Done when:** the four checks pass; `eval/corpus/2026-09-28_2026-10-16/posts.jsonl` and
+  `manifest.json` are committed, with `finished_at` set; `canon_v7` holds every item of
+  `canon_v6`, and 0 labels are left out; the file exists; `CHANGELOG.md` has the entry
+  with the test count, the posts, items and events, the cost of each paid step, and how
+  each part of the file was computed.

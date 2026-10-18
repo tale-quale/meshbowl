@@ -1,5 +1,44 @@
 # Changelog
 
+## 2026-10-18 — The second snapshot and the schema `canon_v7`
+
+ADR-201, ADR-203. Sections 1 to 3 of "What is built and run" of
+`docs/epics/second-snapshot.md`. 1,265 tests: one new in `tests/test_corpus.py`, two
+snapshots loaded into one schema, each post once, a second load of either and a second
+`facets seed` changing no row.
+
+- `corpus capture --from 2026-09-28 --to 2026-10-16`: 14 channels, 204 pages, 204 requests,
+  2,514 posts, 25.3 MB raw, 17 minutes, no resume needed. Every channel stopped at
+  `window_edge`. `corpus verify 2026-09-28_2026-10-16` passes; `finished_at` is set.
+  `posts.jsonl` and `manifest.json` are committed, `raw/` is not.
+- The key check printed `8c8`. Both loads into `canon_v7`: 1,839 and 2,514 posts, all new;
+  `facets seed`: 11 and 5 values.
+- `canon run --dry-run` priced all 4,340 posts with text at $0.4268: it reads no cache.
+  The rule of step 3 was checked another way, by a throwaway script that looks up the
+  cache key of each post's first prompt: all 1,836 posts of the first window are in the
+  cache, and 2,391 of the 2,504 of the second are not. `canon run --max-usd 0.50`: 4,353
+  posts, 2,596 calls, 2,138 cached, 3,719 items, 99.8% of quotes verified; $0.1883 billed,
+  22 minutes.
+- The item check: all 1,566 items of `canon_v6`, by `content_sha256`, are in `canon_v7`.
+- `embed run`: 3,719 vectors, 14 minutes on the CPU. All 359 lines of
+  `eval/gold/pairs.jsonl` find both items with a vector: 0 labels left out.
+- `cluster build`: the dry run estimated $0.0710, pricing the second model at $0.0000 from
+  the price table. Under `--max-usd 0.14` the build stopped after 2,016 items, $0.1430
+  billed. A second dry run, which priced from those calls, estimated $0.5206; the build
+  under `--max-usd 1.04` settled all 3,719 items in 2,391 events: 19 bridge merges, 16
+  joins stopped by the guard; 2,100 calls for $0.3941 billed, 1 h 52 min, of which the
+  second model 1 h 39 min. Both with `PYTHONUTF8=1`.
+- Cost of `canon_v7` from `llm_calls`: $0.7254 in all, $0.1883 for `canon run` and $0.5371
+  for the two builds. The design guessed about $0.45.
+- `eval/clusters/canon_v7_2026-10-18.md`, written by a throwaway script that is not
+  committed. Part 1: the printed report of the second build, and the cost per stage summed
+  from `llm_calls` of `canon_v7` since the start of `canon run`. Part 2: each event of
+  `canon_v6` against the events of `canon_v7`, first-window items only, matched by
+  `content_sha256`: all 1,027 are the same, none split or joined. Part 3: the 20 largest of
+  the 29 events that hold items of both windows, ordered by items and then by their first
+  item.
+- `TODO.md`, `## Discovered`: the two dry runs miss the real cost (phase 5).
+
 ## 2026-10-17 — The owner's labels of round 3
 
 Step 3 of "The order of the work" of `docs/epics/stories-and-events.md` is closed. No code

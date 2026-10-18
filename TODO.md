@@ -16,29 +16,6 @@ story prompt (`## Discovered`).
 Design for the two items of step 3a, the second snapshot and round 4:
 `docs/epics/second-snapshot.md` (ADR-201 to ADR-203). Do them in this order.
 
-- [ ] **[phase 5]** The second snapshot and the schema `canon_v7` (ADR-201, ADR-203).
-  Sections 1 to 3 of "What is built and run".
-  - test: `corpus load` of two snapshots into one schema, as "Testing" says
-  - `corpus capture --from 2026-09-28 --to 2026-10-16`; resume on a stop; `corpus verify
-    2026-09-28_2026-10-16` passes; report a channel whose stop is not `window_edge` or
-    `history_end` after a resume
-  - the key check prints `8c8`; then the seven steps of "The schema `canon_v7`" in order,
-    with the ceilings named there: both loads, `facets seed`, the `canon run` dry run,
-    `canon run`, the item check against `canon_v6`, `embed run`, the `cluster build` dry
-    run and the build with `PYTHONUTF8=1`
-  - stop and report, paying nothing more: a dry run that prices posts of the first window;
-    an item of `canon_v6` missing from `canon_v7`; a label of `eval/gold/pairs.jsonl` that
-    does not find its two items after the embedding
-  - a throwaway script writes `eval/clusters/canon_v7_<date>.md`, parts 1 to 3 of "The
-    file for the owner". The file is committed; the script is not
-  - do not tune the event stage, and do not run `keywords build`
-  Status 2026-10-18: capture, verify, loads, seed, `canon run`, item check, `embed run` and
-  label check done; the build stopped at its ceiling, 1,703 items left.
-  **Done when:** the four checks pass; `eval/corpus/2026-09-28_2026-10-16/posts.jsonl` and
-  `manifest.json` are committed, with `finished_at` set; `canon_v7` holds every item of
-  `canon_v6`, and 0 labels are left out; the file exists; `CHANGELOG.md` has the entry
-  with the test count, the posts, items and events, the cost of each paid step, and how
-  each part of the file was computed.
 - [ ] **[phase 5]** Round 4 of labels (ADR-202, ADR-203). Section 4 of "What is built and
   run". Needs the item above.
   - `cluster sample --round 4`: pairs of two channels from 0.40 up to 0.70 (0.70 out),
@@ -67,7 +44,10 @@ Design for the two items of step 3a, the second snapshot and round 4:
   estimated $0.0710 and priced the second model at $0.0000 for about 650 calls ("from the
   price table"). The build under `--max-usd 0.14` stopped after 2,016 of 3,719 items:
   `dedup_arbiter_middle` 141 calls for $0.1238, `dedup_arbiter` 477 for $0.0192; 43 min, of
-  which the second model 37 min. 1,703 items are left for the next run.
+  which the second model 37 min. A second dry run, with those calls in `llm_calls`, priced
+  the second model at $0.000878 a call and the build at $0.5206; the build then billed
+  $0.3941 (`dedup_arbiter_middle` 471 calls, $0.3306), in 1 h 52 min, of which the second
+  model 1 h 39 min.
 
 - [phase 5] Round 3 holds 4 `s` labels of 139 and no `y` — `eval/gold/pairs.jsonl`,
   labelled 2026-10-17. 98 of the 100 fresh pairs and 37 of the 39 `different` pairs are
