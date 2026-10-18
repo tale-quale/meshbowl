@@ -1395,6 +1395,69 @@ async def test_loading_the_same_snapshot_twice_changes_nothing(
     ).scalar_one() == seen_at
 
 
+def split_fixture_snapshot(root: Path) -> tuple[Snapshot, Snapshot]:
+    """The fixture's posts cut in two at a day, each half with the fixture's manifest.
+
+    The shape of `canon_v7` (ADR-201): two windows that touch, loaded into one schema.
+    """
+    posts = read_posts_jsonl(FIXTURE_SNAPSHOT.posts_path)
+    cut = datetime(2026, 9, 23, tzinfo=UTC)
+    halves = (
+        [post for post in posts if post.published_at < cut],
+        [post for post in posts if post.published_at >= cut],
+    )
+    snapshots = []
+    for name, half in zip(("first", "second"), halves, strict=True):
+        snapshot = Snapshot(root / name)
+        snapshot.root.mkdir(parents=True)
+        write_posts_jsonl(snapshot.posts_path, half)
+        shutil.copy(FIXTURE_SNAPSHOT.manifest_path, snapshot.manifest_path)
+        snapshots.append(snapshot)
+    return snapshots[0], snapshots[1]
+
+
+async def every_row(session: AsyncSession) -> list[tuple[object, ...]]:
+    """Every row of the tables a load or a seed writes, ids and timestamps included."""
+    rows: list[tuple[object, ...]] = []
+    for table in ("channels", "channel_aliases", "posts", "post_metrics"):
+        result = await session.execute(text(f"SELECT * FROM {table} ORDER BY 1"))
+        rows.extend((table, *row) for row in result.all())
+    for table in ("facets", "facet_values", "tag_aliases"):
+        result = await session.execute(text(f"SELECT * FROM {table} ORDER BY 1"))
+        rows.extend((table, *row) for row in result.all())
+    return rows
+
+
+async def test_two_snapshots_load_into_one_schema_each_post_once(
+    session: AsyncSession, tmp_path: Path
+) -> None:
+    """ADR-201: `canon_v7` holds both windows. Each post is there once, a second load
+    of either window writes nothing new, and `facets seed` after both changes no row."""
+    first, second = split_fixture_snapshot(tmp_path)
+    sizes = (len(read_posts_jsonl(first.posts_path)), len(read_posts_jsonl(second.posts_path)))
+    assert all(sizes) and sum(sizes) == 19
+
+    one = await load_snapshot(session, first, now=NOW)
+    two = await load_snapshot(session, second, now=NOW)
+    await seed_facets(session)
+
+    assert (one.inserted, one.updated) == (sizes[0], 0)
+    assert (two.inserted, two.updated) == (sizes[1], 0)
+    keys = (await session.execute(select(Post.channel_id, Post.msg_id))).all()
+    assert len(keys) == len(set(keys)) == 19
+    rows = await every_row(session)
+
+    again = await load_snapshot(session, first, now=NOW)
+    await seed_facets(session)
+    assert await every_row(session) == rows
+    again_two = await load_snapshot(session, second, now=NOW)
+    await seed_facets(session)
+
+    assert (again.inserted, again_two.inserted) == (0, 0)
+    assert (again.samples, again_two.samples) == (0, 0)
+    assert await every_row(session) == rows
+
+
 async def test_load_into_a_scratch_schema_leaves_the_default_one_untouched(
     session: AsyncSession,
 ) -> None:

@@ -32,6 +32,8 @@ Design for the two items of step 3a, the second snapshot and round 4:
   - a throwaway script writes `eval/clusters/canon_v7_<date>.md`, parts 1 to 3 of "The
     file for the owner". The file is committed; the script is not
   - do not tune the event stage, and do not run `keywords build`
+  Status 2026-10-18: capture, verify, loads, seed, `canon run`, item check, `embed run` and
+  label check done; the build stopped at its ceiling, 1,703 items left.
   **Done when:** the four checks pass; `eval/corpus/2026-09-28_2026-10-16/posts.jsonl` and
   `manifest.json` are committed, with `finished_at` set; `canon_v7` holds every item of
   `canon_v6`, and 0 labels are left out; the file exists; `CHANGELOG.md` has the entry
@@ -57,6 +59,15 @@ Design for the two items of step 3a, the second snapshot and round 4:
   4, or label more.
 
 ## Discovered
+
+- [phase 5] The dry runs of `canon run` and `cluster build` miss the real cost — `canon.py`,
+  `_estimate`; `cli.py`, `_print_cluster_dry_run`. On `canon_v7` (2026-10-18): `canon run
+  --dry-run` priced all 4,340 posts at $0.4268 and reads no cache; a throwaway check found
+  all 1,836 first-window posts cached, and the run billed $0.1883. `cluster build --dry-run`
+  estimated $0.0710 and priced the second model at $0.0000 for about 650 calls ("from the
+  price table"). The build under `--max-usd 0.14` stopped after 2,016 of 3,719 items:
+  `dedup_arbiter_middle` 141 calls for $0.1238, `dedup_arbiter` 477 for $0.0192; 43 min, of
+  which the second model 37 min. 1,703 items are left for the next run.
 
 - [phase 5] Round 3 holds 4 `s` labels of 139 and no `y` — `eval/gold/pairs.jsonl`,
   labelled 2026-10-17. 98 of the 100 fresh pairs and 37 of the 39 `different` pairs are
