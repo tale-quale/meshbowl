@@ -33,7 +33,9 @@ in that file. Do the two items below in this order.
   **Done when:** the file is committed and the owner has it. This item waits for the
   owner's reading.
   Status 2026-10-19: `eval/gold/audit_2026-10-19.md` written; 30 pairs disagree with the
-  rule and 20 are doubtful, of 520. It waits for the owner's decision on each.
+  rule and 20 are doubtful, of 520. The owner accepted every change; 44 are appended to
+  `pairs.jsonl`. Six wait for one answer: the guide pairs 1.74, 3.1, 3.3, 4.38, 4.39 and
+  4.57 were proposed in two directions, `n` for 1.74 and `s` for the five.
 
 - [ ] **[phase 5]** The story question, the story study and the monthly check, built
   switched off (ADR-194, ADR-195, ADR-197, ADR-205, ADR-206, ADR-209, ADR-212 to ADR-215). Step 5
@@ -231,7 +233,8 @@ in that file. Do the two items below in this order.
   the 5G speed tests (`concertzaal/18715` against `kod_ru/27720` item 0, events 7193 and
   7463); Silent Hill at 81 on Metacritic (`provod/23476` against `whackdoor/31579`, events
   7470 and 7531); the Telegram round-video settings, twice. Read 2026-10-18, after the
-  labels; the corrected Control pair is not counted.
+  labels; the corrected Control pair is not counted. After the audit corrections of
+  2026-10-19, round 4 holds 7 `y` labels: 4.4, 4.46, 4.24 and 4.17 of the audit are `s`.
 
 - [phase 5] [design] The event study reads no label of round 3 — `clusterer.py`,
   `last_answers`. The design keeps the earlier line of a pair "for the event study" and
@@ -261,3 +264,10 @@ in that file. Do the two items below in this order.
   run" (`docs/epics/arbiter-candidates.md`, "The cache"), so a pair near the cut can get
   another answer there than in the build the owner accepted. Read 2026-10-12, in the
   design review of ADR-185.
+
+- [phase 5] The audit corrections of rounds 1 and 2 reach the event study only —
+  `clusterer.py`, `last_answers`, `STORY_ROUNDS`. The story study reads rounds 3 and 4, so
+  the 21 accepted changes of rounds 1 and 2 of 2026-10-19 (`eval/gold/audit_2026-10-19.md`)
+  change only the labels the event study reads: 8 `same` become `story` (5 of them the
+  pairs of ADR-198), 4 `story` become `same` and 9 `story` become `different`. The `t_high`,
+  `t_low` and arbiter numbers of ADR-191 were measured on the earlier lines. Read 2026-10-19.
