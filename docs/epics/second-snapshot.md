@@ -3,7 +3,7 @@
 Phase 5. A second frozen snapshot right after the first one, one schema of 33 days built
 from both, and a fourth round of labels drawn from it for the story study.
 
-**Status, 2026-10-17:** designed with the owner, confirmed, and reviewed. The decisions
+**Status, 2026-10-18:** round 4 is labelled and read; see "The reading of round 4". Designed 2026-10-17 with the owner, confirmed, and reviewed. The decisions
 are ADR-201 and ADR-202 in `decision-log.md`; ADR-203 holds the objections of the review
 and their outcome. It is step 3a of "The order of the work" of `stories-and-events.md`,
 between round 3 and the brainstorming of the story prompt.
@@ -182,7 +182,8 @@ count and decides: go on to step 4, or label more.
 ### 5. What later steps read
 
 - The story study (step 5 of `stories-and-events.md`) reads the lines of rounds 3 and 4. A
-  round-4 pair is never in round 3, so no pair has two story lines. It prints its rates
+  round-4 pair is never in round 3. A pair can have two lines of round 4, a step back or a
+  correction of ADR-205 and ADR-206; the last line wins (`last_answers`). It prints its rates
   per band and per round, never one rate over both rounds: the two rounds were drawn in
   different shapes, from different schemas.
 - Step 6 replays `canon_v7`, not `canon_v6`.
@@ -270,3 +271,167 @@ The story stage, its prompt and its study (steps 4 to 6 of `stories-and-events.m
 change to `t_high`, `t_low`, the arbiter or the bridge merge. Labels of pairs inside one
 event. Early ranker samples: the new snapshot holds one late sample per post, as the first
 (ADR-159).
+
+---
+
+## The reading of round 4 (ADR-205 to ADR-208)
+
+**Status, 2026-10-18:** round 4 is labelled, 200 pairs, and read with the owner. This
+section holds what the owner decided from it. Step 4 of `stories-and-events.md` comes next.
+
+### The labels as the owner gave them
+
+The last answer of each pair (`last_answers`), by band:
+
+| Band | `y` | `s` | `n` | `u` |
+|---|---|---|---|---|
+| 0.40 | 0 | 1 | 9 | 0 |
+| 0.45 | 0 | 0 | 10 | 0 |
+| 0.50 | 0 | 5 | 40 | 0 |
+| 0.55 | 1 | 5 | 39 | 0 |
+| 0.60 | 2 | 7 | 36 | 0 |
+| 0.65 | 9 | 16 | 18 | 2 |
+
+34 `s` in all, against the guess of about 40. About 22 of them are one story: the attacks on
+the data centres of Yandex in Sasovo (night of 7 to 8 October), Kaluga (9 October) and
+Vladimir (11 October), and the outages after them. The other 12 come from about 10
+stories: GTA VI, Claude Sonnet 5.5, Resident Evil, Kanye West, Steel Ball Run, Minecraft,
+Xbox DNS, Nvidia Spark, T-Bank and Anthropic.
+
+The `y` pairs are two items of one happening that the event stage of `canon_v7` put in two
+events. That is a fact about the event stage, and goes to its `## Discovered` entry.
+
+### Two rules of a story (ADR-205, ADR-206)
+
+The owner's notes from the labelling raised two questions of the guide.
+
+**A chain of attacks on one target over a few days, with its effects, is one story; each
+attack is an event (ADR-205).** The guide said "another instance of the subject is another
+story". Read strictly, each of the three attacks is a story of its own. The owner applied
+that reading to two pairs, Kaluga against Vladimir, and labelled them `n`, while similar
+pairs got `s`: Kaluga against "complaints about Yandex Go", Kaluga against "Pirogov: the
+money is safe", Kaluga against "data moved to Selectel". Many items about the effects
+("Pay is down", "services are coming back") do not name the attack that caused them, so
+under the strict reading neither the owner nor a model can place them. A topic such as
+"war" is not a story: the keyword groups and their parents are the level above stories
+(ADR-125 to ADR-133), and no new layer is added.
+
+One target is one company or one organisation: the three sites of Yandex are one target.
+"A few days" has no number here; step 4 sets the words of the story prompt, and with them
+the limit (ADR-208, objection 3).
+
+The rule has a limit that the labels show (ADR-208, objection 4). In 9 of the 24 pairs of
+the Yandex list below, one sentence is an effect that names no cause, such as "users
+complained about outages of Yandex Go, then it was fixed". The owner labelled them `s`
+from what they knew of those days; a judge that reads the two sentences only can answer
+"no" in good faith. The labels stay. The second print of the story study, without the
+list, shows what this limit does to a rate.
+
+**A label judges the two sentences shown, never the rest of the post (ADR-206).** The
+event and story stages compare items, never posts. The owner's three notes:
+
+- 5G (`concertzaal/18715` against `kod_ru/27720`): the `kod_ru` post holds three items;
+  the pair shows the one that matches. `y` stands under both readings.
+- Silent Hill (`provod/23476` against `whackdoor/31579`): the `whackdoor` item is one
+  sentence with two news, the leak and the score of 81. Both sentences name the score, so
+  `y` stands. An item that holds two news is the event-stage entry of `## Discovered`.
+- Control Resonant (`remedia/23379` item 0 against `provod/23534` item 1): the leak
+  against the score of 84. Two happenings of one game, so `s`; the owner had labelled
+  `y`, reading the whole `provod` post, whose item 0 is the leak. That item 0 is in the
+  event of `remedia/23379` (event 7641 of `canon_v7`), so the event stage was right.
+
+### What is built and run
+
+1. **Three corrected lines** are appended to `eval/gold/pairs.jsonl`, with `round: 4` and
+   `label: story`, the fields of their sample line, and a `labelled_at` of the day they are
+   written. The last line of a pair wins (`last_answers`), as with a step back. The pairs,
+   by post and item index:
+   - `yandex/5900` item 1 against `kod_ru/28046` item 0 (was `different`, ADR-205)
+   - `technomotel/24133` item 0 against `remedia/23698` item 0 (was `different`, ADR-205)
+   - `remedia/23379` item 0 against `provod/23534` item 1 (was `same`, ADR-206)
+2. **The guide** (`STORY_GUIDE`) states the two rules, for any later story round:
+   - the line "Another version or another instance of the subject is another story" gets
+     the exception: `Another version or another instance of the subject is another story,
+     except a chain of attacks on one company or organisation over a few days: the attacks
+     and their effects are one story, an event per attack.`
+   - one more example: `"Drone attack on a Yandex data centre in Kaluga", "another in
+     Vladimir", "Yandex Pay is down": one story, an event per attack`
+   - `Judge the two sentences only. The other news of the post do not count.`
+3. **The other items of a post.** `cluster sample` writes, for each side of a pair, the
+   sentences of the other items of its post, in item order. `cluster label` shows them
+   under the sentence of that side, marked `not compared`. A sample line without them (the
+   files of rounds 1 to 4) shows nothing more. No round is open, so this serves a later
+   round only.
+4. **The Yandex list.** `eval/gold/story_yandex_attacks.jsonl`, committed: one line per
+   pair, `a` and `b`, for every round-4 pair whose last answer is `story` and whose two
+   sentences each match `Яндекс|дата-центр|Рунет`. Measured with the three corrections: 24
+   pairs, the 22 of the table and the two Kaluga pairs. No `story` pair of round 4 names
+   Yandex on one side only, so the words miss none (ADR-208, objection 1). The owner can
+   remove a line. The story study of step 5 prints each rate that counts found `s` labels
+   twice: over all labels, and without the pairs of the list. A rate over `n` labels is
+   printed once, as the list holds no `n` pair. A listed pair is left out only while its
+   last answer is `story`; the study prints the count of listed pairs whose last answer is
+   no longer `story` (objection 10).
+5. **The round 4 item closes.** `CHANGELOG.md` gives `y`, `s` and `n` per band with their
+   95% intervals (`wilson`), after the three corrections:
+
+   | Band | `y` | `s` | `n` | `u` |
+   |---|---|---|---|---|
+   | 0.40 | 0 | 1 | 9 | 0 |
+   | 0.45 | 0 | 0 | 10 | 0 |
+   | 0.50 | 0 | 5 | 40 | 0 |
+   | 0.55 | 1 | 5 | 39 | 0 |
+   | 0.60 | 1 | 9 | 35 | 0 |
+   | 0.65 | 9 | 17 | 17 | 2 |
+
+   37 `s` in round 4, of which 24 in the Yandex list; round 3 holds 4 more. The two
+   rounds are counted apart (section 5).
+6. **`stories-and-events.md`** gets both rules in its words of a story and in "The story
+   question", where step 4 starts from them. The story prompt of step 4 uses no labelled
+   pair as an example, and does not name the attacks on Yandex: the judge is measured on
+   those pairs (ADR-208, objection 8).
+
+**Go on (ADR-207).** The owner read the count and chose step 4, the brainstorming of the
+story prompt, the merge prompt and how the merge question is measured, with no round 5
+now. A round 5 that limits the pairs one story can give stays possible after step 4. There
+is no fixed bar, as for round 4 (ADR-202): the owner reads the found rates with and without
+the Yandex list, and decides.
+
+### Testing
+
+- `cluster sample` writes the other sentences of each side's post, in item order, and none
+  for an item alone in its post
+- `cluster label` shows them marked `not compared`, and shows nothing more for a sample
+  line without them
+- the guide holds the exception and the two new lines
+- a pair of round 4 with a corrected line counts once, with its last answer, in the counts
+  of the round
+- the Yandex list: a test over hand-made lines that the selection takes `story` pairs
+  whose two sentences match, and no other
+
+### Risks
+
+1. **Rule 1 makes stories wider.** A war or an outage with no end could grow into one huge
+   story. "One company, a few days" limits it; step 4 sets the exact words of the prompt,
+   and the `## Discovered` entry on topics that never go quiet covers the rest. Checked
+   against the three attacks of 7 to 11 October.
+2. **The Yandex list comes from words, not from the owner.** It can catch a pair of
+   another story. Checked by reading the 22 `s` pairs it selects before the corrections;
+   the file is committed for the owner to read.
+3. **Most of the story measurement is one story.** Without the list, round 4 keeps 13 `s`
+   labels and round 3 keeps 4. A judge that finds all 13 of round 4 has a 95% interval of
+   about 77% to 100%; all 4 of round 3, about 51% to 100% (ADR-208, objection 6). The two
+   prints show how much the one story moves each found rate.
+
+### The review (ADR-208)
+
+Reviewed 2026-10-18, after the owner confirmed, verdict REVISE; the owner accepted every
+outcome. Rejected by measurement: the list misses Yandex pairs (1: no `story` pair names
+Yandex on one side only), and other labels break the new rules (5: every `n` pair with
+Yandex in both sentences was read, and only the two Kaluga pairs are about the attacks;
+every `y` and `u` pair was read, and none is like the Control pair). Accepted as fixes of
+this file: the guide states the rule and its exception (2); one target is one company or
+organisation, and step 4 sets the days (3); the limit of 9 pairs whose effect names no
+cause (4); the rounds counted apart (6); found rates printed twice, no fixed bar (7); no
+labelled pair in the story prompt (8); two lines of one round-4 pair (9); a listed pair
+that is no longer `story` (10).

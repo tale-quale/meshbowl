@@ -266,6 +266,35 @@ Measured, 2026-10-17, for the session: the live database holds no post after 202
 **Short:** `cluster label` loads only the rounds that still hold a pair without a label, earliest round first; it shows `round N · pair K of M`, with K the place of the pair among the pairs of its round and M their count; `b` steps back inside the same round only, and on the first pair of a round shows "this is the first pair"; the end line counts per open round; with every round labelled it says so in one line and asks nothing; the guide starts "This round asks about stories" in place of "Round 3 asks about stories". Rejected: counting over all sample files (ADR-166 as built: round 4 showed "pair 1 of 559" and jumped over the hidden labelled pairs, and `b` could land on a pair of an older round); counting only the pairs still open at the start (a restart would renumber the round, and `b` could not reach an answer of an earlier session).
 
 
+### ADR-205 — A chain of attacks on one company over a few days is one story · accepted
+
+**Short:** A chain of attacks on one company or organisation over a few days, with its effects, is one story, an event per attack; it is the one exception to "another instance of the subject is another story"; the guide states the rule and gets the example of the attacks on the Yandex data centres in Kaluga and Vladimir; the two round-4 pairs of Kaluga against Vladimir become `s` by an appended line; step 4 sets the limit in days; the topic level above stories stays the keyword groups. Rejected: one story per attack, as the guide read before (about 30 Yandex pairs to relabel, and an effect such as "Pay is down" names no attack, so neither the owner nor a model can place it); a new layer above stories (a design for a level nothing reads, and the keyword groups of ADR-125 to ADR-133 already hold topics such as "war").
+
+Understanding summary, confirmed 2026-10-18:
+
+- What: the reading of round 4 (200 pairs of `canon_v7`), two rules of a story from the owner's notes, three corrected labels, a hand list of the Yandex story pairs, and the choice of the next step.
+- Why: the owner's labels mixed two readings of a chain of attacks, and one label judged a whole post where the stages compare items.
+- For whom: the owner, and the story study and story prompt of steps 4 to 6 of `stories-and-events.md`.
+- Constraints: no model call; the gold file is append-only and the last line of a pair wins; rounds 3 and 4 are never counted as one rate.
+- Success: the guide states both rules, the three lines are corrected, the Yandex list is committed, the round 4 item closes with its counts, and step 4 is next.
+- Not in scope: a round 5, a layer above stories, the event-stage `y` labels of round 4 (a `## Discovered` fact).
+
+Assumptions written into the design: the labeller shows the other items of a post for later rounds (the owner's "1" taken to include it); the Yandex list is selected by the words `Яндекс|дата-центр|Рунет` on both sentences of a round-4 `story` pair, 24 pairs; "a few days" stays loose until step 4; the 2 `unsure` labels stay; the corrected lines carry the fields of their sample line.
+
+Measured, 2026-10-18, for the session: round 4 as labelled, 34 `s` of 200, about 22 of them the Yandex story; after the corrections 37 `s`, 11 `y`, 150 `n`, 2 `u`; the counts per band are in `second-snapshot.md`.
+
+### ADR-206 — A label judges the two sentences shown, never the rest of the post · accepted
+
+**Short:** A label, and the story question, judge the two sentences shown, never the other news of their posts, because the event and story stages compare items; the guide gets the line "Judge the two sentences only. The other news of the post do not count."; the Control Resonant pair (`remedia/23379` item 0 against `provod/23534` item 1, the leak against the score) becomes `s` by an appended line; `cluster sample` writes the sentences of each side's other items, and `cluster label` shows them marked `not compared`, for later rounds only. Rejected: judging the whole posts (the labels would no longer measure the stages, and a post with three news has no single answer).
+
+### ADR-207 — Round 4 is enough: step 4 comes next, no round 5 now · accepted
+
+**Short:** After round 4 the owner chose step 4 of `stories-and-events.md`, the brainstorming of the story prompt, the merge prompt and how the merge question is measured; the story study prints each found rate over all labels and without the Yandex list (`eval/gold/story_yandex_attacks.jsonl`); a round 5 that limits the pairs one story can give stays possible after step 4, with no fixed bar. Rejected: a round 5 first (a design session and about an hour of labelling, and step 4 waits; the two rules of ADR-205 and ADR-206 go into the prompt anyway).
+
+### ADR-208 — The design review of 2026-10-18 of the reading of round 4 · accepted
+
+**Short:** The section "The reading of round 4" of `docs/epics/second-snapshot.md` was reviewed after it was confirmed, verdict REVISE, and the owner accepted every proposed outcome. Rejected by measurement: the list misses Yandex pairs (1; no `story` pair of round 4 names Yandex on one side only); other labels break the new rules (5; every `n` pair with Yandex in both sentences was read, only the two Kaluga pairs are about the attacks, and no `y` or `u` pair is like the Control pair). Accepted as fixes of the file: the guide states the rule and its exception, not only an example (2); one target is one company or organisation, and step 4 sets the days (3); in 9 of the 24 listed pairs one sentence is an effect that names no cause, so a judge reading two sentences can answer "no" in good faith, and the labels stay (4); rounds 3 and 4 counted apart, 13 of 13 is about 77% to 100% and 4 of 4 about 51% to 100% (6); only found rates are printed twice, and the owner decides with no fixed bar (7); the story prompt uses no labelled pair as an example and does not name the attacks on Yandex (8); a round-4 pair can have two lines and counts once, with a test (9); the study prints the count of listed pairs that are no longer `story` (10). Constraint Guardian and User Advocate: no objection; no model call is added, and the guide grows by about three lines.
+
 ## Classification
 
 ### ADR-018 — Four facet axes · accepted

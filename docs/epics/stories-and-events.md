@@ -33,7 +33,7 @@ arbiter of `two-model-arbiter.md` answers the event question unchanged.
 |---|---|
 | item | One news event taken from a post, with one vector (`clustering.md`) |
 | event | The items that report one happening. It is the cluster of `clustering.md`, and a row of `clusters` |
-| story | One subject and its direct steps: one or more events. A row of `stories` |
+| story | One subject and its direct steps: one or more events. A chain of attacks on one company over a few days is one story (ADR-205). A row of `stories` |
 | open story | A story that takes new items. Only the events of open stories are searched by a new item |
 | closed story | A story with no new item for `story_close_days` of post time |
 | the event question | "Same happening?" Asked of the new item and one item of an event, by the arbiter of `two-model-arbiter.md` |
@@ -287,11 +287,23 @@ posts a newly added channel brings.
 | "Apple announced iPhone 18" → "iPhone 18 has battery problems" → "Apple announced iPhone 19" | Two: iPhone 18 (two events), iPhone 19 |
 | "Kanye West concert confirmed" → "gone from the site" → "cancelled" | One, three events. Another concert is another story |
 | "Sift released in Minecraft" → "Sift set an online record" | One, two events |
+| "Drone attack on a Yandex data centre in Kaluga" → "another in Vladimir" → "Yandex Pay is down" | One, an event per attack (ADR-205) |
 
 Who acts, what happens to which subject, and when: the item belongs to the story when Who
 and the subject are the same. A later time alone never makes another story. The level
 above stories, "everything about Apple", is the keywords and groups of phase 3, not a
 cluster.
+
+**Two rules from round 4** (2026-10-18, `second-snapshot.md`, "The reading of round 4"):
+
+- A chain of attacks on one company or organisation over a few days, and their effects,
+  is one story, an event per attack (ADR-205). It is the one exception to "another
+  instance of the subject is another story". Step 4 sets the limit in days.
+- The story question judges the two sentences it is given, never the rest of their posts
+  (ADR-206). A label does the same.
+
+The draft prompt below holds neither rule yet; step 4 adds them. The prompt uses no
+labelled pair as an example and does not name the attacks on Yandex (ADR-208).
 
 **The draft prompt.** Written on 2026-10-15 from 14 channels and their topics. The owner
 marked it for its own brainstorming before it is used (`TODO.md`, `## Discovered`).
@@ -711,7 +723,8 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
 3a. **The second snapshot and round 4** (ADR-201 to ADR-203): the capture of 2026-09-28 to
    2026-10-16, the schema `canon_v7` of both snapshots and its build, a file for the owner,
    and 200 pairs of round 4. The owner labels, reads the count of `s` labels, and decides
-   to go on or label more. Design in `second-snapshot.md`.
+   to go on or label more. Design in `second-snapshot.md`. **Labelled and read 2026-10-18:**
+   the owner chose step 4 (ADR-207); see "The reading of round 4" there.
 4. The brainstorming of the story prompt, the merge prompt and how the merge question is
    measured (`## Discovered`).
 5. The story question, `cluster study --stories`, and the monthly check, built switched

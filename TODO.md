@@ -36,6 +36,32 @@ Design for the two items of step 3a, the second snapshot and round 4:
   After the labels, the `CHANGELOG.md` entry gives `y`, `s` and `n` per band, each with
   its 95% interval (`wilson`), and the item waits for the owner's decision: go on to step
   4, or label more.
+  Status 2026-10-18: labelled, 200 pairs; the owner read the count and chose step 4
+  (ADR-207). The `CHANGELOG.md` entry gives the counts after the three corrections of the
+  item below, and this item closes with it.
+
+- [ ] **[phase 5]** The reading of round 4 (ADR-205 to ADR-208). Section "The reading of
+  round 4" of `docs/epics/second-snapshot.md`, "What is built and run".
+  - append three lines to `eval/gold/pairs.jsonl`, `round: 4`, `label: story`, the fields
+    of their line in `eval/gold/pairs_round4.sample.jsonl`, `labelled_at` the time of
+    writing: `yandex/5900` item 1 against `kod_ru/28046` item 0; `technomotel/24133` item
+    0 against `remedia/23698` item 0; `remedia/23379` item 0 against `provod/23534` item 1.
+    The 200 owner lines already in the working tree are committed with them
+  - `STORY_GUIDE`: the exception on a chain of attacks, the Yandex example and the line
+    on judging two sentences, word for word as in the epic
+  - `cluster sample` writes the sentences of each side's other items of its post, in item
+    order; `cluster label` shows them under that side marked `not compared`, and nothing
+    more for a sample line without them
+  - `eval/gold/story_yandex_attacks.jsonl`, one line `{"a", "b"}` per round-4 pair whose
+    last answer is `story` and whose two sentences each match `Яндекс|дата-центр|Рунет`,
+    in the order of the gold file; expected 24 after the three corrections. A different
+    count: stop and report the pairs
+  - tests: the "Testing" bullets of the section, the corrected pair counted once included
+  - `CHANGELOG.md`: `y`, `s` and `n` per band of round 4 with 95% intervals (`wilson`),
+    after the corrections, as the table of the epic (37 `s`, 24 of them in the list)
+  **Done when:** the four checks pass, the gold lines and the list are committed, the
+  counts in `CHANGELOG.md` match the epic's table, and the round 4 item above is closed
+  with it. No model is called.
 
 ## Discovered
 
@@ -170,6 +196,14 @@ Design for the two items of step 3a, the second snapshot and round 4:
   pairwise table of `plan_pairs`, which was the old build. Since ADR-193 the build asks per
   item, at most the candidates of its search, so the line no longer counts what a build
   asks. Read 2026-10-15.
+
+- [phase 5] Round 4 holds 11 `y` labels, two items of one happening, and every pair of
+  round 4 had its two items in two events of `canon_v7` (ADR-202). So the event stage split
+  one happening at least 11 times: 9 in the band 0.65, 1 in 0.60, 1 in 0.55. Examples:
+  the 5G speed tests (`concertzaal/18715` against `kod_ru/27720` item 0, events 7193 and
+  7463); Silent Hill at 81 on Metacritic (`provod/23476` against `whackdoor/31579`, events
+  7470 and 7531); the Telegram round-video settings, twice. Read 2026-10-18, after the
+  labels; the corrected Control pair is not counted.
 
 - [phase 5] [design] The event study reads no label of round 3 — `clusterer.py`,
   `last_answers`. The design keeps the earlier line of a pair "for the event study" and
