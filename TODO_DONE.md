@@ -2223,3 +2223,52 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** the four checks pass and `CHANGELOG.md` has the entry with the test count.
   `eval/gold/` is not changed.
 
+- [x] **[phase 5]** Round 4 of labels (ADR-202, ADR-203). Section 4 of "What is built and
+  run". Needs the item above.
+  - `cluster sample --round 4`: pairs of two channels from 0.40 up to 0.70 (0.70 out),
+    inside `max_gap_days`, no label of any round, the two items in two different events of
+    the schema; six bands, 10, 10, 45, 45, 45 and 45 pairs, each in the sha256 order of
+    round 4; a short band fills no other and the output names it; file
+    `eval/gold/pairs_round4.sample.jsonl`, never overwritten
+  - `cluster label`: the guide of round 3, shown once before the first pair of round 4;
+    answers are lines with `round: 4`
+  - the gold reader counts rounds 3 and 4 as story rounds; the event study still reads
+    rounds 1 and 2 only
+  - tests: the sampler and labeller bullets of "Testing"
+  - then `cluster sample --round 4 --schema canon_v7`, and commit the sample file
+  **Done when:** the four checks pass, the sample file is committed, and `CHANGELOG.md`
+  has the entry with the pairs per band. The owner then labels; this item waits for that.
+  Status 2026-10-18: built, tested, and the sample of 200 pairs is committed. Waits for the
+  owner's labels: `uv run python -m meshbowl.cli cluster label`.
+  After the labels, the `CHANGELOG.md` entry gives `y`, `s` and `n` per band, each with
+  its 95% interval (`wilson`), and the item waits for the owner's decision: go on to step
+  4, or label more.
+  Status 2026-10-18: labelled, 200 pairs; the owner read the count and chose step 4
+  (ADR-207). The `CHANGELOG.md` entry gives the counts after the three corrections of the
+  item below, and this item closes with it.
+
+- [x] **[phase 5]** The reading of round 4 (ADR-205 to ADR-208). Section "The reading of
+  round 4" of `docs/epics/second-snapshot.md`, "What is built and run".
+  - append three lines to `eval/gold/pairs.jsonl`, `round: 4`, `label: story`, the fields
+    of their line in `eval/gold/pairs_round4.sample.jsonl`, `labelled_at` the time of
+    writing: `yandex/5900` item 1 against `kod_ru/28046` item 0; `technomotel/24133` item
+    0 against `remedia/23698` item 0; `remedia/23379` item 0 against `provod/23534` item 1.
+    The 200 owner lines already in the working tree are committed with them
+  - `STORY_GUIDE`: the exception on a chain of attacks, the Yandex example and the line
+    on judging two sentences, word for word as in the epic
+  - `cluster sample` writes the sentences of each side's other items of its post, in item
+    order; `cluster label` shows them under that side marked `not compared`, and nothing
+    more for a sample line without them
+  - `eval/gold/story_yandex_attacks.jsonl`, one line `{"a", "b"}` per round-4 pair whose
+    last answer is `story` and whose two sentences each match `Яндекс|дата-центр|Рунет`,
+    in the order of the gold file; expected 24 after the three corrections. A different
+    count: stop and report the pairs
+  - tests: the "Testing" bullets of the section, the corrected pair counted once included
+  - `CHANGELOG.md`: `y`, `s` and `n` per band of round 4 with 95% intervals (`wilson`),
+    after the corrections, as the table of the epic (37 `s`, 24 of them in the list)
+  **Done when:** the four checks pass, the gold lines and the list are committed, the
+  counts in `CHANGELOG.md` match the epic's table, and the round 4 item above is closed
+  with it. No model is called.
+  Status 2026-10-18: built; the 3 corrections and the list of 24 pairs are committed, the
+  counts in `CHANGELOG.md` match the epic, and 1,278 tests pass.
+

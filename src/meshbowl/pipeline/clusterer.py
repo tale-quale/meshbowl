@@ -754,10 +754,14 @@ def sample_line(
     round_number: int,
     stratum: str,
     embedding_model: str,
+    post_items: Mapping[int, Sequence[ClusterItem]] | None = None,
 ) -> dict[str, Any]:
     """One line of a sample file: all that ``cluster label`` shows, and what the study reads.
 
     ``similarity`` is what the sampler saw. The study computes it again from the schema.
+    With ``post_items``, the items of each post, a side also holds the sentences of the
+    other items of its post in item order, which ``cluster label`` shows as not compared
+    (ADR-206); an item alone in its post has none.
     """
     line: dict[str, Any] = {
         "a": pair.a.content_sha256,
@@ -774,7 +778,21 @@ def sample_line(
         line[f"{side}_url"] = post.url
         line[f"{side}_idx"] = item.idx
         line[f"{side}_sentence"] = item.sentence
+        if post_items is not None:
+            line[f"{side}_others"] = [
+                other.sentence
+                for other in sorted(post_items.get(item.post_id, ()), key=lambda other: other.idx)
+                if other.id != item.id
+            ]
     return line
+
+
+def items_by_post(items: Iterable[ClusterItem]) -> dict[int, list[ClusterItem]]:
+    """The items of each post, by post id: what :func:`sample_line` shows beside a side."""
+    found: dict[int, list[ClusterItem]] = {}
+    for item in items:
+        found.setdefault(item.post_id, []).append(item)
+    return found
 
 
 def _dump(line: Mapping[str, Any]) -> str:
@@ -911,6 +929,30 @@ def labelled_pairs(
     return Labelled(pairs=tuple(found), gone=gone)
 
 
+#: The Yandex list (ADR-205, ADR-208): the `story` pairs of round 4 about the attacks on
+#: the data centres of Yandex, which the story study prints its found rates without.
+STORY_LIST_FILE_NAME = "story_yandex_attacks.jsonl"
+STORY_LIST_WORDS = re.compile("Яндекс|дата-центр|Рунет")
+
+
+def story_list(gold: Iterable[Mapping[str, Any]]) -> list[PairKey]:
+    """The round-4 pairs whose last answer is `story` and whose two sentences match.
+
+    In the order of the gold file. The words are :data:`STORY_LIST_WORDS`.
+    """
+    return [
+        key
+        for key, line in last_answers(gold, story=True).items()
+        if round_of(line) == ROUND4
+        and line["label"] == "story"
+        and all(STORY_LIST_WORDS.search(str(line[f"{side}_sentence"])) for side in ("a", "b"))
+    ]
+
+
+def story_list_path(root: Path | None = None) -> Path:
+    return (root or GOLD_ROOT) / STORY_LIST_FILE_NAME
+
+
 # -------------------------------------------------------------------------- labelling
 
 
@@ -929,13 +971,16 @@ _STORY_KEYS_LINES = (
     "[u] cannot tell          [b] back one pair                   [q] stop"
 )
 
-#: The guide of a story round: the rule of a story and the owner's five examples (ADR-194).
+#: The guide of a story round: the rule of a story and the owner's examples (ADR-194),
+#: with the chain of attacks and the two sentences only (ADR-205, ADR-206).
 #: It is shown once, before the first pair of each story round.
 STORY_GUIDE = """\
 This round asks about stories. A story is one subject and its direct steps: one product, one
 plan or one event, and what follows from it. Another main actor, also in a reply, is
-another story. Another version or another instance of the subject is another story. A
-later time alone never makes another story.
+another story. Another version or another instance of the subject is another story,
+except a chain of attacks on one company or organisation over a few days: the attacks
+and their effects are one story, an event per attack. A later time alone never makes
+another story. Judge the two sentences only. The other news of the post do not count.
 
   "GPT-6 Sol seen in Azure", "OpenAI released GPT-6 Sol", "GPT-6 Sol API prices": one story
   "OpenAI released GPT-6 Sol", "Anthropic cut its prices in reply": two, another actor
@@ -943,19 +988,29 @@ later time alone never makes another story.
       "Apple announced iPhone 19": another story
   "Kanye West concert confirmed", "gone from the site", "cancelled": one story, three
       events; another concert is another story
-  "Sift released in Minecraft", "Sift set an online record": one story, two events"""
+  "Sift released in Minecraft", "Sift set an online record": one story, two events
+  "Drone attack on a Yandex data centre in Kaluga", "another in Vladimir", "Yandex Pay is
+      down": one story, an event per attack"""
 
 
 def _shown_time(stamp: str) -> str:
     return datetime.fromisoformat(stamp).astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
+def _shown_others(line: Mapping[str, Any], side: str) -> str:
+    """The other items of a side's post, marked as not compared. Empty for an old line."""
+    return "".join(f"\n     not compared: {other}" for other in line.get(f"{side}_others", ()))
+
+
 def render_pair(line: Mapping[str, Any], place: int, total: int) -> str:
-    """One pair as the owner sees it. The similarity and the stratum are never shown."""
+    """One pair as the owner sees it. The similarity and the stratum are never shown.
+
+    Under each sentence come the other items of its post, when the sample line holds them.
+    """
     sides = "\n\n".join(
         f"  {number}  {line[f'{side}_channel']} · {_shown_time(line[f'{side}_published_at'])}"
         f" · {line[f'{side}_url']}\n"
-        f"     {line[f'{side}_sentence']}"
+        f"     {line[f'{side}_sentence']}{_shown_others(line, side)}"
         for number, side in ((1, "a"), (2, "b"))
     )
     keys = _STORY_KEYS_LINES if round_of(line) in STORY_ROUNDS else _KEYS_LINES
@@ -1248,9 +1303,15 @@ async def sample_round1(
     drawn = draw_round1(
         corpus_pairs(corpus, settings, floor=settings.sample_floor), settings.sample_floor
     )
+    post_items = items_by_post(corpus.items)
     lines = [
         sample_line(
-            pair, corpus.posts, round_number=1, stratum=stratum.stratum, embedding_model=label
+            pair,
+            corpus.posts,
+            round_number=1,
+            stratum=stratum.stratum,
+            embedding_model=label,
+            post_items=post_items,
         )
         for stratum in drawn
         for pair in stratum.taken
@@ -3294,9 +3355,15 @@ async def sample_round2(
         settings,
         last_answers(gold),
     )
+    post_items = items_by_post(corpus.items)
     lines = [
         sample_line(
-            pair, corpus.posts, round_number=2, stratum=stratum.stratum, embedding_model=label
+            pair,
+            corpus.posts,
+            round_number=2,
+            stratum=stratum.stratum,
+            embedding_model=label,
+            post_items=post_items,
         )
         for stratum in drawn
         for pair in stratum.taken
@@ -3374,6 +3441,7 @@ async def sample_round3(
         {pair_key(line) for line in gold},
         [entry.pair for entry in judged if entry.label == "different"],
     )
+    post_items = items_by_post(corpus.items)
     lines = [
         sample_line(
             pair,
@@ -3381,6 +3449,7 @@ async def sample_round3(
             round_number=STORY_ROUND,
             stratum=stratum.stratum,
             embedding_model=label,
+            post_items=post_items,
         )
         for stratum in drawn
         for pair in stratum.taken
@@ -3468,9 +3537,15 @@ async def sample_round4(
         await read_events(session),
         settings.max_gap,
     )
+    post_items = items_by_post(corpus.items)
     lines = [
         sample_line(
-            pair, corpus.posts, round_number=ROUND4, stratum=stratum.stratum, embedding_model=label
+            pair,
+            corpus.posts,
+            round_number=ROUND4,
+            stratum=stratum.stratum,
+            embedding_model=label,
+            post_items=post_items,
         )
         for stratum in drawn
         for pair in stratum.taken

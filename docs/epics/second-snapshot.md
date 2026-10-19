@@ -278,6 +278,8 @@ event. Early ranker samples: the new snapshot holds one late sample per post, as
 
 **Status, 2026-10-18:** round 4 is labelled, 200 pairs, and read with the owner. This
 section holds what the owner decided from it. Step 4 of `stories-and-events.md` comes next.
+Built 2026-10-18: the three corrections, the guide, the other items of a post and the
+Yandex list of 24 pairs.
 
 ### The labels as the owner gave them
 

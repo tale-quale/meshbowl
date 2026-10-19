@@ -270,19 +270,6 @@ Measured, 2026-10-17, for the session: the live database holds no post after 202
 
 **Short:** A chain of attacks on one company or organisation over a few days, with its effects, is one story, an event per attack; it is the one exception to "another instance of the subject is another story"; the guide states the rule and gets the example of the attacks on the Yandex data centres in Kaluga and Vladimir; the two round-4 pairs of Kaluga against Vladimir become `s` by an appended line; step 4 sets the limit in days; the topic level above stories stays the keyword groups. Rejected: one story per attack, as the guide read before (about 30 Yandex pairs to relabel, and an effect such as "Pay is down" names no attack, so neither the owner nor a model can place it); a new layer above stories (a design for a level nothing reads, and the keyword groups of ADR-125 to ADR-133 already hold topics such as "war").
 
-Understanding summary, confirmed 2026-10-18:
-
-- What: the reading of round 4 (200 pairs of `canon_v7`), two rules of a story from the owner's notes, three corrected labels, a hand list of the Yandex story pairs, and the choice of the next step.
-- Why: the owner's labels mixed two readings of a chain of attacks, and one label judged a whole post where the stages compare items.
-- For whom: the owner, and the story study and story prompt of steps 4 to 6 of `stories-and-events.md`.
-- Constraints: no model call; the gold file is append-only and the last line of a pair wins; rounds 3 and 4 are never counted as one rate.
-- Success: the guide states both rules, the three lines are corrected, the Yandex list is committed, the round 4 item closes with its counts, and step 4 is next.
-- Not in scope: a round 5, a layer above stories, the event-stage `y` labels of round 4 (a `## Discovered` fact).
-
-Assumptions written into the design: the labeller shows the other items of a post for later rounds (the owner's "1" taken to include it); the Yandex list is selected by the words `Яндекс|дата-центр|Рунет` on both sentences of a round-4 `story` pair, 24 pairs; "a few days" stays loose until step 4; the 2 `unsure` labels stay; the corrected lines carry the fields of their sample line.
-
-Measured, 2026-10-18, for the session: round 4 as labelled, 34 `s` of 200, about 22 of them the Yandex story; after the corrections 37 `s`, 11 `y`, 150 `n`, 2 `u`; the counts per band are in `second-snapshot.md`.
-
 ### ADR-206 — A label judges the two sentences shown, never the rest of the post · accepted
 
 **Short:** A label, and the story question, judge the two sentences shown, never the other news of their posts, because the event and story stages compare items; the guide gets the line "Judge the two sentences only. The other news of the post do not count."; the Control Resonant pair (`remedia/23379` item 0 against `provod/23534` item 1, the leak against the score) becomes `s` by an appended line; `cluster sample` writes the sentences of each side's other items, and `cluster label` shows them marked `not compared`, for later rounds only. Rejected: judging the whole posts (the labels would no longer measure the stages, and a post with three news has no single answer).

@@ -4146,6 +4146,8 @@ async def test_the_sample_of_round_4_is_written_once_with_round_4_lines(
         ("band_0.65", 0.66),
     ]
     assert report.pairs == 3
+    # Each fresh post holds one item, so no side has another sentence (ADR-206).
+    assert all(line["a_others"] == line["b_others"] == [] for line in lines)
     assert await table_counts(session) == before
 
     with pytest.raises(SampleExists):
@@ -4188,3 +4190,102 @@ def test_the_gold_reader_counts_rounds_3_and_4_as_story_rounds() -> None:
     assert len(stories) == 3
     key = (sample(1)["a"], sample(1)["b"])
     assert (events[key]["label"], stories[key]["label"]) == ("same", "story")
+
+
+# ------------------------------------------------------------ the reading of round 4
+
+
+def test_a_sample_line_holds_the_other_items_of_each_post_in_item_order() -> None:
+    posts = {1: post(1, ALPHA), 2: post(2, BETA, hours=1.0)}
+    alone = ClusterItem(id=9, post_id=2, idx=0, content_sha256=sha("b"), sentence="Alone.")
+    compared = ClusterItem(id=7, post_id=1, idx=1, content_sha256=sha("a"), sentence="Shown.")
+    later = ClusterItem(id=8, post_id=1, idx=2, content_sha256=sha("c"), sentence="Third.")
+    first = ClusterItem(id=6, post_id=1, idx=0, content_sha256=sha("d"), sentence="First.")
+    a, b = sorted((compared, alone), key=lambda entry: entry.content_sha256)
+    pair = Pair(a=a, b=b, similarity=0.61, one_channel=False, gap=timedelta(hours=1))
+
+    line = sample_line(
+        pair,
+        posts,
+        round_number=4,
+        stratum="band_0.60",
+        embedding_model="some/model@abc",
+        post_items=clusterer_module.items_by_post([later, alone, compared, first]),
+    )
+
+    side = {line["a"]: "a", line["b"]: "b"}
+    assert line[f"{side[sha('a')]}_others"] == ["First.", "Third."]
+    assert line[f"{side[sha('b')]}_others"] == []
+    assert "a_others" not in sample_line(
+        pair, posts, round_number=4, stratum="band_0.60", embedding_model="some/model@abc"
+    )
+
+
+def test_the_other_items_are_shown_under_their_side_marked_not_compared() -> None:
+    line = sample(0, round=4, a_others=["Ещё одна новость.", "И третья."], b_others=[])
+
+    assert render_pair(line, 1, 200).split("\n\n")[1:3] == [
+        "  1  kod_ru · 2026-09-22 14:05 UTC · https://t.me/kod_ru/27650\n"
+        "     Компания выпустила модель номер 0.\n"
+        "     not compared: Ещё одна новость.\n"
+        "     not compared: И третья.",
+        "  2  exploitex · 2026-09-22 15:10 UTC · https://t.me/exploitex/36810\n"
+        "     Вышла модель номер 0.",
+    ]
+    # A line of the files of rounds 1 to 4 holds no other items, and shows nothing more.
+    assert "not compared" not in render_pair(sample(0, round=4), 1, 200)
+
+
+def test_the_guide_holds_the_chain_of_attacks_and_the_two_sentences_only() -> None:
+    guide = clusterer_module.STORY_GUIDE
+
+    assert (
+        "Another version or another instance of the subject is another story,\n"
+        "except a chain of attacks on one company or organisation over a few days: the attacks\n"
+        "and their effects are one story, an event per attack."
+    ) in guide
+    assert (
+        '"Drone attack on a Yandex data centre in Kaluga", "another in Vladimir", "Yandex Pay is\n'
+        '      down": one story, an event per attack'
+    ) in guide
+    assert "Judge the two sentences only. The other news of the post do not count." in guide
+
+
+def test_a_round_4_pair_with_a_corrected_line_counts_once_with_its_last_answer() -> None:
+    first, second = sample(1, round=4), sample(2, round=4)
+    gold = [
+        answer(first, "different"),
+        answer(second, "same"),
+        answer(first, "story", at="2026-10-18T23:00:00Z"),
+    ]
+
+    stories = last_answers(gold, story=True)
+
+    assert len(stories) == 2
+    assert stories[(first["a"], first["b"])]["label"] == "story"
+    assert sorted(line["label"] for line in stories.values()) == ["same", "story"]
+
+
+def test_the_yandex_list_takes_round_4_story_pairs_whose_two_sentences_match() -> None:
+    def pair(number: int, a: str, b: str, **changes: Any) -> dict[str, Any]:
+        return sample(number, round=4, a_sentence=a, b_sentence=b, **changes)
+
+    both = pair(1, "Атака на дата-центр в Калуге.", "Сбои сервисов Яндекса.")
+    corrected = pair(2, "Яндекс Пэй недоступен.", "Рунет работает с перебоями.")
+    one_side = pair(3, "Атака на дата-центр.", "Вышла новая игра.")
+    other_label = pair(4, "Яндекс выпустил модель.", "Яндекс открыл офис.")
+    round_3 = pair(5, "Яндекс и дата-центр.", "Яндекс снова.", stratum="fresh")
+    round_3 = {**round_3, "round": 3}
+    gold = [
+        answer(both, "story"),
+        answer(corrected, "different"),
+        answer(one_side, "story"),
+        answer(other_label, "same"),
+        answer(round_3, "story"),
+        answer(corrected, "story", at="2026-10-18T23:00:00Z"),
+    ]
+
+    assert clusterer_module.story_list(gold) == [
+        (both["a"], both["b"]),
+        (corrected["a"], corrected["b"]),
+    ]

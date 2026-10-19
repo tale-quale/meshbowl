@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-10-18 — The reading of round 4: three corrections, the guide, the Yandex list
+
+ADR-205 to ADR-208. Section "The reading of round 4" of `docs/epics/second-snapshot.md`.
+No model was called. This closes round 4 of labels.
+
+- `eval/gold/pairs.jsonl`: the 201 owner lines of round 4 (200 pairs, one step back) and
+  three corrected lines, `round: 4`, `label: story`: `yandex/5900` 1 against `kod_ru/28046`
+  0 and `technomotel/24133` 0 against `remedia/23698` 0 (were `different`, ADR-205);
+  `remedia/23379` 0 against `provod/23534` 1 (was `same`, ADR-206).
+- `clusterer.py`: `STORY_GUIDE` holds the exception on a chain of attacks, the Yandex
+  example and "Judge the two sentences only", word for word as in the epic. `cluster
+  sample` writes `a_others` and `b_others`, the sentences of the other items of each side's
+  post in item order, from the items with a vector; `cluster label` shows them under their
+  side as `not compared`, and nothing more for a line without them.
+- `eval/gold/story_yandex_attacks.jsonl`: 24 pairs, as expected (`story_list`, the words
+  `Яндекс|дата-центр|Рунет`).
+- Tests: 5 new in `tests/test_clusterer.py`, and the round 4 sampler test checks the new
+  fields. 1,278 tests.
+- Round 4 after the corrections, last answer per pair, with 95% intervals (`wilson`):
+
+  | Band | `y` | `s` | `n` | `u` |
+  |---|---|---|---|---|
+  | 0.40 (10) | 0 (0–28%) | 1 (2–40%) | 9 (60–98%) | 0 (0–28%) |
+  | 0.45 (10) | 0 (0–28%) | 0 (0–28%) | 10 (72–100%) | 0 (0–28%) |
+  | 0.50 (45) | 0 (0–8%) | 5 (5–24%) | 40 (77–95%) | 0 (0–8%) |
+  | 0.55 (45) | 1 (0–12%) | 5 (5–24%) | 39 (74–94%) | 0 (0–8%) |
+  | 0.60 (45) | 1 (0–12%) | 9 (11–34%) | 35 (64–88%) | 0 (0–8%) |
+  | 0.65 (45) | 9 (11–34%) | 17 (25–52%) | 17 (25–52%) | 2 (1–15%) |
+
+  37 `s`, of which 24 in the Yandex list; 11 `y`, 150 `n`, 2 `u`.
+
 ## 2026-10-18 — `cluster label` counts and steps back inside one open round
 
 ADR-204. Section "The command `cluster label`" of `docs/epics/clustering.md`.
