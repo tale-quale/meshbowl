@@ -20,7 +20,9 @@ so step 3 is done. Round 3 gave 4 `s` labels, so the owner chose a second snapsh
 round 4 the same day: step 3a, designed in `second-snapshot.md` (ADR-201 to ADR-203).
 
 **2026-10-18:** round 4 is read (ADR-205 to ADR-208), and step 4 is designed with the owner
-(ADR-209 to ADR-211): the story prompt, and the monthly check asking the story question.
+(ADR-209 to ADR-212): the story prompt, and the monthly check asking the story question.
+On 2026-10-19 the owner rejected that prompt as made for this corpus; it is written again
+from scratch in general words (ADR-213 to ADR-215).
 
 This file replaces three parts of `clustering.md`: "Which items" and "Running it again"
 (a build from nothing, ADR-168), "Joining" (ADR-170), and the rule that the steps of a
@@ -36,7 +38,7 @@ arbiter of `two-model-arbiter.md` answers the event question unchanged.
 |---|---|
 | item | One news event taken from a post, with one vector (`clustering.md`) |
 | event | The items that report one happening. It is the cluster of `clustering.md`, and a row of `clusters` |
-| story | One subject and its direct steps: one or more events. A chain of attacks on one company over a few days is one story (ADR-205). A row of `stories` |
+| story | One subject and everything that develops from it, whoever acts: one or more events. Happenings of one kind aimed at one target are one story (ADR-215). A row of `stories` |
 | open story | A story that takes new items. Only the events of open stories are searched by a new item |
 | closed story | A story with no new item for `story_close_days` of post time |
 | the event question | "Same happening?" Asked of the new item and one item of an event, by the arbiter of `two-model-arbiter.md` |
@@ -281,77 +283,78 @@ posts a newly added channel brings.
 
 ## The story question (ADR-194)
 
-**The rule:** a story is one subject and its direct steps. The owner's answers of
-2026-10-15 are its examples:
+**The rule:** a story is one subject and everything that develops from it (ADR-215). The
+owner's answers of 2026-10-15 are its examples:
 
 | Chain | Stories |
 |---|---|
 | "GPT-6 Sol seen in Azure" → "OpenAI released GPT-6 Sol" → "GPT-6 Sol API prices" | One |
-| "OpenAI released GPT-6 Sol" → "Anthropic cut its prices in reply" | Two: another actor |
+| "OpenAI released GPT-6 Sol" → "Anthropic cut its prices in reply" | Two: Anthropic's own prices are another subject (ADR-215) |
 | "Apple announced iPhone 18" → "iPhone 18 has battery problems" → "Apple announced iPhone 19" | Two: iPhone 18 (two events), iPhone 19 |
 | "Kanye West concert confirmed" → "gone from the site" → "cancelled" | One, three events. Another concert is another story |
 | "Sift released in Minecraft" → "Sift set an online record" | One, two events |
 | "Drone attack on a Yandex data centre in Kaluga" → "another in Vladimir" → "Yandex Pay is down" | One, an event per attack (ADR-205) |
 
-Who acts, what happens to which subject, and when: the item belongs to the story when Who
-and the subject are the same. A later time alone never makes another story. The level
-above stories, "everything about Apple", is the keywords and groups of phase 3, not a
-cluster.
+These examples are cases to check the rule against. The prompt names none of them.
 
-**Two rules from round 4** (2026-10-18, `second-snapshot.md`, "The reading of round 4"):
+**The rule, in general words** (2026-10-19, ADR-213 to ADR-215; supersedes the "Who acts"
+reading of ADR-194):
 
-- A chain of attacks on one company or organisation over a few days, and their effects,
-  is one story, an event per attack (ADR-205). It is the one exception to "another
-  instance of the subject is another story". Step 4 sets the limit in days.
-- The story question judges the two sentences it is given, never the rest of their posts
-  (ADR-206). A label does the same.
+- **The subject decides, not the actor.** The subject of a story is one specific thing:
+  one object, one occurrence, one decision or one situation. The story holds that subject
+  and everything that develops from it, whoever acts: plans, rumours and announcements of
+  it, what happens to it, what changes in it, what follows from it, and how others judge
+  it or decide about it. A critics' score of a game is in the game's story.
+- **Another subject is another story:** another instance of the same kind (another
+  version, edition, or occurrence planned on its own); a new action of an acting entity on
+  its own subject, even as a reply ("Anthropic cut its prices in reply" is a story of
+  Anthropic's prices); a subject that only shares an entity, a place or a field.
+- **A series is one story.** Happenings of the same kind aimed at the same target, with
+  their effects, are one story, an event per happening (ADR-215, the general form of
+  ADR-205). The prompt holds no time rule: a story closes after 90 quiet days (ADR-195),
+  and that is the only limit (ADR-214).
+- **The two sentences only** (ADR-206): the story question and a label judge the
+  sentences shown, never the rest of their posts.
+- A later time alone never makes another story. The level above stories, "everything
+  about Apple", is the keywords and groups of phase 3, not a cluster. A level of ongoing
+  situations above stories is a later brainstorming (`TODO.md`, `## Discovered`).
 
-### The story prompt (step 4, ADR-209 to ADR-211)
+### The story prompt (step 4, ADR-209, ADR-213 to ADR-215)
 
-Designed with the owner on 2026-10-18, from the draft of 2026-10-15. It holds both rules
-of round 4. What changed against the draft:
-
-- **Made-up examples.** The draft's examples named GPT-6, iPhone 18, Kanye West, Sift and
-  Anthropic. Every one of them is in the labels: iPhone 18 is 2 of the 4 `s` labels of
-  round 3, and Kanye West and Sift are `s` labels of round 4 (read 2026-10-18 on
-  `eval/gold/pairs.jsonl`). The judge would be taught on the pairs it is measured on. The
-  examples now name made-up companies and products, in the same six shapes (ADR-208).
-- **The attack rule** (ADR-205) with its limit: each attack at most **7 days** after the
-  latest item shown in the story (ADR-210). The judge sees only two dates of the story,
-  and the shown item can be an effect, not an attack, so it counts from the later date
-  shown (ADR-212).
-- **"Judge the given sentences only"** (ADR-206).
-- **No quote.** The owner labelled from the sentences, and ADR-206 says the sentences
-  decide; a quote can carry another news of the post. It also costs fewer tokens.
+Written from scratch on 2026-10-19 by the owner's wish: a universal prompt, in general
+words, for any set of channels. The first version of 2026-10-18 (ADR-211) listed the kinds
+of things this corpus talks about (products, leaks, prices, concerts) and had an exception
+for attacks only; the owner rejected it as made for this corpus. This one names no domain,
+no real entity and no labelled pair. Its one example uses abstract roles.
 
 The instruction of a chat model, written once and not fitted to the labels:
 
 ```
-The input is a story and a new news item. A story is news items from Telegram channels
-about one subject, in time order. Decide whether the new item belongs to this story.
+The input is a story and a new news item. A story is a set of news items about one
+subject, in time order. Decide whether the new item belongs to this story.
 
-A story is one subject and its direct steps: one product, one plan or one event, and
-what follows from it. A leak, the release, the prices and a later record of one product
-are one story. An event, a change of its date, and its cancellation are one story. A
-later time alone never makes another story.
+The subject of a story is one specific thing: one object, one occurrence, one decision
+or one situation. The story holds that subject and everything that develops from it:
+plans, rumours and announcements of it, what happens to it, what changes in it, what
+follows from it, and how others judge it or decide about it. It does not matter who
+acts, and it does not matter how much time has passed.
 
-Ask three questions: Who acts? What happens, to which subject? When? The item belongs
-to the story when Who and the subject are the same. When only the time differs, it
-belongs to the story.
+The new item belongs to the story when its subject is the same.
 
-The item is another story when its main actor is another company, person or
-organisation, even when it reacts to this story: "Norvik released a phone" and "Talmo
-cut its prices in reply" are two stories. It is another story when it is about another
-version or another instance of the subject: "Norvik Pulse 4" and "Norvik Pulse 5" are
-two stories, and so are two different concerts of one singer. Two items about the same
-company are not one story for that reason alone.
+The new item is another story when its subject is another one:
+- another instance of the same kind: another version, another edition, another
+  occurrence that is planned on its own;
+- a new action of an acting entity on its own subject, even when it replies to this
+  story: when entity B answers entity A by changing something of its own, that change
+  is a story of B's subject;
+- a subject that only shares an acting entity, a place or a field with this story.
+  Sharing them is not enough.
 
-One exception: attacks on one company or organisation, each at most 7 days after the
-latest item shown in the story, are one story together with their effects, an event per
-attack. "A cyberattack on Brennor's bank", "a second attack two days later" and
-"Brennor's payments are down" are one story.
+Happenings of the same kind aimed at the same target, such as repeated attacks,
+failures or actions against it, are not separate instances: they are one story,
+together with their effects, and each happening is its own event in it.
 
-Judge the given sentences only. The other news of their posts do not count. When the
+Judge only the sentences given. The other news of their posts do not count. When the
 input does not give enough to decide, answer false. Answer in "same_story" with true
 or false.
 ```
@@ -360,7 +363,8 @@ A decision model gets the same text with its last two sentences replaced by "Whe
 input does not give enough to decide, the answer is no. Does the new item belong to this
 story?", as the arbiter's instruction is made (`arbiter-candidates.md`).
 
-The input:
+The input, with no quote: the owner labelled from the sentences, ADR-206 says the
+sentences decide, and a quote can carry another news of the post (ADR-211, kept):
 
 ```
 Story, first event, published 2026-10-01 18:00 UTC:
@@ -382,10 +386,16 @@ Names: <name>
   same rule (ADR-212).
 - The prompt is a new constant. The question of ADR-181 stays as it is, for the probe
   stages of `cluster study`.
-- **Not measured:** the 7 days. The only attack chain in the labels is Yandex, about 2
-  days between attacks; any of 3 days, 7 days or "a few days" keeps it one story.
-- **Made-up examples teach less than real ones.** The story study shows whether the judge
-  needs more; nothing of the labels can leak through them.
+- **The guide of `cluster label`** (`STORY_GUIDE`) moves to the same rule for any later
+  round: the subject decides, the series rule in place of the attack exception, no days.
+- **Abstract words may confuse a cheap judge.** A small model can do better with concrete
+  examples. The story study shows it; a poor found rate goes back to the owner with its
+  numbers, and examples are not added without the owner.
+- **The series rule can grow wide.** A fine, a lawsuit and a protest against one company
+  could join if the judge reads them as one kind. "Same kind" is the guard, and the 90-day
+  close the time limit. Not measured: Yandex is the only series in the labels.
+- **The labels were given under the earlier guide.** An audit of all labelled pairs
+  against this rule comes before the story study reads them (`TODO.md`).
 
 ### The question of the monthly check (ADR-209)
 
@@ -436,7 +446,7 @@ kept as a future step (ADR-209).
 **The review (ADR-212).** Reviewed 2026-10-18, after the owner confirmed, verdict REVISE;
 the owner accepted every outcome on 2026-10-19. Changes of the design: at most 5
 candidate stories (3); the older story shown in time order (4); the floor item against
-item (5); the 7 days counted from the latest item shown (6). Fixes of this file: closed
+item (5); the 7 days counted from the latest item shown (6, made moot by ADR-214). Fixes of this file: closed
 stories not measured (1); the wrong "yes" at scale (2); the study shows short stories (9);
 the check does not repair "when unsure, false" (11). Rejected: the exception is too wide
 (7: a fine is not an attack, and ADR-205 is about the target, whoever attacks); the
@@ -819,7 +829,8 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
    to go on or label more. Design in `second-snapshot.md`. **Labelled and read 2026-10-18:**
    the owner chose step 4 (ADR-207); see "The reading of round 4" there.
 4. The brainstorming of the story prompt, the merge prompt and how the merge question is
-   measured (`## Discovered`). **Designed 2026-10-18** (ADR-209 to ADR-211): see "The story
+   measured (`## Discovered`). **Designed 2026-10-18 and 2026-10-19** (ADR-209, ADR-212 to
+   ADR-215): see "The story
    prompt" and "The question of the monthly check".
 5. The story question, `cluster study --stories`, and the monthly check, built switched
    off.
@@ -905,12 +916,13 @@ Every test uses vectors made by hand and fake providers.
 ## Risks
 
 1. **Story chains.** "GPT-6 Sol released" → "OpenAI cut old prices" → "Anthropic cut
-   prices". Guards: the seed of the story in every story question, the "Who?" test of the
+   prices". Guards: the seed of the story in every story question, the rule "an action on its own subject is another story" of the
    prompt, and "when unsure, false". Only the labels of rounds 3 and 4 can measure them.
    Checked against the owner's five examples.
 2. **The prompt and the rule come from 14 channels.** Step 4 replaced the examples with
-   made-up ones and added the two rules of round 4 (ADR-209 to ADR-211). At 100 or more
-   channels the subjects change, and the 7 days of the attack rule are not measured.
+   a universal prompt in general words, with no domain and no real name (ADR-213). It is
+   not measured yet on channels of other subjects, and the series rule is measured on one
+   case only.
 3. **Order and late posts.** An item crawled late is settled when it arrives, so a live run
    can differ from a replay. Two events of one happening that split early are not merged
    again until a replay. Checked: in time order on `canon_v6`, the right cluster was always

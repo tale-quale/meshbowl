@@ -11,13 +11,33 @@ Design for the three items on stories and events: `docs/epics/stories-and-events
 (ADR-192 to ADR-197). Step 2, the event trial, is read (ADR-198 to ADR-200); step 2a, the
 bridge merge, is built and read (2026-10-17); step 3, round 3 of labels, is labelled
 (2026-10-17). Step 3a, round 4, is labelled and read (ADR-205 to ADR-208). Step 4, the
-story prompt and the question of the monthly check, is designed (ADR-209 to ADR-212):
-"The story prompt" and "The question of the monthly check" in that file.
+story prompt and the question of the monthly check, is designed (ADR-209, ADR-212 to
+ADR-215): "The story question", "The story prompt" and "The question of the monthly check"
+in that file. Do the two items below in this order.
+
+- [ ] **[phase 5]** An audit of every labelled pair against the rule of ADR-215 (ADR-206,
+  ADR-213 to ADR-215). The owner asked for it on 2026-10-19, in a new session: the labels
+  were given under earlier guides, and the owner thinks more of them may be wrong.
+  - read all 520 pairs of `eval/gold/pairs.jsonl` by their last answer, the 4 rounds; for
+    each, the two sentences only (ADR-206), against "The rule, in general words" of
+    `stories-and-events.md` and, for `same`, the arbiter rule of ADR-164 and ADR-198 (a
+    date, a plan, a rumour or a leak is another happening than the event)
+  - a throwaway script prints the pairs; the reading is by hand, no model call
+  - write `eval/gold/audit_2026-10-<day>.md` for the owner: per round, the pairs whose
+    label disagrees with the rule, each with its two sentences in Russian, its label, the
+    label the rule gives and one line why; the doubtful ones apart; the counts per round
+    and per change (`n`→`s`, `s`→`n`, `y`→`s`, `s`→`y`, and others); the five `same` labels
+    of ADR-198 among them
+  - change no label: the owner decides each, and an accepted change is a new appended
+    line, as the corrections of ADR-205 and ADR-206 were
+  **Done when:** the file is committed and the owner has it. This item waits for the
+  owner's reading.
 
 - [ ] **[phase 5]** The story question, the story study and the monthly check, built
-  switched off (ADR-194, ADR-195, ADR-197, ADR-205, ADR-206, ADR-209 to ADR-212). Step 5
+  switched off (ADR-194, ADR-195, ADR-197, ADR-205, ADR-206, ADR-209, ADR-212 to ADR-215). Step 5
   of "The order of the work" in `stories-and-events.md`.
   - run the skill `llm-evaluation` before building `cluster study --stories` (ADR-176)
+  - starts after the owner has read the audit above and any corrected lines are appended
   - `clusterer.py`: the story prompt of "The story prompt", word for word, as a new
     constant in its chat form and its decision form; the question of ADR-181 stays as it
     is. The input of three blocks: sentence, names and publication time, no quote; the
@@ -36,6 +56,9 @@ story prompt and the question of the monthly check, is designed (ADR-209 to ADR-
     events into the older story, which takes the later last post time and reopens only
     within `story_close_days`; `rechecked` set; calls of kind `merge`; `cluster recheck
     --month`
+  - `STORY_GUIDE` of `cluster label` states the rule of ADR-215 in the words of "The rule,
+    in general words": the subject decides, the series rule in place of the attack
+    exception and its days, the two sentences only; its examples name no real entity
   - `configs/clustering.yaml`: `story_stage`, `story_floor` and `merge_stage` stay null.
     The refusal of a set `story_stage` goes; a set `merge_stage` is refused with one line
     unless it equals `story_stage`; a set `story_stage` with `story_floor` null is refused
@@ -47,8 +70,8 @@ story prompt and the question of the monthly check, is designed (ADR-209 to ADR-
   - the dry run prices the story and merge questions from the measured cost per call when
     the stages are set
   - tests: the story and monthly-check bullets of "Testing", with vectors made by hand and
-    fake providers; the prompt holds no Cyrillic letter and none of the subjects GPT-6,
-    iPhone, Kanye, Sift, Minecraft, Anthropic, OpenAI, Yandex; the older story shown in
+    fake providers; the prompt holds no Cyrillic letter and no real name (none of GPT,
+    iPhone, Apple, Kanye, Sift, Minecraft, Anthropic, OpenAI, Yandex); the older story shown in
     time order; at most 5 candidates; a pair asked before costs nothing
   - no model is called: the study's paid run belongs to step 6
   **Done when:** the four checks of `CLAUDE.md` pass, `cluster add` and `cluster build` on
@@ -91,6 +114,23 @@ story prompt and the question of the monthly check, is designed (ADR-209 to ADR-
   are described only inside the epic of their stage (`cluster label` in `clustering.md`
   and `stories-and-events.md`). On 2026-10-17 the question "how to run `cluster label`"
   was answered by reading `cli.py` and `clusterer.py`.
+
+- [phase 5] [design] A level of ongoing situations above stories, nested like a matryoshka
+  (the owner's idea of 2026-10-19): "war" holds "the Russian-Ukrainian war, 2022 to now",
+  which holds stories. The owner's picture: topic → keyword → story → event → post, a story
+  under many keywords, an event in one story. Five approaches were named, none chosen:
+  (1) the keyword groups and parents of phase 3 as built: no idea of one ongoing
+  situation, no start, no "continues"; (2) one keyword per item that names the ongoing
+  situation, written by the canonicalizer in the call it already makes, spellings joined
+  by the groups: almost no cost, risk of many names for one situation; (3) a layer of
+  situations built as stories are, by vectors and a judge "is this story part of this
+  situation?", nested to any depth, closing after a long quiet time: about one more cheap
+  call per new story, about $20 to $25 a month with Jev at a million posts, widest
+  mistakes, needs its own labels; (4) a tree of story vectors computed from time to time,
+  nodes named by a model: no stable identity between runs; (5) links to Wikidata IDs and
+  their "part of": stable, but new situations come late or never, and resolving names is
+  out of scope. The story prompt of ADR-213 does not depend on it (ADR-205 rejected a new
+  layer for a level nothing reads; the owner asked again on 2026-10-19).
 
 - [phase 5] [design] Topics that never go quiet: two channels post a daily "Bitcoin price"
   item from a template, each day's item is at 0.85 or more against yesterday's within 72
