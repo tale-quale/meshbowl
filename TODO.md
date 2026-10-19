@@ -10,11 +10,50 @@ check of `CLAUDE.md` must print `8c8`.
 Design for the three items on stories and events: `docs/epics/stories-and-events.md`
 (ADR-192 to ADR-197). Step 2, the event trial, is read (ADR-198 to ADR-200); step 2a, the
 bridge merge, is built and read (2026-10-17); step 3, round 3 of labels, is labelled
-(2026-10-17). Steps 4 to 6 of its "The order of the work" wait for the brainstorming of the
-story prompt (`## Discovered`).
+(2026-10-17). Step 3a, round 4, is labelled and read (ADR-205 to ADR-208). Step 4, the
+story prompt and the question of the monthly check, is designed (ADR-209 to ADR-212):
+"The story prompt" and "The question of the monthly check" in that file.
 
-Design for the two items of step 3a, the second snapshot and round 4:
-`docs/epics/second-snapshot.md` (ADR-201 to ADR-203). Do them in this order.
+- [ ] **[phase 5]** The story question, the story study and the monthly check, built
+  switched off (ADR-194, ADR-195, ADR-197, ADR-205, ADR-206, ADR-209 to ADR-212). Step 5
+  of "The order of the work" in `stories-and-events.md`.
+  - run the skill `llm-evaluation` before building `cluster study --stories` (ADR-176)
+  - `clusterer.py`: the story prompt of "The story prompt", word for word, as a new
+    constant in its chat form and its decision form; the question of ADR-181 stays as it
+    is. The input of three blocks: sentence, names and publication time, no quote; the
+    second block left out for a story of one event
+  - step 4 of "What a new item goes through": asked only when `story_stage` is set; each
+    story of the search whose closest item is at `story_floor` or more, in the order of
+    that similarity; the first "yes" makes the item the seed of a new event in that story;
+    calls of kind `story`; a missing answer stops the run at the item, as every question
+    does; asking ahead follows "Asking in parallel"
+  - the monthly check of "Stories over time" and "The question of the monthly check":
+    after each whole calendar month by post time, every story that started in it against
+    older closed and older open stories; candidates by item against item at `story_floor`
+    or more, at most `search_width` of them, closest first; the question is the story
+    question, with the new story's item closest to the older story, and the older story
+    shown only by items published before that item; the first "yes" moves the new story's
+    events into the older story, which takes the later last post time and reopens only
+    within `story_close_days`; `rechecked` set; calls of kind `merge`; `cluster recheck
+    --month`
+  - `configs/clustering.yaml`: `story_stage`, `story_floor` and `merge_stage` stay null.
+    The refusal of a set `story_stage` goes; a set `merge_stage` is refused with one line
+    unless it equals `story_stage`; a set `story_stage` with `story_floor` null is refused
+    with one line
+  - `cluster study --stories` as "The story study" says, with every rate per band and per
+    round and its 95% interval, found rates also without the Yandex list, and the count of
+    listed pairs no longer `story` (ADR-207, ADR-208); the candidates and their stages in
+    `configs/models.yaml`, one stage per candidate for the story question
+  - the dry run prices the story and merge questions from the measured cost per call when
+    the stages are set
+  - tests: the story and monthly-check bullets of "Testing", with vectors made by hand and
+    fake providers; the prompt holds no Cyrillic letter and none of the subjects GPT-6,
+    iPhone, Kanye, Sift, Minecraft, Anthropic, OpenAI, Yandex; the older story shown in
+    time order; at most 5 candidates; a pair asked before costs nothing
+  - no model is called: the study's paid run belongs to step 6
+  **Done when:** the four checks of `CLAUDE.md` pass, `cluster add` and `cluster build` on
+  `canon_v7` with the story stage null give the same events and stories as before (a
+  dry run is enough), and `CHANGELOG.md` has the entry with the test count.
 
 ## Discovered
 
@@ -52,12 +91,6 @@ Design for the two items of step 3a, the second snapshot and round 4:
   are described only inside the epic of their stage (`cluster label` in `clustering.md`
   and `stories-and-events.md`). On 2026-10-17 the question "how to run `cluster label`"
   was answered by reading `cli.py` and `clusterer.py`.
-
-- [phase 5] [design] The story prompt and the merge prompt of `stories-and-events.md`
-  ("The story question") were drafted on 2026-10-15 from 14 channels and their topics. The
-  merge question compares two whole stories and has no way to be measured: the labels are
-  pairs of items. The owner marked the prompts for their own brainstorming on 2026-10-15.
-  Steps 4 to 6 of "The order of the work" wait for it.
 
 - [phase 5] [design] Topics that never go quiet: two channels post a daily "Bitcoin price"
   item from a template, each day's item is at 0.85 or more against yesterday's within 72

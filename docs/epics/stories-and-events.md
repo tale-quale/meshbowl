@@ -19,6 +19,9 @@ day (its part 7); the bridge merge is not changed. The owner labelled round 3 th
 so step 3 is done. Round 3 gave 4 `s` labels, so the owner chose a second snapshot and a
 round 4 the same day: step 3a, designed in `second-snapshot.md` (ADR-201 to ADR-203).
 
+**2026-10-18:** round 4 is read (ADR-205 to ADR-208), and step 4 is designed with the owner
+(ADR-209 to ADR-211): the story prompt, and the monthly check asking the story question.
+
 This file replaces three parts of `clustering.md`: "Which items" and "Running it again"
 (a build from nothing, ADR-168), "Joining" (ADR-170), and the rule that the steps of a
 story stay apart (ADR-164). The rest of `clustering.md` stays true: what one happening is,
@@ -38,7 +41,7 @@ arbiter of `two-model-arbiter.md` answers the event question unchanged.
 | closed story | A story with no new item for `story_close_days` of post time |
 | the event question | "Same happening?" Asked of the new item and one item of an event, by the arbiter of `two-model-arbiter.md` |
 | the story question | "Same story?" Asked of the new item and a story, by a new stage |
-| the merge question | "Same story?" Asked of two whole stories, by the monthly check |
+| the merge question | "Same story?" Asked by the monthly check. It is the story question, asked of the new story's closest item against an older story (ADR-209) |
 | seed | The first item of an event, by post time |
 | centroid | The mean of the vectors of an event's items, normalized to length 1 |
 | replay | All items of a schema added again from nothing, in the fixed order |
@@ -230,15 +233,16 @@ posts a newly added channel brings.
   new items.
 - **The monthly check.** After the items of a calendar month (UTC, by post time) are in,
   every story that started in that month is compared with the older stories: closed ones,
-  and open ones that started before it. Candidates are the older stories with an event at
-  `story_floor` or more against an event of the new story. The merge question shows the
-  events of both stories, at most 5 each (the first, the last, and the closest), with
-  their dates and names. A "yes" moves the new story's events into the older story. The
+  and open ones that started before it. Candidates are the older stories with an item at
+  `story_floor` or more against an item of the new story, at most `search_width`, 5, of
+  them (ADR-212). The merge question is the story question: the new story's item closest
+  to the older story against that story's seed and nearest event (ADR-209, "The question
+  of the monthly check"). A "yes" moves the new story's events into the older story. The
   merged story's last post time is the later of the two, and it is open when that time is
   within `story_close_days` of the run's point, so its events return to the search. The
   candidates are asked by similarity, highest first, and the first "yes" wins.
-- **It is built switched off.** `merge_stage` is empty until the merge question has its
-  own measurement, which the prompt brainstorming designs. A wrong merge is the most costly
+- **It is built switched off.** `merge_stage` is empty until the owner sets it after the
+  story study and the replay of step 6 (ADR-209). A wrong merge is the most costly
   mistake of this design and the hardest to undo: a replay asks the same question and gets
   the same saved "yes".
 - **What it repairs, and what not.** Comparing with older open stories repairs the case
@@ -302,11 +306,25 @@ cluster.
 - The story question judges the two sentences it is given, never the rest of their posts
   (ADR-206). A label does the same.
 
-The draft prompt below holds neither rule yet; step 4 adds them. The prompt uses no
-labelled pair as an example and does not name the attacks on Yandex (ADR-208).
+### The story prompt (step 4, ADR-209 to ADR-211)
 
-**The draft prompt.** Written on 2026-10-15 from 14 channels and their topics. The owner
-marked it for its own brainstorming before it is used (`TODO.md`, `## Discovered`).
+Designed with the owner on 2026-10-18, from the draft of 2026-10-15. It holds both rules
+of round 4. What changed against the draft:
+
+- **Made-up examples.** The draft's examples named GPT-6, iPhone 18, Kanye West, Sift and
+  Anthropic. Every one of them is in the labels: iPhone 18 is 2 of the 4 `s` labels of
+  round 3, and Kanye West and Sift are `s` labels of round 4 (read 2026-10-18 on
+  `eval/gold/pairs.jsonl`). The judge would be taught on the pairs it is measured on. The
+  examples now name made-up companies and products, in the same six shapes (ADR-208).
+- **The attack rule** (ADR-205) with its limit: each attack at most **7 days** after the
+  latest item shown in the story (ADR-210). The judge sees only two dates of the story,
+  and the shown item can be an effect, not an attack, so it counts from the later date
+  shown (ADR-212).
+- **"Judge the given sentences only"** (ADR-206).
+- **No quote.** The owner labelled from the sentences, and ADR-206 says the sentences
+  decide; a quote can carry another news of the post. It also costs fewer tokens.
+
+The instruction of a chat model, written once and not fitted to the labels:
 
 ```
 The input is a story and a new news item. A story is news items from Telegram channels
@@ -322,15 +340,27 @@ to the story when Who and the subject are the same. When only the time differs, 
 belongs to the story.
 
 The item is another story when its main actor is another company, person or
-organisation, even when it reacts to this story: "OpenAI released a model" and
-"Anthropic cut its prices in reply" are two stories. It is another story when it is
-about another version or another instance of the subject: "iPhone 18" and "iPhone 19"
-are two stories, and so are two different concerts of one artist. Two items about the
-same company are not one story for that reason alone.
+organisation, even when it reacts to this story: "Norvik released a phone" and "Talmo
+cut its prices in reply" are two stories. It is another story when it is about another
+version or another instance of the subject: "Norvik Pulse 4" and "Norvik Pulse 5" are
+two stories, and so are two different concerts of one singer. Two items about the same
+company are not one story for that reason alone.
 
-When the input does not give enough to decide, answer false. Answer in "same_story"
-with true or false.
+One exception: attacks on one company or organisation, each at most 7 days after the
+latest item shown in the story, are one story together with their effects, an event per
+attack. "A cyberattack on Brennor's bank", "a second attack two days later" and
+"Brennor's payments are down" are one story.
+
+Judge the given sentences only. The other news of their posts do not count. When the
+input does not give enough to decide, answer false. Answer in "same_story" with true
+or false.
 ```
+
+A decision model gets the same text with its last two sentences replaced by "When the
+input does not give enough to decide, the answer is no. Does the new item belong to this
+story?", as the arbiter's instruction is made (`arbiter-candidates.md`).
+
+The input:
 
 ```
 Story, first event, published 2026-10-01 18:00 UTC:
@@ -343,14 +373,77 @@ Names: <name>
 
 New item, published 2026-10-20 12:00 UTC:
 <canonical sentence>
-Quote: <fragment>
 Names: <name>
 ```
 
 - With one event in the story, the second block is left out.
-- "When unsure, answer false": a wrong split costs less than a wrong merge (ADR-017), and
-  the monthly check can still merge later.
-- The merge question gets its own prompt in the same brainstorming.
+- "When unsure, answer false": a wrong split costs less than a wrong merge (ADR-017). The
+  monthly check does not repair this: it is off, and it asks the same question with the
+  same rule (ADR-212).
+- The prompt is a new constant. The question of ADR-181 stays as it is, for the probe
+  stages of `cluster study`.
+- **Not measured:** the 7 days. The only attack chain in the labels is Yandex, about 2
+  days between attacks; any of 3 days, 7 days or "a few days" keeps it one story.
+- **Made-up examples teach less than real ones.** The story study shows whether the judge
+  needs more; nothing of the labels can leak through them.
+
+### The question of the monthly check (ADR-209)
+
+The monthly check asks **the story question**, not a question of its own. For a new story
+and an older candidate story:
+
+- the new item is the new story's item closest to the older story;
+- the story is the older story's seed and its event nearest to that item, shown by its
+  item closest to it, as in step 4.
+
+- the older story shows only items published before the new item, so the story stays in
+  time order. Its seed is always earlier, so it always has one (ADR-212);
+- the floor means the same everywhere: the closest item of the new story against the
+  closest item of the older story, never event against event;
+- at most `search_width`, 5, candidate stories per new story, the closest first, so the
+  check costs at most 5 questions per new story and never grows with the history (ADR-212).
+
+So it is the same prompt and the same input shape, and the story study measures it. A pair
+the story question has asked before gets its saved answer and costs nothing. The check
+therefore adds something only where the story question never looked: closed stories,
+stories outside the search of the seed, and items of the new story other than its seed.
+
+`merge_stage` stays its own switch, off, and can only be set to the stage of the story
+question. The file of step 6 lists every merge of the monthly check for the owner. The 33
+days of `canon_v7` hold one whole month, September, so the merges are few and all are read.
+
+It sees one item of the new story. A story that returns with a weak first item may stay
+unmerged: the check misses merges, the safe side of ADR-017.
+
+**What is not measured** (ADR-212):
+
+- **Closed stories.** A story closes after 90 quiet days, and `canon_v7` has 33 days. So
+  neither the labels nor the replay of step 6 hold a story that returns after months, the
+  main case of the check. "A later time alone never makes another story" is not tested on
+  a gap of months.
+- **The rate of wrong "yes" at scale.** 0 wrong of about 300 `n` labels still has a 95%
+  interval up to about 1%. At a million posts a month, with about half the items starting
+  a story and up to 5 questions each, 1% is thousands of wrong merges a month, and a wrong
+  merge has no exit (Risk 7). The study prints the interval; the owner decides.
+- **Long stories.** In the study the story is one event of the trial, its seed close in
+  time. In a real run the story's seed can be weeks back. Only the replay of step 6 shows
+  such inputs, and the owner's reading of its file is the check.
+
+**A whole-story merge prompt is for later.** It would show up to 5 events of each story,
+and needs labels on pairs of stories, which need many months of stories. Rejected now,
+kept as a future step (ADR-209).
+
+**The review (ADR-212).** Reviewed 2026-10-18, after the owner confirmed, verdict REVISE;
+the owner accepted every outcome on 2026-10-19. Changes of the design: at most 5
+candidate stories (3); the older story shown in time order (4); the floor item against
+item (5); the 7 days counted from the latest item shown (6). Fixes of this file: closed
+stories not measured (1); the wrong "yes" at scale (2); the study shows short stories (9);
+the check does not repair "when unsure, false" (11). Rejected: the exception is too wide
+(7: a fine is not an attack, and ADR-205 is about the target, whoever attacks); the
+made-up examples copy the shapes of labelled pairs (8: the shapes are the owner's rules of
+ADR-194, older than the labels, and the study prints its found rates without the Yandex
+list); a later "yes" after an earlier "no" (10: at the month's end the story holds more
+events, which is why the check runs then).
 
 **Its stage and floor.** `story_judge` in `configs/models.yaml`, and `story_floor` in
 `configs/clustering.yaml`. Both are set by the owner after a study, as `t_high`, `t_low`
@@ -726,7 +819,8 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
    to go on or label more. Design in `second-snapshot.md`. **Labelled and read 2026-10-18:**
    the owner chose step 4 (ADR-207); see "The reading of round 4" there.
 4. The brainstorming of the story prompt, the merge prompt and how the merge question is
-   measured (`## Discovered`).
+   measured (`## Discovered`). **Designed 2026-10-18** (ADR-209 to ADR-211): see "The story
+   prompt" and "The question of the monthly check".
 5. The story question, `cluster study --stories`, and the monthly check, built switched
    off.
 6. The study, a replay of `canon_v7` with the proposed story stage and floor, and a file for
@@ -802,7 +896,9 @@ Every test uses vectors made by hand and fake providers.
   the migrations (ADR-056)
 - replay: a second replay with the same answers writes the same stories and events and asks
   no model
-- the story prompt and the merge prompt hold no Cyrillic letter
+- the story prompt holds no Cyrillic letter, and no subject of a labelled pair
+- the monthly check asks the story question with the new story's closest item, and a pair
+  asked before costs nothing
 
 ---
 
@@ -810,10 +906,11 @@ Every test uses vectors made by hand and fake providers.
 
 1. **Story chains.** "GPT-6 Sol released" → "OpenAI cut old prices" → "Anthropic cut
    prices". Guards: the seed of the story in every story question, the "Who?" test of the
-   prompt, and "when unsure, false". Only the round-3 labels can measure them. Checked
-   against the owner's five examples.
-2. **The prompt and the rule come from 14 channels.** The owner marked the prompt for its
-   own brainstorming. At 100 or more channels the subjects change.
+   prompt, and "when unsure, false". Only the labels of rounds 3 and 4 can measure them.
+   Checked against the owner's five examples.
+2. **The prompt and the rule come from 14 channels.** Step 4 replaced the examples with
+   made-up ones and added the two rules of round 4 (ADR-209 to ADR-211). At 100 or more
+   channels the subjects change, and the 7 days of the attack rule are not measured.
 3. **Order and late posts.** An item crawled late is settled when it arrives, so a live run
    can differ from a replay. Two events of one happening that split early are not merged
    again until a replay. Checked: in time order on `canon_v6`, the right cluster was always
@@ -852,8 +949,8 @@ the clusters of `canon_v6`; parts 1 and 9 of `eval/clusters/canon_v6_2026-10-14.
 
 The ranker formula. The digest (phase 6) and the story button (phase 8). Schedules
 (phase 9). Merging two events of one story; the bridge merge joins two events of one
-happening only (ADR-199). Resolving names. The final story and merge
-prompts, and how the merge question is measured. A forced close of topics that never go
+happening only (ADR-199). Resolving names. A whole-story merge prompt and labels on
+pairs of stories (ADR-209). A forced close of topics that never go
 quiet. A manual split of a wrong merge (phase 8). A change of the embedder or of the event
 arbiter. `cluster sample` and `cluster study` still compare every pair in memory: they read
 the frozen corpora only, where that takes a second.

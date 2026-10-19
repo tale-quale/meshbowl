@@ -104,7 +104,8 @@ for all pairs. Live: `kod_ru`, 123 posts over 8 days, 164 items, all with a vect
 - Clusters grow and have two levels, story → event → item; a new item searches the nearest open events, no item-by-item table (`docs/epics/stories-and-events.md`, ADR-192 to ADR-197); step 1 built 2026-10-15
 - Event trial read 2026-10-16: a date and its event stay two events (ADR-198); an item that two young events both take merges them (ADR-199); that bridge merge built, replayed and read 2026-10-17; round 3 of labels done 2026-10-17
 - A second snapshot (2026-09-28 to 2026-10-16) makes `canon_v7`, 33 days, for 200 story pairs of round 4 (`docs/epics/second-snapshot.md`, ADR-201 to ADR-203); built 2026-10-18, 3,719 items in 2,391 events
-- Round 4 labelled 2026-10-18: 37 `s` of 200, 24 of them one story; a chain of attacks on one company is one story, and a label judges two sentences (ADR-205 to ADR-208); next, step 4, the story prompt
+- Round 4 labelled 2026-10-18: 37 `s` of 200, 24 of them one story; a chain of attacks on one company is one story, and a label judges two sentences (ADR-205 to ADR-208)
+- Step 4 designed 2026-10-18: the story prompt with made-up examples and a 7-day attack rule; the monthly check asks the story question, at most 5 candidates (ADR-209 to ADR-212); next, step 5
 - Ranker with config-driven weights, replayable without re-crawling; a missing sample: ADR-160; baseline: ADR-162
 
 **Done when:** re-ranking a past week from stored data changes no input, only order.
