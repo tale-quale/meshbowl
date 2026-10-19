@@ -32,6 +32,8 @@ in that file. Do the two items below in this order.
     line, as the corrections of ADR-205 and ADR-206 were
   **Done when:** the file is committed and the owner has it. This item waits for the
   owner's reading.
+  Status 2026-10-19: `eval/gold/audit_2026-10-19.md` written; 30 pairs disagree with the
+  rule and 20 are doubtful, of 520. It waits for the owner's decision on each.
 
 - [ ] **[phase 5]** The story question, the story study and the monthly check, built
   switched off (ADR-194, ADR-195, ADR-197, ADR-205, ADR-206, ADR-209, ADR-212 to ADR-215). Step 5
