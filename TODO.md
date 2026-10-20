@@ -33,19 +33,17 @@ in that file. Step 5 is built, switched off (2026-10-20).
   Cyrillic letter without an error, the four checks of `CLAUDE.md` pass, and
   `CHANGELOG.md` has the entry with the test count.
 
-## Discovered
+- [ ] [phase 5] One document lists the commands the owner runs (ADR-221).
+  - `docs/epics/commands.md` lists every command of `cli.py` and every check the owner
+    runs (`alembic upgrade head`, the key check of `CLAUDE.md`, the four checks), per group
+  - each entry: what it does, when to run it, one example line, whether it calls a model
+    (and so needs the key check first), and a link to the epic of its stage
+  - `README.md` links to the file; `CLAUDE.md` gains one line: a task that adds or changes
+    a command updates `docs/epics/commands.md`
+  **Done when:** every command of `meshbowl --help` and of each group's `--help` has an
+  entry, the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
 
-- [phase 5] [owner] No document lists the commands and tools the owner runs from time to
-  time. The owner asked on 2026-10-17 to build one and write it in the epics, because they
-  will ask about them often: every command or tool that is run time to time should be
-  documented. What exists: `cli.py` has 18 commands in seven groups (`seed-channels`,
-  `sweep`; `corpus capture|load|verify`; `facets seed`; `canon run|export|probe`;
-  `embed run`; `keywords build`; `cluster sample|label|study|add|build|recheck`), each with
-  its `--help` text only. `README.md` shows `alembic upgrade head`, `seed-channels`,
-  `sweep`, `embed run` and the checks; the key check is in `CLAUDE.md`; the other commands
-  are described only inside the epic of their stage (`cluster label` in `clustering.md`
-  and `stories-and-events.md`). On 2026-10-17 the question "how to run `cluster label`"
-  was answered by reading `cli.py` and `clusterer.py`.
+## Discovered
 
 - [phase 5] [owner] A level of ongoing situations above stories, nested like a matryoshka
   (the owner's idea of 2026-10-19): "war" holds "the Russian-Ukrainian war, 2022 to now",
@@ -98,11 +96,6 @@ in that file. Step 5 is built, switched off (2026-10-20).
   the source — the per-channel-parallelism mistake ADR-029 was written to
   prevent, arrived at from the process side instead.
 
-
-- [phase 5] [owner] `channel_stats.median_views` is one number per channel and day, with no age
-  bucket — `db/models.py`, `ChannelStat`. The views of a post grow with its age, and
-  `post_metrics` holds them per bucket. No decision and no epic says what reads the
-  column, and no code writes or reads it. Read 2026-10-09.
 
 - [phase 5] [owner] `reaction_valence` in `configs/ranking.yaml` covers 67.8% of the reaction
   volume of the frozen snapshot: 483,479 of 712,784 reactions. 116 emoji keys are not in

@@ -345,6 +345,14 @@ Brainstormed and sent to its own session: a level of ongoing situations above st
 
 **Short:** Decided by the model: `main` in `cli.py` sets `errors="replace"` on standard output once, for every command, and the same lines leave `cmd_cluster_label`; a background run with its output in a cp1252 file can no longer end on a Cyrillic letter. Rejected: the setting in `cluster add` and `cluster build` only (the next command that prints a sentence repeats the crash).
 
+### ADR-221 — One document lists the commands the owner runs · accepted
+
+**Short:** One file, `docs/epics/commands.md`, lists every command of `cli.py` and every check the owner runs (`alembic upgrade head`, the key check, the four checks), per group, each with what it does, when to run it, one example line, whether it calls a model, and a link to its epic; `README.md` links to it, and every task that adds or changes a command updates it; the owner's choice of 2026-10-20. Rejected: richer `--help` texts only (the owner asked for one place in the epics).
+
+### ADR-222 — `channel_stats.median_views` stays until the ranker design · accepted
+
+**Short:** Nothing changes: ADR-163 kept the other nine columns of `channel_stats`, the table is empty and nothing reads the column, so the ranker design decides its fate; the owner's choice of 2026-10-20. Rejected: dropping the column now by a migration.
+
 ## Classification
 
 ### ADR-018 — Four facet axes · accepted
