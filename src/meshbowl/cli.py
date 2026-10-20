@@ -55,12 +55,17 @@ from meshbowl.pipeline.clusterer import (
     SampleReport,
     SetScore,
     StageCalls,
+    StoryScore,
+    StoryStudy,
+    StoryStudyReport,
     Study,
     StudyLine,
     StudyReport,
     Tally,
+    band_name,
     gold_path,
     label_pairs,
+    month_of_questions,
     read_samples,
     sample_round1,
     sample_round2,
@@ -900,7 +905,9 @@ def _print_rough(rough: RoughValues) -> None:
         )
 
 
-async def cmd_cluster_study(schema: str | None, arbiters: bool, max_usd: Decimal | None) -> int:
+async def cmd_cluster_study(
+    schema: str | None, arbiters: bool, max_usd: Decimal | None, stories: bool = False
+) -> int:
     """Print what the labels say about the thresholds and the arbiter (ADR-171).
 
     It reads the gold file and the schema. Without ``--arbiters`` no model is asked and no
@@ -917,6 +924,18 @@ async def cmd_cluster_study(schema: str | None, arbiters: bool, max_usd: Decimal
         async with session_scope() as session:
             if schema:
                 await prepare_schema(session, schema)
+            if stories:
+                story_report = await StoryStudy(
+                    session,
+                    provider,
+                    config,
+                    label,
+                    routing=routing,
+                    arbiters=arbiters,
+                    max_usd=max_usd,
+                ).run()
+                _print_story_study(story_report)
+                return 0
             report = await Study(
                 session,
                 provider,
@@ -934,6 +953,79 @@ async def cmd_cluster_study(schema: str | None, arbiters: bool, max_usd: Decimal
             await transport.aclose()
     _print_study(report)
     return 0 if report.ok else 1
+
+
+def _story_score_line(score: StoryScore) -> str:
+    return (
+        f"wrong yes {score.wrong.shown()}; found story {score.found_story.shown()}, "
+        f"without the Yandex list {score.found_story_unlisted.shown()}; "
+        f"found same {score.found_same.shown()}"
+    )
+
+
+def _print_story_study(report: StoryStudyReport) -> None:
+    """The story study (``stories-and-events.md``, "The story study"): every rate with its
+    count and its 95% interval, per round and per band, never over both rounds."""
+    rounds = "; ".join(
+        f"round {number}: {tally.same} same, {tally.story} story, {tally.different} "
+        f"different, {tally.unsure} unsure"
+        for number, tally in sorted(report.rounds.items())
+    )
+    print(f"labels in {report.label}: {rounds}; {report.gone} whose items are not in the schema")
+    print(f"Yandex list: {report.listed} pairs, {report.listed_not_story} of them no longer story")
+    print(
+        "story_floor: the story labels under it, which step 4 never asks; the story questions "
+        "a replay of the schema would ask, at most"
+    )
+    for line in report.floors:
+        lost = ", ".join(
+            f"round {number} {line.lost[number]} of {line.story[number]}"
+            for number in sorted(line.lost)
+        )
+        print(
+            f"  {line.floor:.2f}: lost {lost}; {line.questions} questions, "
+            f"{line.per_item:.2f} an item, {line.month_calls:,} a month at full scale"
+        )
+    if not report.candidates:
+        print("no candidate was asked: add --arbiters")
+        return
+    print('candidates: a "yes" is right on same and story, and wrong on different')
+    for candidate in report.candidates:
+        per_call = candidate.per_call_usd
+        seconds = candidate.seconds_per_call
+        priced = "no paid call" if per_call is None else f"${per_call:.6f} a call"
+        timed = "" if seconds is None else f", {seconds:.1f} s a call"
+        print(
+            f"{candidate.stage} ({candidate.model}): {candidate.asked} asked, "
+            f"{candidate.from_cache} from the cache, {candidate.failed} failed, "
+            f"{candidate.not_asked} not asked; {priced}{timed}"
+        )
+        for number, score in sorted(candidate.rounds.items()):
+            print(f"  round {number}: {_story_score_line(score)}")
+            for (round_number, band), found in sorted(candidate.bands.items()):
+                if round_number == number:
+                    print(f"    {band_name(band)}: {_story_score_line(found)}")
+        months = [
+            month_of_questions(candidate, line, report.concurrency)
+            for line in (report.floors[-1], report.floors[0])
+        ]
+        costs = [cost for cost, _share in months]
+        shares = [share for _cost, share in months]
+        if costs[0] is not None and costs[1] is not None:
+            print(
+                f"  a month at full scale, floor {report.floors[-1].floor:.2f} to "
+                f"{report.floors[0].floor:.2f}: ${costs[0]:,.0f} to ${costs[1]:,.0f}"
+                + (
+                    ""
+                    if shares[0] is None or shares[1] is None
+                    else f", {shares[0]:.0%} to {shares[1]:.0%} of the month with "
+                    f"{report.concurrency} in flight"
+                )
+            )
+    print(f"model calls: ${report.cost_usd:.4f}")
+    _print_billed(report.billed)
+    if report.budget_exceeded:
+        print("stopped asking: the dollar ceiling for this run is spent — raise --max-usd")
 
 
 def _study_row(line: StudyLine) -> str:
@@ -1211,18 +1303,43 @@ async def cmd_cluster_run(
     return 0 if report.ok else 1
 
 
-def cmd_cluster_recheck() -> int:
-    """The monthly check of one month by hand (ADR-195). It is not built yet: with
-    ``merge_stage`` empty it is off, and a set ``merge_stage`` is refused as well."""
+async def cmd_cluster_recheck(schema: str | None, month: str, max_usd: Decimal | None) -> int:
+    """The monthly check of one month by hand (ADR-195). With ``merge_stage`` empty it is
+    off, and the command refuses with one line before a provider is built."""
     config = ClusteringConfig.load()
     if config.merge_stage is None:
         print("the monthly check is off: merge_stage of configs/clustering.yaml is empty (ADR-195)")
-    else:
-        print(
-            "merge_stage of configs/clustering.yaml is set, and the monthly check is not built "
-            "yet: set it to null"
-        )
-    return 1
+        return 1
+    label = EmbedderConfig.load().label
+    routing = Routing.load()
+    provider, transport = build_llm_provider(routing, DEFAULT_CONCURRENCY)
+    start = datetime.strptime(month, "%Y-%m").replace(tzinfo=UTC)
+    try:
+        async with session_scope() as session:
+            if schema:
+                refused = await stories_refusal(session, schema)
+                if refused is not None:
+                    print(refused)
+                    return 1
+                await prepare_schema(session, schema)
+            run = ClusterRun(session, provider, config, label, routing=routing, max_usd=max_usd)
+            report = await run.recheck(start)
+    except BuildRefused as exc:
+        print(exc)
+        return 1
+    finally:
+        await transport.aclose()
+    _print_checks(report)
+    kinds = ", ".join(f"{kind} {report.kind_calls.get(kind, 0)}" for kind in QUESTION_KINDS)
+    print(
+        f"model calls: {report.calls} for ${report.cost_usd:.4f}, {report.from_cache} from "
+        f"the cache ({kinds})"
+    )
+    print(f"no answer: {report.failed} failed, {report.not_asked} not asked")
+    if report.check_stopped is not None:
+        print(f"stopped: {report.check_stopped}; run it again to ask the rest")
+    _print_billed(report.billed)
+    return 0 if report.ok else 1
 
 
 def _duration(seconds: float) -> str:
@@ -1245,6 +1362,27 @@ def _arbiter_text(report: ClusterReport) -> str:
             f"{report.middle} in the middle, {report.fallback} after a failed first call"
         )
     return text
+
+
+def _story_text(report: ClusterReport) -> str:
+    """The story question in brackets, while it is on."""
+    if report.story_stage is None or report.story_floor is None:
+        return ""
+    return f" (story question: {report.story_stage}, floor {report.story_floor:.2f})"
+
+
+def _print_checks(report: ClusterReport) -> None:
+    """One line per monthly check of the run, or why there is none (ADR-195)."""
+    if not report.checking:
+        print("monthly check: off, merge_stage is empty")
+        return
+    if not report.checks:
+        print("monthly check: no whole month passed")
+    for check in report.checks:
+        print(
+            f"monthly check {check.month}: {check.looked_at} stories looked at, "
+            f"{check.merged} merges, {check.reopened} reopened"
+        )
 
 
 def _print_cluster_run(report: ClusterReport) -> None:
@@ -1277,9 +1415,9 @@ def _print_cluster_run(report: ClusterReport) -> None:
     )
     print(
         f"stories: {report.new_events_in_story} new events in an existing story, "
-        f"{report.new_stories} new stories; {report.closed} stories closed"
+        f"{report.new_stories} new stories; {report.closed} stories closed{_story_text(report)}"
     )
-    print("monthly check: off, merge_stage is empty")
+    _print_checks(report)
     kinds = ", ".join(f"{kind} {report.kind_calls.get(kind, 0)}" for kind in QUESTION_KINDS)
     print(
         f"model calls: {report.calls} for ${report.cost_usd:.4f}, {report.from_cache} from "
@@ -1369,11 +1507,28 @@ def _print_cluster_dry_run(report: ClusterReport) -> None:
             )
         if report.second_thinks and not report.second_measured_calls:
             print(f"{report.middle_stage} thinks, and its thinking tokens are not in this estimate")
+    if report.story_stage is not None:
+        story_priced = _priced(
+            report.story_per_call_usd, report.story_measured_calls, report.story_stage
+        )
+        print(
+            f"story and merge questions: {report.story_cached} answers in the cache, "
+            f"{report.story_new} calls to make for ${report.story_estimate_usd:.4f}, "
+            f"{story_priced}"
+        )
+        if report.story_thinks and not report.story_measured_calls:
+            print(f"{report.story_stage} thinks, and its thinking tokens are not in this estimate")
     print(f"estimated cost: ${report.estimate_usd:.4f}")
+    story = (
+        "the story and merge questions are off"
+        if report.story_stage is None
+        else 'the story questions after a "no" it took are counted, and those of a story '
+        'a "yes" would bring come on top'
+    )
     print(
         'an answer the cache does not hold was taken as "no": the bridge questions after the '
         'joins it found are counted; the guard questions a "yes" would bring, and the bridge '
-        "questions of a join it would bring, come on top; the story and merge questions are off"
+        f"questions of a join it would bring, come on top; {story}"
     )
 
 
@@ -1607,6 +1762,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="also ask the seven candidate models about every labelled pair",
     )
     cluster_study.add_argument(
+        "--stories",
+        action="store_true",
+        help="read the labels of rounds 3 and 4 against the story question; with --arbiters "
+        "also ask its six candidates",
+    )
+    cluster_study.add_argument(
         "--max-usd",
         type=Decimal,
         metavar="X",
@@ -1692,7 +1853,9 @@ def main(argv: list[str] | None = None) -> int:
                 if args.cluster_command == "sample":
                     return await cmd_cluster_sample(args.schema, args.round_number)
                 if args.cluster_command == "study":
-                    return await cmd_cluster_study(args.schema, args.arbiters, args.max_usd)
+                    return await cmd_cluster_study(
+                        args.schema, args.arbiters, args.max_usd, args.stories
+                    )
                 if args.cluster_command in ("add", "build"):
                     return await cmd_cluster_run(
                         args.schema,
@@ -1701,7 +1864,7 @@ def main(argv: list[str] | None = None) -> int:
                         max_usd=args.max_usd,
                     )
                 if args.cluster_command == "recheck":
-                    return cmd_cluster_recheck()
+                    return await cmd_cluster_recheck(args.schema, args.month, args.max_usd)
                 return cmd_cluster_label()
             return await cmd_sweep(args.channels, args.pages, args.backfill)
         finally:

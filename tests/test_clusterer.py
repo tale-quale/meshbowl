@@ -3982,9 +3982,9 @@ def test_the_guide_of_a_story_is_shown_once_and_for_round_3_only(tmp_path: Path)
     assert sum("[n] different" in text for text in pairs) == 2
     # It names no round, so it holds for round 3 and round 4 (ADR-204).
     assert clusterer_module.STORY_GUIDE.startswith("This round asks about stories. A story is")
-    # The rule and the five examples of ADR-194.
-    for example in ("GPT-6 Sol", "Anthropic", "iPhone 19", "Kanye West", "Sift"):
-        assert example in clusterer_module.STORY_GUIDE
+    # The rule of ADR-215 in general words; its examples name no real entity.
+    for name in REAL_NAMES:
+        assert name not in clusterer_module.STORY_GUIDE
     assert not re.search("[а-яё]", clusterer_module.STORY_GUIDE, re.IGNORECASE)
 
     _report, shown, _script = session_over(
@@ -4236,19 +4236,35 @@ def test_the_other_items_are_shown_under_their_side_marked_not_compared() -> Non
     assert "not compared" not in render_pair(sample(0, round=4), 1, 200)
 
 
-def test_the_guide_holds_the_chain_of_attacks_and_the_two_sentences_only() -> None:
-    guide = clusterer_module.STORY_GUIDE
+#: Names of the owner's examples and of labelled pairs, which no prompt and no guide holds
+#: (ADR-208, ADR-213).
+REAL_NAMES = (
+    "GPT",
+    "iPhone",
+    "Apple",
+    "Kanye",
+    "Sift",
+    "Minecraft",
+    "Anthropic",
+    "OpenAI",
+    "Yandex",
+)
 
+
+def test_the_guide_states_the_rule_of_adr_215_in_general_words() -> None:
+    guide = clusterer_module.STORY_GUIDE
+    flat = " ".join(guide.split())
+
+    assert "The subject decides, not who acts." in flat
     assert (
-        "Another version or another instance of the subject is another story,\n"
-        "except a chain of attacks on one company or organisation over a few days: the attacks\n"
-        "and their effects are one story, an event per attack."
-    ) in guide
-    assert (
-        '"Drone attack on a Yandex data centre in Kaluga", "another in Vladimir", "Yandex Pay is\n'
-        '      down": one story, an event per attack'
-    ) in guide
-    assert "Judge the two sentences only. The other news of the post do not count." in guide
+        "Happenings of the same kind aimed at the same target, with their effects, are one "
+        "story, an event per happening."
+    ) in flat
+    assert "Judge the two sentences only. The other news of the post do not count." in flat
+    assert "A later time alone never makes another story." in flat
+    # The attack exception and its days are gone (ADR-214, ADR-215).
+    assert "few days" not in flat
+    assert "except" not in flat
 
 
 def test_a_round_4_pair_with_a_corrected_line_counts_once_with_its_last_answer() -> None:

@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-10-19 — The story question, the monthly check and the story study, built switched off
+
+Step 5 of `docs/epics/stories-and-events.md`; ADR-194, ADR-195, ADR-197, ADR-205,
+ADR-206, ADR-209, ADR-212 to ADR-215. Section "How step 5 was built". No model was called.
+
+- `clusterer.py`: the story prompt in its chat and decision forms, word for word; its
+  input of three blocks, with no quote. Step 4 asks each story of the search at
+  `story_floor` or more, closest first, and the first "yes" opens a new event in that
+  story; calls of kind `story`, asked ahead after the event questions. The monthly check
+  runs at each month boundary, asks the story question against at most 5 older stories,
+  closed or open, shows the older story only by earlier items, merges on the first "yes"
+  and reopens within `story_close_days`; calls of kind `merge`. `cluster recheck --month`
+  runs it by hand. `STORY_GUIDE` states the rule of ADR-215 with no real name.
+- Settings: `story_stage`, `story_floor` and `merge_stage` stay null. A set story stage
+  needs its floor; a set merge stage must equal it.
+- `cluster study --stories`: the labels of rounds 3 and 4 per round, the Yandex list, and
+  per floor the `s` labels lost and the story questions of a replay; with `--arbiters`, the
+  six candidates `story_judge_*` (new in `configs/models.yaml`) per round and band, with
+  95% intervals, found rates also without the list, cost and time a month at full scale.
+- The dry run prices the story and merge questions when the stages are set.
+- `canon_v7`, dry replay with the stages null: the same 2,391 events and 2,391 stories as
+  the stored build, item for item. Story study without models: at a floor of 0.40 up to
+  2.73 story questions an item, at 0.60 up to 0.33; the floors lose 0 to 16 of the 50 `s`
+  labels of round 4.
+- Tests: 27 new in `tests/test_story_question.py`; the refusals and the guide tests
+  changed. 1,306 tests.
+
 ## 2026-10-19 — The labels audited against ADR-215: 45 corrected lines
 
 ADR-216. No model was called and no code changed.

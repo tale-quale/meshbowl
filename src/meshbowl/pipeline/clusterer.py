@@ -58,7 +58,7 @@ import numpy.typing as npt
 import structlog
 import yaml
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Float, bindparam, delete, func, insert, select, text, update
+from sqlalchemy import Float, and_, bindparam, delete, func, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -971,26 +971,29 @@ _STORY_KEYS_LINES = (
     "[u] cannot tell          [b] back one pair                   [q] stop"
 )
 
-#: The guide of a story round: the rule of a story and the owner's examples (ADR-194),
-#: with the chain of attacks and the two sentences only (ADR-205, ADR-206).
-#: It is shown once, before the first pair of each story round.
+#: The guide of a story round: the rule of ADR-215 in the general words of
+#: `stories-and-events.md`, "The rule, in general words", with the series rule and the two
+#: sentences only (ADR-206). Its examples name no real entity. It is shown once, before the
+#: first pair of each story round.
 STORY_GUIDE = """\
-This round asks about stories. A story is one subject and its direct steps: one product, one
-plan or one event, and what follows from it. Another main actor, also in a reply, is
-another story. Another version or another instance of the subject is another story,
-except a chain of attacks on one company or organisation over a few days: the attacks
-and their effects are one story, an event per attack. A later time alone never makes
-another story. Judge the two sentences only. The other news of the post do not count.
+This round asks about stories. A story is one subject and everything that develops from
+it. The subject is one specific thing: one object, one occurrence, one decision or one
+situation. Its story holds its plans, rumours and announcements, what happens to it, what
+changes in it, what follows from it, and how others judge it or decide about it. The
+subject decides, not who acts. Another story is another instance of the same kind
+(another version, edition or occurrence planned on its own), a new action of an acting
+entity on its own subject, even as a reply, or a subject that only shares an entity, a
+place or a field. Happenings of the same kind aimed at the same target, with their
+effects, are one story, an event per happening. A later time alone never makes another
+story. Judge the two sentences only. The other news of the post do not count.
 
-  "GPT-6 Sol seen in Azure", "OpenAI released GPT-6 Sol", "GPT-6 Sol API prices": one story
-  "OpenAI released GPT-6 Sol", "Anthropic cut its prices in reply": two, another actor
-  "Apple announced iPhone 18", "iPhone 18 has battery problems": one story;
-      "Apple announced iPhone 19": another story
-  "Kanye West concert confirmed", "gone from the site", "cancelled": one story, three
-      events; another concert is another story
-  "Sift released in Minecraft", "Sift set an online record": one story, two events
-  "Drone attack on a Yandex data centre in Kaluga", "another in Vladimir", "Yandex Pay is
-      down": one story, an event per attack"""
+  "A phone is announced", "the phone has battery problems", "critics rate the phone":
+      one story, three events; "the next model of the phone is announced": another story
+  "Company A cuts its prices", "company B cuts its own prices in reply": two stories
+  "A concert is confirmed", "it is gone from the site", "it is cancelled": one story,
+      three events; another concert is another story
+  "An attack on a company's site", "another attack on it", "its service is down": one
+      story, an event per attack"""
 
 
 def _shown_time(stamp: str) -> str:
@@ -1377,6 +1380,56 @@ not give enough to decide, the answer is no. Do both items belong to the same st
 """
 # The question "the same story?" for the decision models (ADR-181), word for word.
 
+_STORY_PROMPT_BODY = """\
+The input is a story and a new news item. A story is a set of news items about one
+subject, in time order. Decide whether the new item belongs to this story.
+
+The subject of a story is one specific thing: one object, one occurrence, one decision
+or one situation. The story holds that subject and everything that develops from it:
+plans, rumours and announcements of it, what happens to it, what changes in it, what
+follows from it, and how others judge it or decide about it. It does not matter who
+acts, and it does not matter how much time has passed.
+
+The new item belongs to the story when its subject is the same.
+
+The new item is another story when its subject is another one:
+- another instance of the same kind: another version, another edition, another
+  occurrence that is planned on its own;
+- a new action of an acting entity on its own subject, even when it replies to this
+  story: when entity B answers entity A by changing something of its own, that change
+  is a story of B's subject;
+- a subject that only shares an acting entity, a place or a field with this story.
+  Sharing them is not enough.
+
+Happenings of the same kind aimed at the same target, such as repeated attacks,
+failures or actions against it, are not separate instances: they are one story,
+together with their effects, and each happening is its own event in it.
+
+Judge only the sentences given. The other news of their posts do not count."""
+
+STORY_PROMPT = (
+    _STORY_PROMPT_BODY
+    + """ When the
+input does not give enough to decide, answer false. Answer in "same_story" with true
+or false."""
+)
+# The story prompt of step 4 (ADR-209, ADR-213 to ADR-215), word for word as in
+# `stories-and-events.md`, "The story prompt". Written once and not fitted to the labels.
+
+STORY_DECISION_PROMPT = (
+    _STORY_PROMPT_BODY
+    + " When the input does not give enough to decide, the answer is no. Does the new item"
+    " belong to this story?"
+)
+# The same for a decision model: its last two sentences replaced, as the arbiter's are.
+
+STORY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["same_story"],
+    "properties": {"same_story": {"type": "boolean"}},
+}
+
 #: The probability from which a decision answer is a "yes" in the study (ADR-180).
 STUDY_CUT = 0.5
 
@@ -1562,6 +1615,66 @@ def story_request(pair: Pair, posts: Mapping[int, ClusterPost], stage: StageRout
     )
 
 
+@dataclass(frozen=True, slots=True)
+class StoryAsk:
+    """One story question (step 4, and the monthly check): a new item against a story.
+
+    The story is shown by its seed and, when it has more than one event, by the item of
+    its nearest event that is closest to the new item. The key is the three items.
+    """
+
+    item: ClusterItem
+    seed: ClusterItem
+    nearest: ClusterItem | None
+    #: The story asked about, and the similarity of its closest item to the new item.
+    story_id: int = 0
+    similarity: float = 0.0
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        nearest = "" if self.nearest is None else self.nearest.content_sha256
+        return (self.item.content_sha256, self.seed.content_sha256, nearest)
+
+
+def _story_block(title: str, item: ClusterItem, post: ClusterPost) -> str:
+    published = post.published_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    names = ", ".join(item.names) if item.names else "none"
+    return f"{title}, published {published}:\n{item.sentence}\nNames: {names}"
+
+
+def story_user(ask: StoryAsk, posts: Mapping[int, ClusterPost]) -> str:
+    """The input of the story question: the seed, the nearest event, the new item. No quote:
+    the sentences decide (ADR-206, ADR-211). A story of one event has no second block."""
+    blocks = [_story_block("Story, first event", ask.seed, posts[ask.seed.post_id])]
+    if ask.nearest is not None:
+        blocks.append(_story_block("Story, nearest event", ask.nearest, posts[ask.nearest.post_id]))
+    blocks.append(_story_block("New item", ask.item, posts[ask.item.post_id]))
+    return "\n\n".join(blocks)
+
+
+def story_question_request(
+    ask: StoryAsk, posts: Mapping[int, ClusterPost], stage: StageRouting
+) -> LLMRequest:
+    """The story question for one stage: the story prompt for a chat model, and its
+    decision form with the schema of a probability for a decision model."""
+    decides = stage.api == DECISIONS
+    return LLMRequest(
+        stage=stage.stage,
+        system=STORY_DECISION_PROMPT if decides else STORY_PROMPT,
+        user=story_user(ask, posts),
+        schema=DECISION_SCHEMA if decides else STORY_SCHEMA,
+    )
+
+
+def read_story(content: str, stage: StageRouting, cut: float = STUDY_CUT) -> bool | None:
+    """``True`` for "yes", ``False`` for "no", and nothing for an answer off the schema."""
+    if stage.api == DECISIONS:
+        probability = read_probability(content)
+        return None if probability is None else probability >= cut
+    parsed = parse_answer(content, STORY_SCHEMA)
+    return bool(parsed.payload["same_story"]) if parsed.ok else None
+
+
 def read_probability(content: str) -> float | None:
     """The probability of a decision answer, or nothing for an answer off the schema."""
     parsed = parse_answer(content, DECISION_SCHEMA)
@@ -1665,7 +1778,11 @@ EVENT_QUESTION = "event"
 GUARD_QUESTION = "guard"
 #: The bridge merge asks the event question and, for its guard, seed against seed (ADR-199).
 BRIDGE_QUESTION = "bridge"
-QUESTION_KINDS = (EVENT_QUESTION, GUARD_QUESTION, BRIDGE_QUESTION)
+#: The story question of step 4 (ADR-194), and the same question in the monthly check
+#: (ADR-209).
+STORY_QUESTION = "story"
+MERGE_QUESTION = "merge"
+QUESTION_KINDS = (EVENT_QUESTION, GUARD_QUESTION, BRIDGE_QUESTION, STORY_QUESTION, MERGE_QUESTION)
 
 #: Why a run stopped at an item.
 STOP_FAILED = "a needed call has no answer"
@@ -1744,6 +1861,17 @@ class Marked:
 
 
 @dataclass(slots=True)
+class MonthlyCheck:
+    """One monthly check: the stories of the month it looked at, the merges and the
+    merged stories that are open after their merge (ADR-195)."""
+
+    month: str
+    looked_at: int = 0
+    merged: int = 0
+    reopened: int = 0
+
+
+@dataclass(slots=True)
 class ClusterReport:
     """What one run of ``cluster add`` or ``cluster build`` did, in the numbers of its lines."""
 
@@ -1782,6 +1910,9 @@ class ClusterReport:
     bridge_guard_stopped: int = 0
     #: Items with a candidate in the arbiter range.
     with_candidate: int = 0
+    #: The story question (step 4): its stage and floor, nothing while it is off.
+    story_stage: str | None = None
+    story_floor: float | None = None
     new_events_in_story: int = 0
     new_stories: int = 0
     closed: int = 0
@@ -1815,6 +1946,8 @@ class ClusterReport:
     billed: BilledCheck = field(default_factory=BilledCheck)
     budget_exceeded: bool = False
     written: bool = False
+    #: Why ``cluster recheck`` stopped before the end of its month. Nothing when it did not.
+    check_stopped: str | None = None
     #: The time of the run, and the time spent asking each model, in seconds.
     seconds: float = 0.0
     first_seconds: float = 0.0
@@ -1841,6 +1974,17 @@ class ClusterReport:
     #: The share of the cached first answers in the middle, and the answers it rests on.
     share: float | None = None
     share_answers: int = 0
+    #: The story and merge questions of a dry run: answers in the cache, calls to make,
+    #: and their price.
+    story_cached: int = 0
+    story_new: int = 0
+    story_per_call_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    story_measured_calls: int = 0
+    story_thinks: bool = False
+    story_estimate_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    #: The monthly check is on, and the checks of the run, one per month, in order (ADR-195).
+    checking: bool = False
+    checks: list[MonthlyCheck] = field(default_factory=list)
 
     @property
     def left(self) -> int:
@@ -1850,7 +1994,9 @@ class ClusterReport:
     @property
     def ok(self) -> bool:
         """False when the run stopped at an item."""
-        return self.dry_run or (self.written and self.stopped_at is None)
+        return self.dry_run or (
+            self.written and self.stopped_at is None and self.check_stopped is None
+        )
 
 
 def search_statement(vector: Sequence[float], limit: int) -> Any:
@@ -1920,6 +2066,59 @@ async def stories_refusal(session: AsyncSession, schema: str | None = None) -> s
     return f'"{name}" has no table stories: run {statement}'
 
 
+def older_statement(
+    vector: Sequence[float],
+    *,
+    story_id: int,
+    first: datetime,
+    before: datetime,
+    label: str,
+    limit: int,
+) -> Any:
+    """The items of stories older than story ``story_id``, which started at ``first``,
+    published before ``before``, nearest to ``vector`` first: the search of the monthly
+    check (ADR-212). An older story started before ``first``, or at that time with a
+    smaller id; closed or open.
+
+    ``+ 0`` is an expression the HNSW index of ``news`` cannot serve: the check reads closed
+    stories once a month by an exact scan ("The data").
+    """
+    distance = (
+        News.embedding.op("<=>", return_type=Float)(
+            bindparam("vector", list(vector), type_=Vector(EMBEDDING_DIM))
+        )
+        + 0
+    )
+    older = or_(
+        Story.first_published_at < first,
+        and_(Story.first_published_at == first, Story.id < story_id),
+    )
+    return (
+        select(Cluster.story_id, distance.label("distance"))
+        .select_from(News)
+        .join(Post, Post.id == News.post_id)
+        .join(ClusterNews, ClusterNews.news_id == News.id)
+        .join(Cluster, Cluster.id == ClusterNews.cluster_id)
+        .join(Story, Story.id == Cluster.story_id)
+        .where(older, Post.published_at < before, News.embedding_model == label)
+        .order_by(distance, News.id)
+        .limit(limit)
+    )
+
+
+def month_start(moment: datetime) -> datetime:
+    """The first moment of the calendar month of ``moment``, UTC."""
+    found = moment.astimezone(UTC)
+    return datetime(found.year, found.month, 1, tzinfo=UTC)
+
+
+def next_month(month: datetime) -> datetime:
+    """The first moment of the month after ``month``, which starts a month."""
+    if month.month == 12:
+        return datetime(month.year + 1, 1, 1, tzinfo=UTC)
+    return datetime(month.year, month.month + 1, 1, tzinfo=UTC)
+
+
 def _unit(vector: Any) -> Vectors:
     found = np.asarray(vector, dtype=np.float64)
     norm = float(np.linalg.norm(found))
@@ -1979,7 +2178,14 @@ class ClusterRun:
         """Delete every story, event and ``cluster_news`` row, and settle every item."""
         return await self._run(replay=True, dry_run=dry_run)
 
-    async def _run(self, *, replay: bool, dry_run: bool) -> ClusterReport:
+    async def recheck(self, month: datetime) -> ClusterReport:
+        """The monthly check of one month by hand: every story that started in it, also one
+        a check has looked at (ADR-195). Its point is the newest settled post time."""
+        return await self._run(replay=False, dry_run=False, recheck=month_start(month))
+
+    async def _run(
+        self, *, replay: bool, dry_run: bool, recheck: datetime | None = None
+    ) -> ClusterReport:
         started = time.perf_counter()
         values = await self._values()
         middle = values.middle
@@ -1996,8 +2202,14 @@ class ClusterRun:
             middle_stage=None if middle is None else middle.stage,
             middle_low=None if middle is None else middle.low,
             middle_high=None if middle is None else middle.high,
+            story_stage=None if self._story_stage is None else self._story_stage.stage,
+            story_floor=None if self._story_stage is None else self._config.story_floor,
+            checking=self._checking,
         )
         self._answers: dict[PairKey, Answer] = {}
+        self._story_answers: dict[tuple[str, str, str], Answer] = {}
+        self._used_stories: set[tuple[str, str, str]] = set()
+        self._ahead_stories: set[tuple[str, str, str]] = set()
         self._ahead: set[PairKey] = set()
         self._used: set[PairKey] = set()
         self._events: dict[int, Event] = {}
@@ -2009,7 +2221,10 @@ class ClusterRun:
 
         savepoint = await self._session.begin_nested() if dry_run else None
         try:
-            await self._settle_all(replay)
+            if recheck is None:
+                await self._settle_all(replay)
+            else:
+                await self._recheck(recheck)
         finally:
             if savepoint is not None:
                 await savepoint.rollback()
@@ -2018,7 +2233,9 @@ class ClusterRun:
         else:
             await self._session.commit()
             report.written = True
-        report.ahead_unused = len(self._ahead - self._used)
+        report.ahead_unused = len(self._ahead - self._used) + len(
+            self._ahead_stories - self._used_stories
+        )
         report.seconds = time.perf_counter() - started
         return report
 
@@ -2031,8 +2248,8 @@ class ClusterRun:
         """The refusals of the start, or the values.
 
         The items with no vector, the values of :func:`resolve_values`, the arbiter stage,
-        the middle stage and its zone (ADR-190), the cut (ADR-182); then the two stages
-        that are not built, and the shape of the schema.
+        the middle stage and its zone (ADR-190), the cut (ADR-182); then the story stage and
+        its floor, the merge stage, and the shape of the schema.
         """
         with_vector = (
             await self._session.execute(
@@ -2051,16 +2268,7 @@ class ClusterRun:
         stage = self._stage(values.arbiter_stage)
         middle = self._middle(stage)
         cut = self._cut(stage, middle)
-        if self._config.story_stage is not None:
-            raise BuildRefused(
-                "story_stage of configs/clustering.yaml is set, and the story question is "
-                "not built yet: set it to null"
-            )
-        if self._config.merge_stage is not None:
-            raise BuildRefused(
-                "merge_stage of configs/clustering.yaml is set, and the monthly check is not "
-                "built yet: set it to null"
-            )
+        self._story_stage = self._story_stage_of()
         column = (
             await self._session.execute(
                 text(
@@ -2080,6 +2288,32 @@ class ClusterRun:
         if refused is not None:
             raise BuildRefused(refused)
         return replace(values, cut=cut, middle=middle)
+
+    def _story_stage_of(self) -> StageRouting | None:
+        """The stage of the story question, or nothing while it is off (ADR-194, ADR-209).
+
+        A set stage needs its floor. The monthly check can only ask the story question, so
+        a set ``merge_stage`` must name the same stage.
+        """
+        name, merge = self._config.story_stage, self._config.merge_stage
+        if merge is not None and merge != name:
+            raise BuildRefused(
+                f"merge_stage of configs/clustering.yaml is {merge}, and the monthly check asks "
+                f"the story question: set it to the story_stage, {name or 'which is empty'}"
+            )
+        if name is None:
+            return None
+        if self._config.story_floor is None:
+            raise BuildRefused(
+                f"story_stage of configs/clustering.yaml is {name}, and story_floor is empty: "
+                "set both after the story study"
+            )
+        return self._stage(name)
+
+    @property
+    def _checking(self) -> bool:
+        """The monthly check is on (ADR-195): ``merge_stage`` is set, to the story stage."""
+        return self._config.merge_stage is not None
 
     def _stage(self, name: str) -> StageRouting:
         try:
@@ -2275,6 +2509,7 @@ class ClusterRun:
         await self._session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
         unsettled = ~select(ClusterNews.news_id).where(ClusterNews.news_id == News.id).exists()
         items: list[ClusterItem] = []
+        newest: datetime | None = None
         if not replay:
             items = await self._read_items(unsettled)
             newest = (
@@ -2297,6 +2532,7 @@ class ClusterRun:
                     f"{_stamp(self._time(late[0]))}"
                 )
         report.replay = self._replaying = replay
+        self._month = None if replay or newest is None else month_start(newest)
         if replay:
             await self._session.execute(delete(ClusterNews))
             await self._session.execute(delete(Cluster))
@@ -2319,7 +2555,13 @@ class ClusterRun:
             if self._ask_ahead:
                 await self._ask_ahead_of(chunk)
             for item in chunk:
-                stop = await self._settle(item)
+                stop = None
+                if self._checking:
+                    missing = await self._checks_before(item)
+                    if missing is not None:
+                        stop = await self._check_stop(item, missing)
+                if stop is None:
+                    stop = await self._settle(item)
                 if stop is not None:
                     report.stopped_at = stop
                     break
@@ -2340,6 +2582,39 @@ class ClusterRun:
     def _time(self, item: ClusterItem) -> datetime:
         return self._posts[item.post_id].published_at
 
+    async def _recheck(self, month: datetime) -> None:
+        """``cluster recheck``: the check of ``month``, at the newest settled post time."""
+        if not self._checking:
+            raise BuildRefused(
+                "the monthly check is off: merge_stage of configs/clustering.yaml is empty "
+                "(ADR-195)"
+            )
+        self._vectors = {}
+        self._replaying = False
+        self._failures = {}
+        self._oldest_open = await self._oldest_open_story()
+        point = (
+            await self._session.execute(
+                select(func.max(Post.published_at))
+                .join(News, News.post_id == Post.id)
+                .join(ClusterNews, ClusterNews.news_id == News.id)
+            )
+        ).scalar_one()
+        if point is None or point < next_month(month):
+            raise BuildRefused(
+                f"{month:%Y-%m} is not a whole month yet: the newest settled item is of "
+                f"{'none' if point is None else _stamp(point)}"
+            )
+        missing = await self._monthly_check(month, point, recheck=True)
+        if missing is not None:
+            self._report.check_stopped = STOP_CEILING if missing.unasked else STOP_FAILED
+
+    async def _check_stop(self, item: ClusterItem, missing: Answer) -> StopPoint:
+        """A question of the monthly check has no answer: the run stops before ``item``.
+        It counts no failed run for the item, whose own checks were not asked."""
+        reason = STOP_CEILING if missing.unasked else STOP_FAILED
+        return StopPoint(item.id, self._time(item), reason, missing.error)
+
     async def _settle(self, item: ClusterItem) -> StopPoint | None:
         """Settle one item, or say why the run stops at it (steps 1 to 5)."""
         report = self._report
@@ -2357,7 +2632,8 @@ class ClusterRun:
             await self._settled(item)
             return None
 
-        candidates = await self._candidates(item)
+        events = await self._search_all(item)
+        candidates = self._candidates_of(item, events)
         free = [candidate for candidate in candidates if candidate.free]
         if free:
             best = min(free, key=_closest)
@@ -2405,8 +2681,14 @@ class ClusterRun:
             await self._settled(item)
             return None
 
-        # Step 4, the story question, is off while `story_stage` is empty (ADR-194).
-        await self._new_story(item)
+        story = await self._story_step(item, events)
+        if isinstance(story, Answer):
+            return await self._no_answer(item, story)
+        if story is None:
+            await self._new_story(item)
+        else:
+            await self._new_event(item, story)
+            report.new_events_in_story += 1
         await self._settled(item)
         return None
 
@@ -2477,14 +2759,13 @@ class ClusterRun:
         return [self._events[event_id] for event_id in taken if event_id in self._events]
 
     async def _candidates(self, item: ClusterItem) -> list[Candidate]:
-        """Steps 2 and 3: the candidate events of the item, each with its partner.
+        """Steps 2 and 3: the candidate events of the item, each with its partner."""
+        return self._candidates_of(item, await self._search_all(item))
 
-        The events of the search, then the events that hold the item of a post that shares
-        a link signal with the item's post, at any similarity (ADR-167). An event that
-        holds an item of the same post is skipped.
-        """
-        vector = self._vectors[item.id]
-        events = await self._search(vector)
+    async def _search_all(self, item: ClusterItem) -> list[Event]:
+        """The events of the search, then the events that hold the item of a post that
+        shares a link signal with the item's post, at any similarity (ADR-167)."""
+        events = await self._search(self._vectors[item.id])
         linked = [
             news_id
             for post_id in self._links.get(item.post_id, ())
@@ -2493,6 +2774,11 @@ class ClusterRun:
         for event in await self._events_of_items(linked):
             if event not in events:
                 events.append(event)
+        return events
+
+    def _candidates_of(self, item: ClusterItem, events: Sequence[Event]) -> list[Candidate]:
+        """The candidate events among ``events``, each with its partner. An event that
+        holds an item of the same post is skipped."""
         t_high, t_low = self._values_of_run.t_high, self._values_of_run.t_low
         candidates = []
         for event in events:
@@ -2562,6 +2848,330 @@ class ClusterRun:
             post_ids |= other.post_ids
         return merging
 
+    async def _story_step(self, item: ClusterItem, events: Sequence[Event]) -> int | Answer | None:
+        """Step 4, the story question (ADR-194): the story the item opens a new event in,
+        nothing for a new story, or the answer that is missing.
+
+        Off while ``story_stage`` is empty. Each story of the search, also one whose event
+        the event question said "no" to, is asked when its closest item is at
+        ``story_floor`` or more, in the order of that similarity; the first "yes" wins.
+        """
+        if self._story_stage is None:
+            return None
+        for ask in await self._story_asks(item, events):
+            answer = await self._story_answer(ask, STORY_QUESTION)
+            if answer.value is None:
+                return answer
+            if answer.value:
+                return ask.story_id
+        return None
+
+    async def _story_asks(self, item: ClusterItem, events: Sequence[Event]) -> list[StoryAsk]:
+        """The story questions of step 4 for the stories of ``events``, closest first."""
+        floor = self._config.story_floor
+        assert floor is not None
+        story_ids = list(dict.fromkeys(event.story_id for event in events))
+        await self._load_stories(story_ids)
+        asks: list[StoryAsk] = []
+        for story_id in story_ids:
+            members = [
+                (member, event_id)
+                for event_id in self._events_of_story.get(story_id, [])
+                for member in self._events[event_id].members
+                if member.id != item.id
+            ]
+            ask = self._story_ask(item, story_id, members)
+            if ask is not None and ask.similarity >= floor:
+                asks.append(ask)
+        return sorted(asks, key=lambda ask: (-ask.similarity, ask.key, ask.story_id))
+
+    def _story_ask(
+        self, item: ClusterItem, story_id: int, members: Sequence[tuple[ClusterItem, int]]
+    ) -> StoryAsk | None:
+        """The story question of ``item`` about one story, shown by ``members``, each item
+        with its event; nothing for a story with no item to show.
+
+        The story is shown by its seed and by its item closest to ``item``, with that
+        item's event as the nearest event. A story of one event, or whose closest item is
+        its seed, shows the seed only.
+        """
+        if not members:
+            return None
+        seed = min((member for member, _event in members), key=self._seed_order)
+        closest, _event = min(
+            members,
+            key=lambda found: (
+                -self._similarity(item, found[0]),
+                found[0].content_sha256,
+                found[0].id,
+            ),
+        )
+        shown_events = {event for _member, event in members}
+        nearest = None if len(shown_events) == 1 or closest.id == seed.id else closest
+        return StoryAsk(
+            item=item,
+            seed=seed,
+            nearest=nearest,
+            story_id=story_id,
+            similarity=self._similarity(item, closest),
+        )
+
+    def _similarity(self, item: ClusterItem, other: ClusterItem) -> float:
+        return float(self._vectors[item.id] @ self._vectors[other.id])
+
+    async def _load_stories(self, story_ids: Sequence[int]) -> None:
+        """Hold every open event of these stories, so a story is seen whole."""
+        if not story_ids or self._replaying:
+            return
+        found = (
+            (
+                await self._session.execute(
+                    select(Cluster.id).where(Cluster.story_id.in_(story_ids), Cluster.open)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        await self._load_events(found)
+
+    async def _story_answer(self, ask: StoryAsk, kind: str) -> Answer:
+        """The answer of the story stage about one story question: asked ahead, asked
+        before in this run, or asked now."""
+        if ask.key not in self._story_answers:
+            self._story_answers.update(await self._ask_stories([ask], kind))
+        self._used_stories.add(ask.key)
+        return self._story_answers[ask.key]
+
+    async def _ask_stories(
+        self, asks: Sequence[StoryAsk], kind: str
+    ) -> dict[tuple[str, str, str], Answer]:
+        """The answers of the story stage, asked in chunks in the order given. Each call is
+        logged against the new item and charged; at the dollar ceiling no chunk starts, and
+        a question it leaves has no answer and no error."""
+        stage = self._story_stage
+        assert stage is not None
+        report = self._report
+        report.questions[kind] = report.questions.get(kind, 0) + len(asks)
+        if self._dry:
+            return {ask.key: self._dry_story_answer(ask, stage) for ask in asks}
+        if self._provider is None:
+            raise RuntimeError("a run that is not a dry run needs a provider")
+        answers: dict[tuple[str, str, str], Answer] = {}
+        started = time.perf_counter()
+        for chunk in batched(asks, self._concurrency):
+            if report.budget_exceeded:
+                for ask in chunk:
+                    report.not_asked += 1
+                    answers[ask.key] = Answer(None)
+                continue
+            results = await self._provider.complete_many(
+                [story_question_request(ask, self._posts, stage) for ask in chunk]
+            )
+            for ask, result in zip(chunk, results, strict=True):
+                await record_calls(self._session, [result], "news", ask.item.id)
+                self._charge(result)
+                report.kind_calls[kind] = report.kind_calls.get(kind, 0) + 1
+                value = read_story(result.content, stage) if result.ok else None
+                if value is None:
+                    report.failed += 1
+                    log.warning(
+                        "cluster_story_failed",
+                        stage=stage.stage,
+                        news_id=ask.item.id,
+                        error=result.error,
+                    )
+                    answers[ask.key] = Answer(
+                        None, error=result.error or "an answer off the schema"
+                    )
+                else:
+                    answers[ask.key] = Answer(value)
+        report.first_seconds += time.perf_counter() - started
+        return answers
+
+    def _dry_story_answer(self, ask: StoryAsk, stage: StageRouting) -> Answer:
+        """The answer the cache holds, or "no", marked new, for one it does not hold."""
+        request = story_question_request(ask, self._posts, stage)
+        content = stored_answer(self._routing, request, self._cache_root)
+        if content is None:
+            self._report.story_new += 1
+            self._new_requests.setdefault(stage.stage, []).append(request)
+            return Answer(False, new=True)
+        self._report.story_cached += 1
+        return Answer(bool(read_story(content, stage)))
+
+    # ------------------------------------------------------------------ the monthly check
+
+    async def _checks_before(self, item: ClusterItem) -> Answer | None:
+        """Run the monthly check of each whole month the run has passed when it reaches
+        ``item`` (ADR-195): the months by post time, UTC, from the month of the last item
+        settled up to the one before the item's. The missing answer, or nothing."""
+        month = month_start(self._time(item))
+        if self._month is not None and self._month < month:
+            current = self._month
+            while current < month:
+                missing = await self._monthly_check(current, self._time(item), recheck=False)
+                if missing is not None:
+                    return missing
+                current = next_month(current)
+        self._month = month
+        return None
+
+    async def _monthly_check(
+        self, month: datetime, point: datetime, *, recheck: bool
+    ) -> Answer | None:
+        """The monthly check of one month at the run's ``point``, a post time (ADR-195,
+        ADR-209, ADR-212).
+
+        Every story that started in the month, and that no check has looked at unless
+        ``recheck``, is asked the story question against at most ``search_width`` older
+        stories, closed or open, the closest first by item against item at ``story_floor``
+        or more. The first "yes" moves its events into the older story. A story is marked
+        ``rechecked`` once every question about it has its answer.
+        """
+        check = MonthlyCheck(month=f"{month:%Y-%m}")
+        self._report.checks.append(check)
+        where = [Story.first_published_at >= month, Story.first_published_at < next_month(month)]
+        if not recheck:
+            where.append(Story.rechecked.is_(False))
+        stories = (
+            await self._session.execute(
+                select(Story.id, Story.first_published_at)
+                .where(*where)
+                .order_by(Story.first_published_at, Story.id)
+            )
+        ).all()
+        for story_id, first in stories:
+            asks = await self._merge_asks(story_id, first)
+            merged = False
+            for ask in asks:
+                answer = await self._story_answer(ask, MERGE_QUESTION)
+                if answer.value is None:
+                    return answer
+                if answer.value:
+                    check.reopened += await self._merge_into(ask.story_id, story_id, point)
+                    check.merged += 1
+                    merged = True
+                    break
+            if not merged:
+                await self._session.execute(
+                    update(Story).where(Story.id == story_id).values(rechecked=True)
+                )
+            check.looked_at += 1
+        return None
+
+    async def _members(self, story_id: int) -> list[tuple[ClusterItem, int]]:
+        """Every item of a story, open or closed, with its event, read from the database."""
+        event_of: dict[int, int] = dict(
+            (
+                await self._session.execute(
+                    select(ClusterNews.news_id, ClusterNews.cluster_id)
+                    .join(Cluster, Cluster.id == ClusterNews.cluster_id)
+                    .where(Cluster.story_id == story_id)
+                )
+            )
+            .tuples()
+            .all()
+        )
+        items = await self._read_items(News.id.in_(list(event_of)))
+        return [(item, event_of[item.id]) for item in items]
+
+    async def _merge_asks(self, story_id: int, first: datetime) -> list[StoryAsk]:
+        """The questions of the check about one new story: per older story, its closest
+        pair of an item of the new story and an earlier item of the older story, at
+        ``story_floor`` or more; at most ``search_width`` older stories, closest first."""
+        floor = self._config.story_floor
+        assert floor is not None
+        width = self._config.search_width
+        best: dict[int, tuple[float, str, ClusterItem]] = {}
+        for item, _event in await self._members(story_id):
+            for older, similarity in await self._older_near(item, story_id, first, width):
+                found = best.get(older)
+                order = (similarity, item.content_sha256)
+                if found is None or order > (found[0], found[1]):
+                    best[older] = (similarity, item.content_sha256, item)
+        chosen = sorted(
+            (
+                (similarity, older, item)
+                for older, (similarity, _hash, item) in best.items()
+                if similarity >= floor
+            ),
+            key=lambda found: (-found[0], found[1]),
+        )[:width]
+        asks: list[StoryAsk] = []
+        for _similarity, older, item in chosen:
+            members = [
+                (member, event_id)
+                for member, event_id in await self._members(older)
+                if self._time(member) < self._time(item)
+            ]
+            ask = self._story_ask(item, older, members)
+            if ask is not None:
+                asks.append(ask)
+        return asks
+
+    async def _older_near(
+        self, item: ClusterItem, story_id: int, first: datetime, width: int
+    ) -> list[tuple[int, float]]:
+        """The older stories nearest to ``item``, each with the similarity of its closest
+        item published before ``item``, until they cover ``width`` stories. An older story
+        started before ``first``, or at that time with a smaller id. An exact scan."""
+        limit = 4 * width
+        while True:
+            rows = (
+                await self._session.execute(
+                    older_statement(
+                        self._vectors[item.id].tolist(),
+                        story_id=story_id,
+                        first=first,
+                        before=self._time(item),
+                        label=self._label,
+                        limit=limit,
+                    )
+                )
+            ).all()
+            found: dict[int, float] = {}
+            for row in rows:
+                if row.story_id not in found:
+                    found[row.story_id] = 1.0 - float(row.distance)
+            if len(found) >= width or len(rows) < limit:
+                return list(found.items())[:width]
+            limit *= 4
+
+    async def _merge_into(self, kept: int, gone: int, point: datetime) -> int:
+        """The events of the new story ``gone`` move into the older story ``kept``, which
+        takes the later last post time. It is open when that time is within
+        ``story_close_days`` of ``point``, and closed otherwise. Returns 1 when a closed
+        story reopened."""
+        was_closed = (
+            await self._session.execute(select(Story.closed_at).where(Story.id == kept))
+        ).scalar_one() is not None
+        await self._merge_stories(kept, gone)
+        last = (
+            await self._session.execute(select(Story.last_published_at).where(Story.id == kept))
+        ).scalar_one()
+        is_open = last >= point - self._config.story_close
+        await self._session.execute(
+            update(Story)
+            .where(Story.id == kept)
+            .values(closed_at=None if is_open else func.coalesce(Story.closed_at, point))
+        )
+        await self._session.execute(
+            update(Cluster).where(Cluster.story_id == kept).values(open=is_open)
+        )
+        if is_open:
+            await self._load_events(
+                (await self._session.execute(select(Cluster.id).where(Cluster.story_id == kept)))
+                .scalars()
+                .all()
+            )
+        else:
+            for event_id in self._events_of_story.pop(kept, []):
+                event = self._events.pop(event_id)
+                for member in event.members:
+                    self._event_of.pop(member.id, None)
+        self._oldest_open = await self._oldest_open_story()
+        return int(was_closed and is_open)
+
     def _seed_order(self, item: ClusterItem) -> tuple[datetime, str, int]:
         """The order in which the first item of an event is its seed, as in :meth:`Event.seed`."""
         return (self._time(item), item.content_sha256, item.id)
@@ -2596,6 +3206,26 @@ class ClusterRun:
                 .returning(Story.id)
             )
         ).scalar_one()
+        await self._open_event(item, story_id)
+        if self._oldest_open is None or moment < self._oldest_open:
+            self._oldest_open = moment
+        self._report.new_stories += 1
+
+    async def _new_event(self, item: ClusterItem, story_id: int) -> None:
+        """Step 4 said "yes": the item is the seed of a new event in that story."""
+        await self._open_event(item, story_id)
+        moment = self._time(item)
+        await self._session.execute(
+            update(Story)
+            .where(Story.id == story_id)
+            .values(
+                first_published_at=func.least(Story.first_published_at, moment),
+                last_published_at=func.greatest(Story.last_published_at, moment),
+            )
+        )
+
+    async def _open_event(self, item: ClusterItem, story_id: int) -> None:
+        """A new event with the item as its seed, in ``story_id``."""
         vector = self._vectors[item.id]
         event = Event(
             id=0,
@@ -2623,9 +3253,6 @@ class ClusterRun:
             )
         )
         self._hold(event)
-        if self._oldest_open is None or moment < self._oldest_open:
-            self._oldest_open = moment
-        self._report.new_stories += 1
 
     async def _join(
         self,
@@ -2782,10 +3409,12 @@ class ClusterRun:
         """
         values = self._values_of_run
         wanted: dict[PairKey, Pair] = {}
+        pending: list[tuple[ClusterItem, list[Event], list[Candidate]]] = []
         for place, item in enumerate(chunk):
             if await self._forward_target(item) is not None:
                 continue
-            candidates = await self._candidates(item)
+            events = await self._search_all(item)
+            candidates = self._candidates_of(item, events)
             if any(candidate.free for candidate in candidates):
                 continue
             found = [candidate.asked for candidate in candidates if candidate.asked is not None]
@@ -2801,14 +3430,42 @@ class ClusterRun:
                     found.append(pair)
             if free:
                 continue
+            pending.append((item, events, candidates))
             for pair in sorted(found, key=strongest_first)[: self._config.search_width]:
                 if pair.key not in self._answers:
                     wanted.setdefault(pair.key, pair)
+        if wanted:
+            answers = await self._ask_pairs(list(wanted.values()), EVENT_QUESTION)
+            self._answers.update(answers)
+            self._ahead.update(answers)
+            self._report.ahead += len(answers)
+        if self._story_stage is not None:
+            await self._ask_stories_ahead(pending)
+
+    async def _ask_stories_ahead(
+        self, pending: Sequence[tuple[ClusterItem, list[Event], list[Candidate]]]
+    ) -> None:
+        """Ask together the story questions of the items of a chunk whose event questions,
+        asked ahead, all said "no": at most ``search_width`` per item, the closest first.
+        Worked out against the stories that exist at the start of the chunk."""
+        wanted: dict[tuple[str, str, str], StoryAsk] = {}
+        for item, events, candidates in pending:
+            said = [
+                self._answers.get(candidate.asked.key)
+                for candidate in candidates
+                if candidate.asked is not None
+            ]
+            if any(answer is None or answer.value is not False for answer in said):
+                continue
+            asks = await self._story_asks(item, events)
+            for ask in asks[: self._config.search_width]:
+                if ask.key not in self._story_answers:
+                    wanted.setdefault(ask.key, ask)
         if not wanted:
             return
-        answers = await self._ask_pairs(list(wanted.values()), EVENT_QUESTION)
-        self._answers.update(answers)
-        self._ahead.update(answers)
+        answers = await self._ask_stories(list(wanted.values()), STORY_QUESTION)
+        self._story_answers.update(answers)
+        self._ahead_stories.update(answers)
         self._report.ahead += len(answers)
 
     async def _answer(self, pair: Pair, kind: str) -> Answer:
@@ -2992,7 +3649,8 @@ class ClusterRun:
         that thinks. With no such call the prompts are priced from the table, with
         :data:`ARBITER_OUTPUT_TOKENS` for the answer. With two models the first answers the
         cache does not hold reach the middle at the share of the cached first answers in
-        the middle.
+        the middle. The story and merge questions the cache does not hold are priced the
+        same way, from their own stage.
         """
         report = self._report
         values = self._values_of_run
@@ -3000,6 +3658,12 @@ class ClusterRun:
         report.thinks = bool(first.reasoning)
         report.per_call_usd, report.measured_calls = await self._per_call(first)
         report.estimate_usd = report.per_call_usd * report.new_first
+        story = self._story_stage
+        if story is not None:
+            report.story_thinks = bool(story.reasoning)
+            report.story_per_call_usd, report.story_measured_calls = await self._per_call(story)
+            report.story_estimate_usd = report.story_per_call_usd * report.story_new
+            report.estimate_usd += report.story_estimate_usd
         if values.middle is None:
             return
         middle = self._routing.stage(values.middle.stage)
@@ -4387,3 +5051,450 @@ class Study:
             )
         ).scalar_one()
         return None if mean is None else Decimal(str(mean))
+
+
+# ------------------------------------------------------------------- the story study
+#
+# docs/epics/stories-and-events.md, "The story study" (ADR-194, ADR-202, ADR-203, ADR-207,
+# ADR-208). It writes no cluster and changes no setting.
+
+#: The candidates of the story question: Jev 1.13 and the chat models of the arbiter
+#: study, one stage each in ``configs/models.yaml``. The decision model comes first and the
+#: two stages that think last, so a ceiling cuts the dearest ones.
+STORY_CANDIDATES = (
+    "story_judge_jev113",
+    "story_judge_qwen37",
+    "story_judge_deepseek41",
+    "story_judge_qwen38",
+    "story_judge_gemini38",
+    "story_judge_qwen38_thinking",
+)
+#: The values of ``story_floor`` the study compares (ADR-194).
+STORY_FLOORS = (0.40, 0.45, 0.50, 0.55, 0.60)
+#: A month at full scale: about 1.1 million items ("Cost and time at scale").
+MONTH_ITEMS = 1_100_000
+_MONTH_SECONDS = 30 * 24 * 3600
+
+
+@dataclass(slots=True)
+class Found:
+    """A rate with its count: ``hits`` of ``total``."""
+
+    hits: int = 0
+    total: int = 0
+
+    def add(self, hit: bool) -> None:
+        self.total += 1
+        self.hits += hit
+
+    def shown(self) -> str:
+        """``3 of 10, 0.30 (0.11 to 0.60)``, or ``no label``."""
+        if not self.total:
+            return "no label"
+        low, high = wilson(self.hits, self.total)
+        return (
+            f"{self.hits} of {self.total}, {self.hits / self.total:.2f} ({low:.2f} to {high:.2f})"
+        )
+
+
+@dataclass(slots=True)
+class StoryScore:
+    """What a candidate said about the labels of one set. A "yes" is right on ``same`` and
+    ``story``, and wrong on ``different``."""
+
+    wrong: Found = field(default_factory=Found)
+    found_story: Found = field(default_factory=Found)
+    found_same: Found = field(default_factory=Found)
+    #: The ``story`` labels without the pairs of the Yandex list (ADR-207, ADR-208).
+    found_story_unlisted: Found = field(default_factory=Found)
+
+
+@dataclass(frozen=True, slots=True)
+class StoryLabel:
+    """A label of rounds 3 and 4 as the schema sees it, with its story question."""
+
+    key: PairKey
+    label: str
+    round: int
+    similarity: float
+    ask: StoryAsk
+    listed: bool
+
+    @property
+    def band(self) -> float:
+        return band_of(self.similarity)
+
+
+@dataclass(slots=True)
+class StoryCandidate:
+    """One candidate of the story question and its answers."""
+
+    stage: str
+    model: str
+    api: str
+    asked: int = 0
+    failed: int = 0
+    not_asked: int = 0
+    calls: int = 0
+    from_cache: int = 0
+    #: The table cost and the time of the paid calls.
+    cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    latency_ms: int = 0
+    #: From the paid rows of the stage in ``llm_calls`` when this run paid no call.
+    logged_per_call: Decimal | None = None
+    logged_seconds: float | None = None
+    answers: dict[PairKey, bool] = field(default_factory=dict)
+    rounds: dict[int, StoryScore] = field(default_factory=dict)
+    bands: dict[tuple[int, float], StoryScore] = field(default_factory=dict)
+
+    @property
+    def per_call_usd(self) -> Decimal | None:
+        if self.calls:
+            return self.cost_usd / self.calls
+        return self.logged_per_call
+
+    @property
+    def seconds_per_call(self) -> float | None:
+        if self.calls:
+            return self.latency_ms / 1000 / self.calls
+        return self.logged_seconds
+
+
+@dataclass(frozen=True, slots=True)
+class FloorLine:
+    """One value of ``story_floor``: the ``story`` labels under it, which step 4 never asks,
+    and the story questions a replay of the schema would ask at most."""
+
+    floor: float
+    #: Per round: the ``story`` labels under the floor, and all ``story`` labels.
+    lost: Mapping[int, int]
+    story: Mapping[int, int]
+    questions: int
+    items: int
+
+    @property
+    def per_item(self) -> float:
+        return self.questions / self.items if self.items else 0.0
+
+    @property
+    def month_calls(self) -> int:
+        """The story questions of a month at full scale, at this rate per item."""
+        return round(self.per_item * MONTH_ITEMS)
+
+
+@dataclass(slots=True)
+class StoryStudyReport:
+    """What ``cluster study --stories`` found."""
+
+    label: str
+    #: The labels of rounds 3 and 4, by round; the labels whose items are not in the schema.
+    rounds: dict[int, Tally] = field(default_factory=dict)
+    gone: int = 0
+    #: The pairs of the Yandex list, and those whose last answer is no longer ``story``.
+    listed: int = 0
+    listed_not_story: int = 0
+    floors: list[FloorLine] = field(default_factory=list)
+    candidates: list[StoryCandidate] = field(default_factory=list)
+    concurrency: int = DEFAULT_CONCURRENCY
+    cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    billed: BilledCheck = field(default_factory=BilledCheck)
+    budget_exceeded: bool = False
+
+
+def read_story_list(path: Path) -> set[PairKey]:
+    """The pairs of the Yandex list (ADR-208): one line per pair, ``a`` and ``b``."""
+    if not path.exists():
+        return set()
+    lines = (text for text in path.read_text(encoding="utf-8").splitlines() if text.strip())
+    return {(str(line["a"]), str(line["b"])) for line in map(json.loads, lines)}
+
+
+def story_ask_of(
+    first: ClusterItem,
+    second: ClusterItem,
+    posts: Mapping[int, ClusterPost],
+    seed_of: Mapping[int, ClusterItem],
+) -> StoryAsk:
+    """The story question of a labelled pair in the real input shape of step 4.
+
+    The later item is the new item, and the earlier stands for the story: shown alone, or
+    as the nearest event after its event's seed when the build put it in an event with an
+    earlier item.
+    """
+    earlier, later = sorted(
+        (first, second), key=lambda item: (posts[item.post_id].published_at, item.content_sha256)
+    )
+    seed = seed_of.get(earlier.id, earlier)
+    if seed.id in (earlier.id, later.id):
+        return StoryAsk(item=later, seed=earlier, nearest=None)
+    return StoryAsk(item=later, seed=seed, nearest=earlier)
+
+
+def story_questions(
+    items: Sequence[ClusterItem],
+    similarity: Vectors,
+    posts: Mapping[int, ClusterPost],
+    event_of: Mapping[int, int],
+    seeds: Iterable[int],
+    floor: float,
+    width: int,
+) -> int:
+    """The story questions a replay would ask at most at ``floor``: per item that started a
+    story in the build, the events with an item published before it, the ``width`` closest
+    by that item, counted when it is at the floor or more.
+
+    An estimate from the stored build: a "yes" of step 4 would leave fewer new stories, and
+    the search reads centroids, not the closest item.
+    """
+    times = np.array([posts[item.post_id].published_at.timestamp() for item in items])
+    events = np.array([event_of.get(item.id, -1) for item in items])
+    place_of = {item.id: place for place, item in enumerate(items)}
+    asked = 0
+    for news_id in seeds:
+        place = place_of.get(news_id)
+        if place is None:
+            continue
+        before = (times < times[place]) & (events >= 0)
+        if not before.any():
+            continue
+        best: dict[int, float] = {}
+        found = zip(events[before].tolist(), similarity[place, before].tolist(), strict=True)
+        for event, value in found:
+            if value > best.get(event, -2.0):
+                best[event] = value
+        closest = sorted(best.values(), reverse=True)[:width]
+        asked += sum(value >= floor for value in closest)
+    return asked
+
+
+class StoryStudy:
+    """``cluster study --stories``: the labels of rounds 3 and 4 against the story question.
+
+    It reads the gold file, the Yandex list and the schema with its build. With
+    ``arbiters`` each candidate answers the story question of every labelled pair that is
+    not ``unsure``, once; each call has its ``llm_calls`` row and counts against one dollar
+    ceiling. It proposes nothing: the owner sets ``story_stage`` and ``story_floor``.
+    """
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        provider: LLMProvider | None,
+        config: ClusteringConfig,
+        embedder_label: str,
+        *,
+        routing: Routing | None = None,
+        arbiters: bool = False,
+        max_usd: Decimal | None = None,
+        gold_file: Path | None = None,
+        list_file: Path | None = None,
+        concurrency: int = DEFAULT_CONCURRENCY,
+    ) -> None:
+        self._session = session
+        self._provider = provider
+        self._config = config
+        self._label = embedder_label
+        self._routing = routing or Routing.load()
+        self._arbiters = arbiters
+        self._budget = CostBudget.from_routing(self._routing, max_usd)
+        self._gold_file = gold_file
+        self._list_file = list_file
+        self._concurrency = max(1, concurrency)
+
+    async def run(self) -> StoryStudyReport:
+        gold = read_gold(self._gold_file or gold_path())
+        listed = read_story_list(self._list_file or story_list_path())
+        corpus = await read_corpus(self._session, self._label)
+        similarity = cosine_matrix(corpus.vectors)
+        place_of = {item.content_sha256: place for place, item in enumerate(corpus.items)}
+        event_of, seed_of, seeds = await self._build(corpus)
+        report = StoryStudyReport(label=self._label, concurrency=self._concurrency)
+
+        answers = last_answers(gold, story=True)
+        report.listed = len(listed)
+        report.listed_not_story = sum(
+            1 for key in listed if key not in answers or answers[key]["label"] != "story"
+        )
+        labels: list[StoryLabel] = []
+        for key, line in answers.items():
+            first, second = place_of.get(key[0]), place_of.get(key[1])
+            if first is None or second is None:
+                report.gone += 1
+                continue
+            label = str(line["label"])
+            report.rounds.setdefault(round_of(line), Tally()).add(label)
+            ask = story_ask_of(corpus.items[first], corpus.items[second], corpus.posts, seed_of)
+            labels.append(
+                StoryLabel(
+                    key=key,
+                    label=label,
+                    round=round_of(line),
+                    similarity=float(similarity[first, second]),
+                    ask=ask,
+                    listed=key in listed and label == "story",
+                )
+            )
+        story = [entry for entry in labels if entry.label == "story"]
+        for floor in STORY_FLOORS:
+            report.floors.append(
+                FloorLine(
+                    floor=floor,
+                    lost={
+                        number: sum(
+                            entry.round == number and entry.similarity < floor for entry in story
+                        )
+                        for number in STORY_ROUNDS
+                    },
+                    story={
+                        number: sum(entry.round == number for entry in story)
+                        for number in STORY_ROUNDS
+                    },
+                    questions=story_questions(
+                        corpus.items,
+                        similarity,
+                        corpus.posts,
+                        event_of,
+                        seeds,
+                        floor,
+                        self._config.search_width,
+                    ),
+                    items=len(corpus.items),
+                )
+            )
+        if self._arbiters:
+            await self._ask_candidates(labels, corpus.posts, report)
+        return report
+
+    async def _build(
+        self, corpus: Corpus
+    ) -> tuple[dict[int, int], dict[int, ClusterItem], list[int]]:
+        """The stored build: the event of each item, the seed of each item's event, and the
+        items that started a story."""
+        rows = (
+            await self._session.execute(
+                select(ClusterNews.news_id, ClusterNews.cluster_id, ClusterNews.join_reason)
+            )
+        ).all()
+        event_of = {row.news_id: row.cluster_id for row in rows}
+        by_id = {item.id: item for item in corpus.items}
+        members: dict[int, list[ClusterItem]] = {}
+        for row in rows:
+            if row.news_id in by_id:
+                members.setdefault(row.cluster_id, []).append(by_id[row.news_id])
+        seed_of: dict[int, ClusterItem] = {}
+        for found in members.values():
+            seed = min(
+                found,
+                key=lambda item: (
+                    corpus.posts[item.post_id].published_at,
+                    item.content_sha256,
+                    item.id,
+                ),
+            )
+            for item in found:
+                seed_of[item.id] = seed
+        seeds = sorted(row.news_id for row in rows if row.join_reason == "seed")
+        return event_of, seed_of, seeds
+
+    async def _ask_candidates(
+        self,
+        labels: Sequence[StoryLabel],
+        posts: Mapping[int, ClusterPost],
+        report: StoryStudyReport,
+    ) -> None:
+        """Ask every candidate about every label that is not ``unsure``, in the order of
+        :data:`STORY_CANDIDATES`, so a ceiling cuts from the end."""
+        if self._provider is None:
+            raise RuntimeError("a study with --arbiters needs a provider")
+        asked = sorted(
+            (entry for entry in labels if entry.label != "unsure"), key=lambda entry: entry.key
+        )
+        for stage_name in STORY_CANDIDATES:
+            stage = self._routing.stage(stage_name)
+            candidate = StoryCandidate(stage=stage.stage, model=stage.model, api=stage.api)
+            report.candidates.append(candidate)
+            for chunk in batched(asked, self._concurrency):
+                if report.budget_exceeded:
+                    candidate.not_asked += len(chunk)
+                    continue
+                results = await self._provider.complete_many(
+                    [story_question_request(entry.ask, posts, stage) for entry in chunk]
+                )
+                for entry, result in zip(chunk, results, strict=True):
+                    await record_calls(self._session, [result], "news", entry.ask.item.id)
+                    self._charge(result, report)
+                    candidate.asked += 1
+                    if result.from_cache:
+                        candidate.from_cache += 1
+                    else:
+                        candidate.calls += 1
+                        candidate.cost_usd += result.cost_usd
+                        candidate.latency_ms += result.latency_ms
+                    value = read_story(result.content, stage) if result.ok else None
+                    if value is None:
+                        candidate.failed += 1
+                    else:
+                        candidate.answers[entry.key] = value
+                await self._session.commit()
+            if not candidate.calls:
+                candidate.logged_per_call, candidate.logged_seconds = await self._logged(
+                    stage.stage
+                )
+            score_story(candidate, labels)
+
+    def _charge(self, result: LLMResult, report: StoryStudyReport) -> None:
+        try:
+            self._budget.charge(result.cost_usd)
+        except BudgetExceeded as exc:
+            report.budget_exceeded = True
+            log.warning("study_budget_exceeded", spent=str(exc.spent), budget=str(exc.budget))
+        report.cost_usd = self._budget.spent
+        report.billed.add(result)
+
+    async def _logged(self, stage: str) -> tuple[Decimal | None, float | None]:
+        """The mean table cost and time of the paid rows of a stage in ``llm_calls``."""
+        cost, latency = (
+            await self._session.execute(
+                select(func.avg(LLMCall.cost_usd), func.avg(LLMCall.latency_ms)).where(
+                    LLMCall.stage == stage,
+                    LLMCall.from_cache.is_(False),
+                    LLMCall.status == "ok",
+                )
+            )
+        ).one()
+        return (
+            None if cost is None else Decimal(str(cost)),
+            None if latency is None else float(latency) / 1000,
+        )
+
+
+def score_story(candidate: StoryCandidate, labels: Iterable[StoryLabel]) -> None:
+    """Count the answers of a candidate per round and per band of each round. A pair with
+    no answer, and an ``unsure`` label, are left out."""
+    for entry in labels:
+        said = candidate.answers.get(entry.key)
+        if said is None or entry.label == "unsure":
+            continue
+        for score in (
+            candidate.rounds.setdefault(entry.round, StoryScore()),
+            candidate.bands.setdefault((entry.round, entry.band), StoryScore()),
+        ):
+            if entry.label == "different":
+                score.wrong.add(said)
+            elif entry.label == "same":
+                score.found_same.add(said)
+            else:
+                score.found_story.add(said)
+                if not entry.listed:
+                    score.found_story_unlisted.add(said)
+
+
+def month_of_questions(
+    candidate: StoryCandidate, line: FloorLine, concurrency: int
+) -> tuple[Decimal | None, float | None]:
+    """The cost of a month of story questions at full scale, at the rate per item of
+    ``line``, and the share of a month they take with ``concurrency`` calls in flight."""
+    per_call, seconds = candidate.per_call_usd, candidate.seconds_per_call
+    cost = None if per_call is None else per_call * line.month_calls
+    share = None if seconds is None else line.month_calls * seconds / concurrency / _MONTH_SECONDS
+    return cost, share

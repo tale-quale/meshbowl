@@ -654,7 +654,7 @@ What the design left to the build:
   With two models, the first answers it lacks reach the second model at the share of the
   middle among the first answers it holds.
 - `configs/clustering.yaml` has seven keys of "Settings", with `failed_runs_limit`.
-  `story_stage` and `merge_stage` set are refused with one line: neither stage is built.
+  `story_stage` and `merge_stage` set were refused with one line until step 5 built them.
 
 ## The event trial and its reading (ADR-198 to ADR-200)
 
@@ -693,7 +693,7 @@ closest member (Risk 4). The build of 2026-10-14 made most of the same errors.
 
 The arbiter prompt and ADR-164 stay as they are: an announced date, a plan, a rumour or a
 leak is another happening than the event itself, so they are two events. Joining them for
-the reader is the work of the story question, which is not built yet.
+the reader is the work of the story question, built switched off in step 5.
 
 - **The labels, counted.** A rumour against its release: 6 `story`, 0 `same`. A date
   against its event: 4 `story`, 3 `same`, and 2 borderline `same` (a teaser hint against an
@@ -809,6 +809,62 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
   ADR-198 keeps it. The one-post rule (OpenAI's agents) and the chain guard (Meta's
   glasses) kept two events of one story apart, rightly.
 
+## How step 5 was built
+
+2026-10-19. The story question, the monthly check and `cluster study --stories`, built
+switched off: `story_stage`, `story_floor` and `merge_stage` stay null in
+`configs/clustering.yaml`. Code in `pipeline/clusterer.py`; tests in
+`tests/test_story_question.py`. What the design left to the build:
+
+- **The prompt** is `STORY_PROMPT`, word for word: a test compares it with this file. The
+  decision form is `STORY_DECISION_PROMPT`. A chat model answers in `same_story`.
+- **The second block.** A story of one event shows its seed only. A story of more events
+  shows its item closest to the new item as its nearest event. When that item is the seed
+  itself, the second block is left out too, so no sentence is shown twice.
+- **A decision stage as `story_stage`** reads "yes" at a probability of 0.5, the cut of
+  the studies. No setting holds another cut (`TODO.md`, `## Discovered`).
+- **The settings.** A set `story_stage` needs a `story_floor`; a set `merge_stage` must
+  equal `story_stage`. Each is refused with one line otherwise.
+- **Asking ahead.** The event questions of a chunk go first. An item whose event questions
+  asked ahead all said "no" then has its story questions asked ahead, against the stories
+  at the start of the chunk, at most `search_width` of them.
+- **The monthly check** runs before the first item of a later month, for each whole month
+  passed, also an empty one. It looks at the stories of the month that no check has marked
+  `rechecked`. A missing answer stops the run before that item and counts no failed run
+  for it; the next run asks the rest. The point of the run, for reopening, is that item's
+  post time.
+- **Older stories** are found by an exact scan of the items of every older story, closed
+  or open, published before the new story's item (`older_statement`): per older story its
+  closest item, at most `search_width` stories. The older story is shown by those items
+  only.
+- **`cluster recheck --month`** looks at every story of the month, also one marked
+  `rechecked`, at the newest settled post time. It refuses a month that is not whole yet.
+- **`cluster study --stories`** prints the labels and the floors and asks no model. With
+  `--arbiters` it also asks the six candidates `story_judge_*` of `configs/models.yaml`,
+  Jev 1.13 first and the two stages that think last, once per label that is not `unsure`.
+  A decision candidate says "yes" at 0.5. The real input shape: the later item of the pair
+  is the new item, and the earlier stands for the story, after its event's seed when the
+  stored build put it in an event with an earlier item.
+- **The story questions of a replay**, per floor, are an upper estimate from the stored
+  build: for each item that started a story, the 5 events with an item published before
+  it that are closest by that item, counted at the floor or more. A "yes" would leave
+  fewer new stories, and the real search reads centroids.
+
+**Measured on `canon_v7`, 2026-10-19,** with the labels after the audit (ADR-216), no
+model called. The Yandex list has 24 pairs, all still `story`.
+
+| `story_floor` | `s` lost, round 3 | `s` lost, round 4 | questions, at most | an item | a month at full scale |
+|---|---|---|---|---|---|
+| 0.40 | 0 of 4 | 0 of 50 | 10,147 | 2.73 | 3.0 million |
+| 0.45 | 0 of 4 | 1 of 50 | 7,535 | 2.03 | 2.2 million |
+| 0.50 | 0 of 4 | 2 of 50 | 4,584 | 1.23 | 1.4 million |
+| 0.55 | 1 of 4 | 8 of 50 | 2,507 | 0.67 | 0.74 million |
+| 0.60 | 2 of 4 | 16 of 50 | 1,236 | 0.33 | 0.37 million |
+
+"Cost and time at scale" guessed 0.2 to 0.4 story questions an item. This is an upper
+bound, but at a floor of 0.40 it is about 7 times that guess. The study with `--arbiters`
+prices each candidate, and its share of a month, at the floors 0.60 and 0.40.
+
 ## The order of the work
 
 1. Migration `0014`, the tables, `cluster add`, `cluster build` as a replay, closing, and
@@ -834,7 +890,7 @@ to 9 hours of "Cost and time at scale". The guard questions come on top; they ar
    ADR-215): see "The story
    prompt" and "The question of the monthly check".
 5. The story question, `cluster study --stories`, and the monthly check, built switched
-   off.
+   off. **Built 2026-10-19:** see "How step 5 was built".
 6. The study, a replay of `canon_v7` with the proposed story stage and floor, and a file for
    the owner: the 20 largest stories with their events, every story the story question
    joined, and the labelled pairs the replay got wrong. The owner decides the

@@ -15,51 +15,6 @@ story prompt and the question of the monthly check, is designed (ADR-209, ADR-21
 ADR-215): "The story question", "The story prompt" and "The question of the monthly check"
 in that file. Do the two items below in this order.
 
-- [ ] **[phase 5]** The story question, the story study and the monthly check, built
-  switched off (ADR-194, ADR-195, ADR-197, ADR-205, ADR-206, ADR-209, ADR-212 to ADR-215). Step 5
-  of "The order of the work" in `stories-and-events.md`.
-  - run the skill `llm-evaluation` before building `cluster study --stories` (ADR-176)
-  - starts after the owner has read the audit above and any corrected lines are appended
-  - `clusterer.py`: the story prompt of "The story prompt", word for word, as a new
-    constant in its chat form and its decision form; the question of ADR-181 stays as it
-    is. The input of three blocks: sentence, names and publication time, no quote; the
-    second block left out for a story of one event
-  - step 4 of "What a new item goes through": asked only when `story_stage` is set; each
-    story of the search whose closest item is at `story_floor` or more, in the order of
-    that similarity; the first "yes" makes the item the seed of a new event in that story;
-    calls of kind `story`; a missing answer stops the run at the item, as every question
-    does; asking ahead follows "Asking in parallel"
-  - the monthly check of "Stories over time" and "The question of the monthly check":
-    after each whole calendar month by post time, every story that started in it against
-    older closed and older open stories; candidates by item against item at `story_floor`
-    or more, at most `search_width` of them, closest first; the question is the story
-    question, with the new story's item closest to the older story, and the older story
-    shown only by items published before that item; the first "yes" moves the new story's
-    events into the older story, which takes the later last post time and reopens only
-    within `story_close_days`; `rechecked` set; calls of kind `merge`; `cluster recheck
-    --month`
-  - `STORY_GUIDE` of `cluster label` states the rule of ADR-215 in the words of "The rule,
-    in general words": the subject decides, the series rule in place of the attack
-    exception and its days, the two sentences only; its examples name no real entity
-  - `configs/clustering.yaml`: `story_stage`, `story_floor` and `merge_stage` stay null.
-    The refusal of a set `story_stage` goes; a set `merge_stage` is refused with one line
-    unless it equals `story_stage`; a set `story_stage` with `story_floor` null is refused
-    with one line
-  - `cluster study --stories` as "The story study" says, with every rate per band and per
-    round and its 95% interval, found rates also without the Yandex list, and the count of
-    listed pairs no longer `story` (ADR-207, ADR-208); the candidates and their stages in
-    `configs/models.yaml`, one stage per candidate for the story question
-  - the dry run prices the story and merge questions from the measured cost per call when
-    the stages are set
-  - tests: the story and monthly-check bullets of "Testing", with vectors made by hand and
-    fake providers; the prompt holds no Cyrillic letter and no real name (none of GPT,
-    iPhone, Apple, Kanye, Sift, Minecraft, Anthropic, OpenAI, Yandex); the older story shown in
-    time order; at most 5 candidates; a pair asked before costs nothing
-  - no model is called: the study's paid run belongs to step 6
-  **Done when:** the four checks of `CLAUDE.md` pass, `cluster add` and `cluster build` on
-  `canon_v7` with the story stage null give the same events and stories as before (a
-  dry run is enough), and `CHANGELOG.md` has the entry with the test count.
-
 ## Discovered
 
 - [phase 5] The dry runs of `canon run` and `cluster build` miss the real cost — `canon.py`,
@@ -249,3 +204,10 @@ in that file. Do the two items below in this order.
   change only the labels the event study reads: 8 `same` become `story` (5 of them the
   pairs of ADR-198), 4 `story` become `same` and 9 `story` become `different`. The `t_high`,
   `t_low` and arbiter numbers of ADR-191 were measured on the earlier lines. Read 2026-10-19.
+
+- [phase 5] [design] No setting holds the cut of a decision model set as `story_stage` —
+  `clusterer.py`, `read_story`, `STUDY_CUT`. A decision story stage says "yes" at a
+  probability of 0.5, in the run and in `cluster study --stories`. The arbiter has its own
+  `arbiter_cut` (ADR-182) or the zone of two models (ADR-186); the design of the story
+  question names one stage and a floor, and no cut. Jev 1.13 is one of the six story
+  candidates. Built so on 2026-10-19.

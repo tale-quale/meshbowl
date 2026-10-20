@@ -67,6 +67,8 @@ from tests.test_clusterer import (
 ARBITER_STAGE = "arbiter_probe_deepseek41"
 FIRST_STAGE = "arbiter_probe_jev113"
 SECOND_STAGE = "arbiter_probe_qwen38_thinking"
+#: A chat stage of the story question.
+STORY_STAGE = "story_judge_deepseek41"
 DAY = 24.0
 
 #: The owner's thresholds with a chat arbiter of one model.
@@ -1404,8 +1406,13 @@ async def test_an_item_with_no_vector_stops_the_run_at_its_start(
 @pytest.mark.parametrize(
     ("change", "line"),
     [
-        ({"story_stage": "story_judge"}, "story_stage of configs/clustering.yaml is set"),
-        ({"merge_stage": "merge_judge"}, "merge_stage of configs/clustering.yaml is set"),
+        ({"story_stage": STORY_STAGE}, "story_floor is empty: set both after the story study"),
+        ({"merge_stage": STORY_STAGE}, "the monthly check asks the story question"),
+        (
+            {"story_stage": STORY_STAGE, "story_floor": 0.5, "merge_stage": ARBITER_STAGE},
+            "merge_stage of configs/clustering.yaml is arbiter_probe_deepseek41",
+        ),
+        ({"story_stage": "story_judge", "story_floor": 0.5}, "no stage 'story_judge'"),
         ({"t_high": None}, "the thresholds are not set"),
         ({"middle_stage": SECOND_STAGE}, "the arbiter must call a decision model"),
         ({"arbiter_stage": FIRST_STAGE}, "no cut is set"),
@@ -1579,27 +1586,17 @@ async def test_a_scratch_schema_with_no_stories_table_is_refused_with_one_line(
     ]
 
 
-@pytest.mark.parametrize(
-    ("merge_stage", "line"),
-    [
-        (None, "the monthly check is off: merge_stage of configs/clustering.yaml is empty"),
-        ("merge_judge", "merge_stage of configs/clustering.yaml is set, and the monthly check"),
-    ],
-)
-def test_recheck_refuses_with_one_line(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    merge_stage: str | None,
-    line: str,
+async def test_recheck_refuses_with_one_line_while_the_check_is_off(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = replace(CONFIG, merge_stage=merge_stage)
-    monkeypatch.setattr(ClusteringConfig, "load", classmethod(lambda cls, path=None: config))
+    monkeypatch.setattr(ClusteringConfig, "load", classmethod(lambda cls, path=None: CONFIG))
 
-    assert cmd_cluster_recheck() == 1
+    assert await cmd_cluster_recheck(None, "2026-09", None) == 1
 
     out = capsys.readouterr().out.splitlines()
-    assert len(out) == 1
-    assert out[0].startswith(line)
+    assert out == [
+        "the monthly check is off: merge_stage of configs/clustering.yaml is empty (ADR-195)"
+    ]
 
 
 def test_the_parser_takes_the_three_commands_and_their_options() -> None:
@@ -1671,7 +1668,8 @@ def test_the_report_lines_of_two_models_and_a_mark_read_as_the_design_shows_them
         "bridges: 9 questions, 2 events merged, 1 stopped by the guard",
         "stories: 0 new events in an existing story, 109 new stories; 4 stories closed",
         "monthly check: off, merge_stage is empty",
-        "model calls: 109 for $0.0193, 0 from the cache (event 96, guard 3, bridge 10); "
+        "model calls: 109 for $0.0193, 0 from the cache (event 96, guard 3, bridge 10, "
+        "story 0, merge 0); "
         "12 asked ahead and not needed",
     ]
     assert lines[-2:] == [
