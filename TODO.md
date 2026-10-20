@@ -15,14 +15,6 @@ story prompt and the question of the monthly check, is designed (ADR-209, ADR-21
 ADR-215): "The story question", "The story prompt" and "The question of the monthly check"
 in that file. Step 5 is built, switched off (2026-10-20).
 
-- [ ] [phase 5] Every command replaces a character its output cannot show (ADR-220).
-  `cli.py`, `main` and `cmd_cluster_label`.
-  - `main` sets `errors="replace"` on standard output once, before any command runs, when
-    it is a `TextIOWrapper`; the same lines leave `cmd_cluster_label`
-  **Done when:** a test runs a command whose output is a cp1252 stream and prints a
-  Cyrillic letter without an error, the four checks of `CLAUDE.md` pass, and
-  `CHANGELOG.md` has the entry with the test count.
-
 - [ ] [phase 5] One document lists the commands the owner runs (ADR-221).
   - `docs/epics/commands.md` lists every command of `cli.py` and every check the owner
     runs (`alembic upgrade head`, the key check of `CLAUDE.md`, the four checks), per group

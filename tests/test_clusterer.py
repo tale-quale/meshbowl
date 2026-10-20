@@ -13,10 +13,12 @@ similarities.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import random
 import re
+import sys
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -37,6 +39,7 @@ from meshbowl.cli import (
     cmd_cluster_label,
     cmd_cluster_sample,
     cmd_cluster_study,
+    main,
 )
 from meshbowl.config import EMBEDDING_DIM
 from meshbowl.db.base import Base
@@ -1968,6 +1971,25 @@ def test_the_label_command_names_a_broken_line_of_the_gold_file(
     (line,) = capsys.readouterr().out.splitlines()
     assert "pairs.jsonl, line 1: not JSON" in line
     assert gold_path(tmp_path).read_text(encoding="utf-8") == "{broken\n"
+
+
+def test_a_command_prints_cyrillic_into_a_cp1252_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-220: a letter the output cannot show becomes "?", and the command goes on."""
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252", newline="\n")
+    monkeypatch.setattr(sys, "stdout", stream)
+
+    def label() -> int:
+        print("Ж and Я")
+        return 0
+
+    monkeypatch.setattr("meshbowl.cli.cmd_cluster_label", label)
+
+    assert main(["cluster", "label"]) == 0
+    stream.flush()
+    assert raw.getvalue() == b"? and ?\n"
 
 
 def test_the_parser_takes_the_two_cluster_commands() -> None:

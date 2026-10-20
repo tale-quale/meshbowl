@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-10-20 — Every command replaces a character its output cannot show
+
+ADR-220. No model was called.
+
+- `main` in `cli.py` sets `errors="replace"` on standard output once, before any command
+  runs, when it is a `TextIOWrapper`. A background run whose output goes to a cp1252 file
+  prints `?` for a Cyrillic letter instead of ending on it. The same lines left
+  `cmd_cluster_label`.
+- Tests: 1 new in `tests/test_clusterer.py`; it fails on the old code with the
+  `UnicodeEncodeError`. 1,310 tests.
+
 ## 2026-10-20 — The dry runs price only what they would pay for
 
 ADR-217. No model was called.

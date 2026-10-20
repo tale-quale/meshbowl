@@ -1234,11 +1234,6 @@ def cmd_cluster_label() -> int:
     It reads the sample files and the gold file, and no database. Each answer is written
     to the gold file at once.
     """
-    stdout = sys.stdout
-    if isinstance(stdout, io.TextIOWrapper):
-        # A sentence can hold a character the console cannot show. It must not end the
-        # session.
-        stdout.reconfigure(errors="replace")
     try:
         samples = read_samples()
         if not samples:
@@ -1853,6 +1848,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    stdout = sys.stdout
+    if isinstance(stdout, io.TextIOWrapper):
+        # A sentence can hold a character the output cannot show, such as Cyrillic in a
+        # cp1252 file of a background run. It must not end the command (ADR-220).
+        stdout.reconfigure(errors="replace")
     args = build_parser().parse_args(argv)
     configure_logging(get_settings().log_level)
 

@@ -2349,3 +2349,11 @@ Search it by keyword and read only the matching item. Never read it whole.
   **Done when:** tests cover both cases, the four checks of `CLAUDE.md` pass, and
   `CHANGELOG.md` has the entry with the test count.
 
+- [x] [phase 5] Every command replaces a character its output cannot show (ADR-220).
+  `cli.py`, `main` and `cmd_cluster_label`.
+  - `main` sets `errors="replace"` on standard output once, before any command runs, when
+    it is a `TextIOWrapper`; the same lines leave `cmd_cluster_label`
+  **Done when:** a test runs a command whose output is a cp1252 stream and prints a
+  Cyrillic letter without an error, the four checks of `CLAUDE.md` pass, and
+  `CHANGELOG.md` has the entry with the test count.
+
