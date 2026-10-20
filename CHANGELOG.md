@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-10-20 — The dry runs price only what they would pay for
+
+ADR-217. No model was called.
+
+- `canon run --dry-run` looks up each post's first prompt in the cache. A post with an
+  answer on disk costs nothing; the line now reads "N post(s): C cached, K would be
+  called, estimated $X". Before, it priced every post with text and read no cache.
+- `cluster build --dry-run`: a stage with no paid `llm_calls` row and $0 a call from the
+  price table prints "not priced" and the reason in place of `$0.0000`. The line of the
+  estimated cost names such stages ("without ..."). The second model when the share is
+  not known counts among them.
+- The run itself, `--max-usd` and the schema are not changed.
+- Tests: 3 new in `tests/test_canon.py` and `tests/test_stories.py`. 1,309 tests.
+
 ## 2026-10-19 — The story question, the monthly check and the story study, built switched off
 
 Step 5 of `docs/epics/stories-and-events.md`; ADR-194, ADR-195, ADR-197, ADR-205,

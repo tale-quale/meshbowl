@@ -2339,3 +2339,13 @@ Search it by keyword and read only the matching item. Never read it whole.
   `canon_v7` with the story stage null give the same events and stories as before (a
   dry run is enough), and `CHANGELOG.md` has the entry with the test count.
 
+- [x] [phase 5] The dry runs price only what they would pay for (ADR-217). `canon.py`,
+  `_estimate`; `cli.py`, `_priced` and `_print_cluster_dry_run`.
+  - `canon run --dry-run` prices only the posts whose answer is not in the cache, and
+    prints how many posts are cached and how many it would call
+  - `cluster build --dry-run`: a stage with no paid `llm_calls` row and a per-call price of
+    0 prints "not priced" with the reason, never `$0.0000`
+  - no model is called; the run itself, `--max-usd` and the database schema are not changed
+  **Done when:** tests cover both cases, the four checks of `CLAUDE.md` pass, and
+  `CHANGELOG.md` has the entry with the test count.
+

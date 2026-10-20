@@ -507,8 +507,11 @@ async def cmd_canon_run(
 
 def _print_canon(report: CanonReport, *, dry_run: bool, totals: SchemaTotals | None = None) -> None:
     if dry_run:
-        posts = report.posts - sum(report.skipped.values())
-        print(f"{posts} post(s) would be called, estimated ${report.estimated_cost_usd:.4f}")
+        # Only the posts the cache cannot answer are priced (ADR-217).
+        print(
+            f"{report.canonicalized} post(s): {report.cache_hits} cached, "
+            f"{report.called} would be called, estimated ${report.estimated_cost_usd:.4f}"
+        )
         _print_skipped(report)
         return
     print(
@@ -1468,6 +1471,22 @@ def _priced(per_call: Decimal, measured: int, stage: str) -> str:
     return f"from the price table: no paid call of {stage} is in llm_calls"
 
 
+def _not_priced(per_call: Decimal, measured: int) -> bool:
+    """No paid call to measure and nothing from the price table: $0 would be a guess."""
+    return not measured and not per_call
+
+
+def _cost(amount: Decimal, per_call: Decimal, measured: int, stage: str) -> str:
+    """The price part of a line of a dry run: an amount, or "not priced" and why
+    (ADR-217)."""
+    if _not_priced(per_call, measured):
+        return (
+            f", not priced: no paid call of {stage} is in llm_calls, "
+            "and the price table gives $0 a call"
+        )
+    return f" for ${amount:.4f}, {_priced(per_call, measured, stage)}"
+
+
 def _print_cluster_dry_run(report: ClusterReport) -> None:
     print(
         f"items: {report.items} to settle, {report.with_candidate} with a candidate in the "
@@ -1479,11 +1498,13 @@ def _print_cluster_dry_run(report: ClusterReport) -> None:
     print(
         f"questions: {kinds}; {report.ahead} asked ahead, {report.ahead_unused} of them not needed"
     )
-    priced = _priced(report.per_call_usd, report.measured_calls, report.stage)
+    unpriced: list[str] = []
     first = report.per_call_usd * report.new_first
+    if _not_priced(report.per_call_usd, report.measured_calls):
+        unpriced.append(report.stage)
     print(
         f"first model: {report.cached_first} answers in the cache, {report.new_first} calls "
-        f"to make for ${first:.4f}, {priced}"
+        f"to make{_cost(first, report.per_call_usd, report.measured_calls, report.stage)}"
     )
     if report.thinks and not report.measured_calls:
         print(f"{report.stage} thinks, and its thinking tokens are not in this estimate")
@@ -1493,6 +1514,7 @@ def _print_cluster_dry_run(report: ClusterReport) -> None:
             report.second_per_call_usd, report.second_measured_calls, str(report.middle_stage)
         )
         if report.share is None or report.second_estimate_usd is None:
+            unpriced.append(str(report.middle_stage))
             print("middle share: not known: no first answer is in the cache")
             print(f"second model: not priced, as the share is not known; {second_priced}")
         else:
@@ -1500,25 +1522,40 @@ def _print_cluster_dry_run(report: ClusterReport) -> None:
                 f"middle share: {report.share:.1%} in {zone}, of the {report.share_answers} "
                 "first answers in the cache"
             )
+            if _not_priced(report.second_per_call_usd, report.second_measured_calls):
+                unpriced.append(str(report.middle_stage))
+            second_cost = _cost(
+                report.second_estimate_usd,
+                report.second_per_call_usd,
+                report.second_measured_calls,
+                str(report.middle_stage),
+            )
             print(
                 f"second model: {report.new_second} calls to make after a cached first answer, "
-                f"and {report.share:.1%} of the {report.new_first} new first calls: "
-                f"${report.second_estimate_usd:.4f}, {second_priced}"
+                f"and {report.share:.1%} of the {report.new_first} new first calls"
+                f"{second_cost}"
             )
         if report.second_thinks and not report.second_measured_calls:
             print(f"{report.middle_stage} thinks, and its thinking tokens are not in this estimate")
     if report.story_stage is not None:
-        story_priced = _priced(
-            report.story_per_call_usd, report.story_measured_calls, report.story_stage
+        if _not_priced(report.story_per_call_usd, report.story_measured_calls):
+            unpriced.append(report.story_stage)
+        story_cost = _cost(
+            report.story_estimate_usd,
+            report.story_per_call_usd,
+            report.story_measured_calls,
+            report.story_stage,
         )
         print(
             f"story and merge questions: {report.story_cached} answers in the cache, "
-            f"{report.story_new} calls to make for ${report.story_estimate_usd:.4f}, "
-            f"{story_priced}"
+            f"{report.story_new} calls to make{story_cost}"
         )
         if report.story_thinks and not report.story_measured_calls:
             print(f"{report.story_stage} thinks, and its thinking tokens are not in this estimate")
-    print(f"estimated cost: ${report.estimate_usd:.4f}")
+    if unpriced:
+        print(f"estimated cost: ${report.estimate_usd:.4f}, without {', '.join(unpriced)}")
+    else:
+        print(f"estimated cost: ${report.estimate_usd:.4f}")
     story = (
         "the story and merge questions are off"
         if report.story_stage is None

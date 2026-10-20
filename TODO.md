@@ -15,16 +15,6 @@ story prompt and the question of the monthly check, is designed (ADR-209, ADR-21
 ADR-215): "The story question", "The story prompt" and "The question of the monthly check"
 in that file. Step 5 is built, switched off (2026-10-20).
 
-- [ ] [phase 5] The dry runs price only what they would pay for (ADR-217). `canon.py`,
-  `_estimate`; `cli.py`, `_priced` and `_print_cluster_dry_run`.
-  - `canon run --dry-run` prices only the posts whose answer is not in the cache, and
-    prints how many posts are cached and how many it would call
-  - `cluster build --dry-run`: a stage with no paid `llm_calls` row and a per-call price of
-    0 prints "not priced" with the reason, never `$0.0000`
-  - no model is called; the run itself, `--max-usd` and the database schema are not changed
-  **Done when:** tests cover both cases, the four checks of `CLAUDE.md` pass, and
-  `CHANGELOG.md` has the entry with the test count.
-
 - [ ] [phase 5] Every command replaces a character its output cannot show (ADR-220).
   `cli.py`, `main` and `cmd_cluster_label`.
   - `main` sets `errors="replace"` on standard output once, before any command runs, when

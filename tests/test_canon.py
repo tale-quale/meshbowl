@@ -348,6 +348,25 @@ async def test_a_dry_run_prices_the_work_and_calls_nothing(
     assert (await loaded.execute(select(News))).scalars().all() == []
 
 
+async def test_a_dry_run_prices_only_the_posts_the_cache_lacks(
+    loaded: AsyncSession, tmp_path: Path
+) -> None:
+    """ADR-217: a post whose answer is on disk costs nothing and is counted as cached."""
+    fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
+    cold = await canonicalizer(loaded, cached(fake, tmp_path)).run(dry_run=True)
+    await canonicalizer(loaded, cached(fake, tmp_path)).run(limit=3)
+    calls = fake.calls
+
+    warm = await canonicalizer(loaded, cached(fake, tmp_path)).run(dry_run=True, refresh=True)
+
+    assert fake.calls == calls
+    assert (cold.cache_hits, cold.called) == (0, FIXTURE_POSTS)
+    assert (warm.cache_hits, warm.called) == (3, FIXTURE_POSTS - 3)
+    assert cold.estimated_cost_usd is not None
+    assert warm.estimated_cost_usd is not None
+    assert Decimal(0) < warm.estimated_cost_usd < cold.estimated_cost_usd
+
+
 async def test_a_limit_stops_the_run_early(loaded: AsyncSession, tmp_path: Path) -> None:
     fake = FakeProvider(FakeAnswer(content=TWO_ITEMS))
     report = await canonicalizer(loaded, cached(fake, tmp_path)).run(limit=3)
@@ -1961,6 +1980,23 @@ async def test_a_dry_run_prints_no_schema_totals(
     lines = await canon_run(capsys, dry_run=True)
 
     assert not any(line.startswith("schema total:") for line in lines)
+
+
+async def test_a_dry_run_prints_the_cached_posts_and_the_calls_it_would_make(
+    loaded: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = FakeProvider(FakeAnswer(content=THREE_AND_ONE))
+    run_command_over(loaded, cached(fake, tmp_path), monkeypatch)
+    await canon_run(capsys, channels=["exploitex"])
+
+    lines = await canon_run(capsys, dry_run=True, refresh=True)
+
+    assert lines[0].startswith(
+        f"{FIXTURE_POSTS} post(s): 7 cached, {FIXTURE_POSTS - 7} would be called, estimated $"
+    )
 
 
 async def test_an_empty_schema_prints_zeros(

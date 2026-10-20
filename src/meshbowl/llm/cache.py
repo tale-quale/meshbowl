@@ -97,6 +97,13 @@ class CachedProvider:
     def path(self, request: LLMRequest) -> Path:
         return cache_path(self._root, self.key(request))
 
+    def holds(self, request: LLMRequest) -> bool:
+        """True when the disk holds an intact answer for ``request``. Calls no model.
+
+        For a dry run that prices only the calls it would pay for (ADR-217).
+        """
+        return _read(self.path(request), request) is not None
+
     async def complete(self, request: LLMRequest) -> LLMResult:
         path = self.path(request)
         started = time.monotonic()

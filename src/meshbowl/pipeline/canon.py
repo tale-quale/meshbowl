@@ -74,6 +74,7 @@ from meshbowl.llm.base import (
     LLMUsage,
     parse_answer,
 )
+from meshbowl.llm.cache import CachedProvider
 from meshbowl.llm.log import record_calls
 from meshbowl.llm.routing import BudgetExceeded, CostBudget, Routing
 from meshbowl.pipeline.canonicalizer import (
@@ -734,7 +735,7 @@ class Canonicalize:
                 report.skip(SKIP_NO_TEXT)
 
         if dry_run:
-            report.estimated_cost_usd = self._estimate(vocabulary, callable_posts)
+            report.estimated_cost_usd = self._estimate(vocabulary, callable_posts, report)
             report.finished_at = self._moment()
             return report
 
@@ -956,16 +957,25 @@ class Canonicalize:
             return None
         return parsed
 
-    def _estimate(self, vocabulary: VocabularySnapshot, posts: Sequence[CanonPost]) -> Decimal:
-        """Price the run from character counts, calling nothing.
+    def _estimate(
+        self, vocabulary: VocabularySnapshot, posts: Sequence[CanonPost], report: CanonReport
+    ) -> Decimal:
+        """Price the first calls the cache cannot answer, calling nothing (ADR-217).
 
         The prompts are built for real — that is free — so the input side is measured
-        rather than guessed. Only the output side is an assumption.
+        rather than guessed. Only the output side is an assumption. A post whose answer
+        the cache holds costs nothing and counts in ``report.cache_hits``; the others
+        count in ``report.called``, the calls the run would make.
         """
         stage = self._routing.stage(STAGE)
+        cache = self._provider if isinstance(self._provider, CachedProvider) else None
         total = Decimal(0)
         for post in posts:
             request = build_prompt(vocabulary, post)
+            if cache is not None and cache.holds(request):
+                report.cache_hits += 1
+                continue
+            report.called += 1
             usage = _estimated_usage(request)
             total += self._routing.price(stage.model, usage)
         return total

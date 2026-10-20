@@ -1568,6 +1568,35 @@ async def test_the_dry_run_command_builds_no_provider(
     assert await events_of(happenings) == set()
 
 
+def test_a_dry_run_with_no_price_says_not_priced(capsys: pytest.CaptureFixture[str]) -> None:
+    """ADR-217: no paid call in llm_calls and $0 a call from the table is no estimate."""
+    report = ClusterReport(
+        label="build",
+        stage="dedup_arbiter",
+        t_high=0.85,
+        t_low=0.60,
+        dry_run=True,
+        new_first=4,
+        per_call_usd=Decimal("0.00004"),
+        measured_calls=10,
+        story_stage="story_question",
+        story_new=3,
+    )
+
+    _print_cluster_run(report)
+
+    lines = capsys.readouterr().out.splitlines()
+    (first,) = [line for line in lines if line.startswith("first model:")]
+    (story,) = [line for line in lines if line.startswith("story and merge questions:")]
+    assert "for $0.0002, at $0.000040 a call" in first
+    assert story.endswith(
+        "3 calls to make, not priced: no paid call of story_question is in llm_calls, "
+        "and the price table gives $0 a call"
+    )
+    assert "$0.0000" not in story
+    assert "estimated cost: $0.0000, without story_question" in lines
+
+
 async def test_a_scratch_schema_with_no_stories_table_is_refused_with_one_line(
     committing_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
