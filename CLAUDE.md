@@ -14,6 +14,8 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
+A task that adds or changes a command updates `docs/epics/commands.md` (ADR-221).
+
 The formatter skips `*.md`, so the epic docs keep the hand alignment their code
 sketches are written with (ADR-067).
 

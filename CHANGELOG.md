@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-10-20 — One document lists the commands the owner runs
+
+ADR-221. No model was called and no code changed.
+
+- `docs/epics/commands.md`: all 15 commands of `cli.py` and the three checks
+  (`alembic upgrade head`, the key check, the four checks), per group. Each entry says
+  what it does, when to run it, one example line, whether it calls a model, and its epic.
+- `README.md` links to the file. `CLAUDE.md` gains the rule: a task that adds or changes
+  a command updates it.
+- 1,310 tests.
+
 ## 2026-10-20 — Every command replaces a character its output cannot show
 
 ADR-220. No model was called.

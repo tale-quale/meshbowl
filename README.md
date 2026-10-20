@@ -13,6 +13,7 @@ language-aware, but v1 is one language and one vertical.
 - `PLAN.md` — the roadmap
 - `TODO.md` — what is ready to execute now
 - `docs/epics/decision-log.md` — every decision and why, so we do not re-litigate them
+- `docs/epics/commands.md` — every command and check, when to run it, and whether it calls a model
 
 ## Development
 

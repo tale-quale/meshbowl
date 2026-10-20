@@ -15,16 +15,6 @@ story prompt and the question of the monthly check, is designed (ADR-209, ADR-21
 ADR-215): "The story question", "The story prompt" and "The question of the monthly check"
 in that file. Step 5 is built, switched off (2026-10-20).
 
-- [ ] [phase 5] One document lists the commands the owner runs (ADR-221).
-  - `docs/epics/commands.md` lists every command of `cli.py` and every check the owner
-    runs (`alembic upgrade head`, the key check of `CLAUDE.md`, the four checks), per group
-  - each entry: what it does, when to run it, one example line, whether it calls a model
-    (and so needs the key check first), and a link to the epic of its stage
-  - `README.md` links to the file; `CLAUDE.md` gains one line: a task that adds or changes
-    a command updates `docs/epics/commands.md`
-  **Done when:** every command of `meshbowl --help` and of each group's `--help` has an
-  entry, the four checks of `CLAUDE.md` pass, and `CHANGELOG.md` has the entry.
-
 ## Discovered
 
 - [phase 5] [owner] A level of ongoing situations above stories, nested like a matryoshka
