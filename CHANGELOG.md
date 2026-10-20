@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-10-19 — The labels audited against ADR-215: 45 corrected lines
+
+ADR-216. No model was called and no code changed.
+
+- `eval/gold/audit_2026-10-19.md`: all 520 labelled pairs read by hand, two sentences
+  each; 30 disagreed with the rule, 20 were doubtful. The five `same` labels of ADR-198
+  were among the disagreements.
+- `eval/gold/pairs.jsonl`: 45 new lines with the round of their pair, the owner's answer
+  to each: 12 in round 1, 9 in round 2, 2 in round 3, 22 in round 4. The six guide pairs
+  take one reading, `different`, so only one of them changed.
+- Last answers per round, `same` / `story` / `different`: round 1 80 / 21 / 7, round 2
+  59 / 11 / 3, round 3 0 / 4 / 135, round 4 7 / 50 / 143. No `unsure` is left.
+- 1,278 tests.
+
 ## 2026-10-18 — The reading of round 4: three corrections, the guide, the Yandex list
 
 ADR-205 to ADR-208. Section "The reading of round 4" of `docs/epics/second-snapshot.md`.

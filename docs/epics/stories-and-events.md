@@ -395,7 +395,8 @@ Names: <name>
   could join if the judge reads them as one kind. "Same kind" is the guard, and the 90-day
   close the time limit. Not measured: Yandex is the only series in the labels.
 - **The labels were given under the earlier guide.** An audit of all labelled pairs
-  against this rule comes before the story study reads them (`TODO.md`).
+  against this rule was read on 2026-10-19 and 45 lines corrected (ADR-216,
+  `eval/gold/audit_2026-10-19.md`).
 
 ### The question of the monthly check (ADR-209)
 

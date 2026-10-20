@@ -2272,3 +2272,25 @@ Search it by keyword and read only the matching item. Never read it whole.
   Status 2026-10-18: built; the 3 corrections and the list of 24 pairs are committed, the
   counts in `CHANGELOG.md` match the epic, and 1,278 tests pass.
 
+- [x] **[phase 5]** An audit of every labelled pair against the rule of ADR-215 (ADR-206,
+  ADR-213 to ADR-215). The owner asked for it on 2026-10-19, in a new session: the labels
+  were given under earlier guides, and the owner thinks more of them may be wrong.
+  - read all 520 pairs of `eval/gold/pairs.jsonl` by their last answer, the 4 rounds; for
+    each, the two sentences only (ADR-206), against "The rule, in general words" of
+    `stories-and-events.md` and, for `same`, the arbiter rule of ADR-164 and ADR-198 (a
+    date, a plan, a rumour or a leak is another happening than the event)
+  - a throwaway script prints the pairs; the reading is by hand, no model call
+  - write `eval/gold/audit_2026-10-<day>.md` for the owner: per round, the pairs whose
+    label disagrees with the rule, each with its two sentences in Russian, its label, the
+    label the rule gives and one line why; the doubtful ones apart; the counts per round
+    and per change (`n`→`s`, `s`→`n`, `y`→`s`, `s`→`y`, and others); the five `same` labels
+    of ADR-198 among them
+  - change no label: the owner decides each, and an accepted change is a new appended
+    line, as the corrections of ADR-205 and ADR-206 were
+  **Done when:** the file is committed and the owner has it. This item waits for the
+  owner's reading.
+  Status 2026-10-19: `eval/gold/audit_2026-10-19.md` written; 30 pairs disagree with the
+  rule and 20 are doubtful, of 520. The owner accepted every change; 44 are appended to
+  `pairs.jsonl`. The six guide pairs take one reading, `n` (ADR-216): 1.74 appended, 45
+  lines in all.
+
