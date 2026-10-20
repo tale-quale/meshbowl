@@ -329,6 +329,22 @@ Brainstormed and sent to its own session: a level of ongoing situations above st
 
 **Short:** All 520 labelled pairs were read by hand against ADR-215, two sentences each, no model call (`eval/gold/audit_2026-10-19.md`): 30 disagreed with the rule and 20 were doubtful; the owner accepted every proposed change on 2026-10-19, appended as 45 new lines with the round of the pair, as the corrections of ADR-205 and ADR-206; the six guide pairs, proposed in two directions, take one reading: an official prompting guide for a model is the company's own new subject, not the model's story (`different`), so only 1.74 changes. Rejected: the guide in the model's story (`story`; it follows from the release, but it is a new action of the company on its own subject, and "when unsure, false" favours the split). The 21 changes of rounds 1 and 2 reach the event study only (`TODO.md`, `## Discovered`).
 
+### ADR-217 — The dry runs price only what they would pay for · accepted
+
+**Short:** Decided by the model (Jev 0.68): `canon run --dry-run` prices only the posts with no answer in the cache and prints how many are cached, as `cluster build --dry-run` already does for the first model; `cluster build --dry-run` prints "not priced" for a stage that has no paid `llm_calls` row and a price of 0 from the price table, instead of $0.0000. Rejected: a new estimate of the second model's call count and time.
+
+### ADR-218 — Dropped: round 3 holds only 4 `s` labels · accepted
+
+**Short:** Decided by the model: dropped; round 4 was drawn and labelled after round 3 for the story question, the story study reads rounds 3 and 4 together, and ADR-207 decided that round 4 is enough, so the 4 `s` labels of round 3 alone measure nothing the study relies on. Rejected: a round 5 now (ADR-207 keeps it possible after step 4).
+
+### ADR-219 — The arbiter keeps one order of a pair · accepted
+
+**Short:** Decided by the model (Jev 0.71): nothing changes now; the study and the build both put the earlier post first, so any position bias is inside the cut the study measured, in the order the build uses. Rejected: a study run with the items swapped (a new study flag and paid calls for a bias the fixed order already holds constant).
+
+### ADR-220 — Every command replaces a character its output cannot show · accepted
+
+**Short:** Decided by the model: `main` in `cli.py` sets `errors="replace"` on standard output once, for every command, and the same lines leave `cmd_cluster_label`; a background run with its output in a cp1252 file can no longer end on a Cyrillic letter. Rejected: the setting in `cluster add` and `cluster build` only (the next command that prints a sentence repeats the crash).
+
 ## Classification
 
 ### ADR-018 — Four facet axes · accepted

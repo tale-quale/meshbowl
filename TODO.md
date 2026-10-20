@@ -13,34 +13,29 @@ bridge merge, is built and read (2026-10-17); step 3, round 3 of labels, is labe
 (2026-10-17). Step 3a, round 4, is labelled and read (ADR-205 to ADR-208). Step 4, the
 story prompt and the question of the monthly check, is designed (ADR-209, ADR-212 to
 ADR-215): "The story question", "The story prompt" and "The question of the monthly check"
-in that file. Do the two items below in this order.
+in that file. Step 5 is built, switched off (2026-10-20).
+
+- [ ] [phase 5] The dry runs price only what they would pay for (ADR-217). `canon.py`,
+  `_estimate`; `cli.py`, `_priced` and `_print_cluster_dry_run`.
+  - `canon run --dry-run` prices only the posts whose answer is not in the cache, and
+    prints how many posts are cached and how many it would call
+  - `cluster build --dry-run`: a stage with no paid `llm_calls` row and a per-call price of
+    0 prints "not priced" with the reason, never `$0.0000`
+  - no model is called; the run itself, `--max-usd` and the database schema are not changed
+  **Done when:** tests cover both cases, the four checks of `CLAUDE.md` pass, and
+  `CHANGELOG.md` has the entry with the test count.
+
+- [ ] [phase 5] Every command replaces a character its output cannot show (ADR-220).
+  `cli.py`, `main` and `cmd_cluster_label`.
+  - `main` sets `errors="replace"` on standard output once, before any command runs, when
+    it is a `TextIOWrapper`; the same lines leave `cmd_cluster_label`
+  **Done when:** a test runs a command whose output is a cp1252 stream and prints a
+  Cyrillic letter without an error, the four checks of `CLAUDE.md` pass, and
+  `CHANGELOG.md` has the entry with the test count.
 
 ## Discovered
 
-- [phase 5] The dry runs of `canon run` and `cluster build` miss the real cost — `canon.py`,
-  `_estimate`; `cli.py`, `_print_cluster_dry_run`. On `canon_v7` (2026-10-18): `canon run
-  --dry-run` priced all 4,340 posts at $0.4268 and reads no cache; a throwaway check found
-  all 1,836 first-window posts cached, and the run billed $0.1883. `cluster build --dry-run`
-  estimated $0.0710 and priced the second model at $0.0000 for about 650 calls ("from the
-  price table"). The build under `--max-usd 0.14` stopped after 2,016 of 3,719 items:
-  `dedup_arbiter_middle` 141 calls for $0.1238, `dedup_arbiter` 477 for $0.0192; 43 min, of
-  which the second model 37 min. A second dry run, with those calls in `llm_calls`, priced
-  the second model at $0.000878 a call and the build at $0.5206; the build then billed
-  $0.3941 (`dedup_arbiter_middle` 471 calls, $0.3306), in 1 h 52 min, of which the second
-  model 1 h 39 min.
-
-- [phase 5] Round 3 holds 4 `s` labels of 139 and no `y` — `eval/gold/pairs.jsonl`,
-  labelled 2026-10-17. 98 of the 100 fresh pairs and 37 of the 39 `different` pairs are
-  `n`. The four `s`: iPhone 18 on sale in Russia against its missing functions there,
-  twice (0.60 and 0.55, both of the 39); flies and nicotine against a fly in a brewery
-  (0.42); the youth festival in Yekaterinburg (0.55). "The story study" of
-  `stories-and-events.md` counts, per candidate, the found ones, and per `story_floor`
-  from 0.40 to 0.60 the `s` labels a floor would lose. With 4 `s` labels, 4 found of 4
-  has a 95% interval of 51% to 100% (`wilson`). The floors lose 0 (0.40), 1 (0.45 and
-  0.50), 2 (0.55) and 3 (0.60) of the 4. The other side has 135 `n` labels: 0 wrong "yes"
-  of 135 is 0% to 2.8%.
-
-- [phase 5] [design] No document lists the commands and tools the owner runs from time to
+- [phase 5] [owner] No document lists the commands and tools the owner runs from time to
   time. The owner asked on 2026-10-17 to build one and write it in the epics, because they
   will ask about them often: every command or tool that is run time to time should be
   documented. What exists: `cli.py` has 18 commands in seven groups (`seed-channels`,
@@ -52,7 +47,7 @@ in that file. Do the two items below in this order.
   and `stories-and-events.md`). On 2026-10-17 the question "how to run `cluster label`"
   was answered by reading `cli.py` and `clusterer.py`.
 
-- [phase 5] [design] A level of ongoing situations above stories, nested like a matryoshka
+- [phase 5] [owner] A level of ongoing situations above stories, nested like a matryoshka
   (the owner's idea of 2026-10-19): "war" holds "the Russian-Ukrainian war, 2022 to now",
   which holds stories. The owner's picture: topic → keyword → story → event → post, a story
   under many keywords, an event in one story. Five approaches were named, none chosen:
@@ -69,7 +64,7 @@ in that file. Do the two items below in this order.
   out of scope. The story prompt of ADR-213 does not depend on it (ADR-205 rejected a new
   layer for a level nothing reads; the owner asked again on 2026-10-19).
 
-- [phase 5] [design] Topics that never go quiet: two channels post a daily "Bitcoin price"
+- [phase 5] [owner] Topics that never go quiet: two channels post a daily "Bitcoin price"
   item from a template, each day's item is at 0.85 or more against yesterday's within 72
   hours, so it joins its event free; the event grows for years, its story never reaches the
   90 quiet days of ADR-195, and the search keeps its old events. Review objection 3 of
@@ -77,7 +72,7 @@ in that file. Do the two items below in this order.
   merging such stories in `cluster recheck`, in their own brainstorming, and kept the rule
   "an event stays open while its story is open".
 
-- [phase 5] [design] Tuning the event stage against the cases of the owner's reading of
+- [phase 5] [owner] Tuning the event stage against the cases of the owner's reading of
   the bridge replay. The owner asked on 2026-10-17 to tune the algorithm "to evade such
   situations in the future", in their own brainstorming. The cases, all in part 7 of
   `eval/clusters/canon_v6_bridge_2026-10-17.md`: an item that holds two news joins the
@@ -104,7 +99,7 @@ in that file. Do the two items below in this order.
   prevent, arrived at from the process side instead.
 
 
-- [phase 5] `channel_stats.median_views` is one number per channel and day, with no age
+- [phase 5] [owner] `channel_stats.median_views` is one number per channel and day, with no age
   bucket — `db/models.py`, `ChannelStat`. The views of a post grow with its age, and
   `post_metrics` holds them per bucket. No decision and no epic says what reads the
   column, and no code writes or reads it. Read 2026-10-09.
@@ -113,13 +108,6 @@ in that file. Do the two items below in this order.
   volume of the frozen snapshot: 483,479 of 712,784 reactions. 116 emoji keys are not in
   the table and weigh 0. The largest are 🗿 with 3.8%, 😭 with 3.6%, three custom emoji
   with 3.0%, 2.3% and 2.0%, and 👀 with 2.1%. Measured 2026-10-07 on `posts.jsonl`.
-
-- [phase 5] The arbiter reads a pair in one order only: item 1 is the item of the earlier
-  post — `clusterer.py`, `arbiter_items`. The study and the build ask each pair once.
-  Nothing measures whether a candidate gives another answer with the two items in the
-  other order. The skill `advanced-evaluation` (ADR-176) names position bias as a known
-  fault of a model that reads two texts. Read 2026-10-11 while building `cluster study`.
-
 
 - [phase 9] [owner] `llm_calls` has no run identifier, so "what did this run cost" can only be
   asked as a timestamp range. Measuring the corpus run needed
@@ -137,16 +125,7 @@ in that file. Do the two items below in this order.
   as ADR-063 intended — but 18 pending decisions on day one suggests the seed vocabulary
   is missing values the corpus actually needs, which is the question ADR-064 left open.
 
-- [phase 5] `cluster build` ends with `UnicodeEncodeError` when its output cannot hold a
-  Cyrillic letter — `clusterer.py:1726`. The log line `cluster_join_stopped` prints the
-  two sentences of the pair. The trial build of `canon_v6` ran as a background command
-  with its output in a cp1252 file. It paid 1,612 calls for $1.79, crashed at the first
-  stopped join and wrote no row. `cluster label` sets `errors="replace"` on its output
-  (`cli.py:1057`); the build does not. Observed 2026-10-12 UTC. Read 2026-10-15: the
-  pairwise build and that log line are gone with ADR-193; `cluster add` and `cluster build`
-  log no sentence, and still set no `errors="replace"` on their output.
-
-- [phase 5] The search of a new item reads the HNSW index whenever the planner picks it —
+- [phase 5] [owner] The search of a new item reads the HNSW index whenever the planner picks it —
   `clusterer.py`, `nearest_events`. HNSW is approximate, and pgvector builds its graph with
   random levels. So two replays of one schema can find other events at the edge of the
   search, and "a second replay writes the same events" (ADR-193) holds for sure only when
