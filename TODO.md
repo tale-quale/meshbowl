@@ -15,13 +15,21 @@ story prompt and the question of the monthly check, is designed (ADR-209, ADR-21
 ADR-215): "The story question", "The story prompt" and "The question of the monthly check"
 in that file. Step 5 is built, switched off (2026-10-20).
 
-- [ ] [phase 5] Step 6a: the paid story study with four judges (ADR-223, ADR-194, ADR-171,
-  ADR-176). `pipeline/clusterer.py`, `STORY_CANDIDATES`; `configs/models.yaml`.
+- [ ] [phase 5] Step 6a: the paid story study with four judges (ADR-223, ADR-224, ADR-194,
+  ADR-171, ADR-176). `pipeline/clusterer.py`, `STORY_CANDIDATES`; `configs/models.yaml`.
   - run the skill `llm-evaluation` first: this changes `cluster study` (ADR-176)
-  - `STORY_CANDIDATES` holds `story_judge_jev113`, `story_judge_deepseek41`,
-    `story_judge_qwen38`, `story_judge_gemini38`, in that order; `story_judge_qwen37` and
-    `story_judge_qwen38_thinking` leave the tuple and `configs/models.yaml`, and the
-    comments that say "six" say "four"; the tests follow
+  - new stages `story_judge_jev114` (`typesafe/jev-1.14`) and `story_judge_deepseek41_1017`
+    (`deepseek/deepseek-v4.1-flash-1017`), each with the settings of `story_judge_jev113`
+    and `story_judge_deepseek41` key for key; price rows `typesafe/jev-1.14` {in 0.042,
+    out 0} and `deepseek/deepseek-v4.1-flash-1017` {in 0.098, out 0.294, cached 0.00294}
+  - `STORY_CANDIDATES` holds `story_judge_jev114`, `story_judge_deepseek41_1017`,
+    `story_judge_qwen38`, `story_judge_gemini38`, in that order; `story_judge_jev113`,
+    `story_judge_deepseek41`, `story_judge_qwen37` and `story_judge_qwen38_thinking` leave
+    the tuple and `configs/models.yaml`, and the comments that say "six" say "four"; the
+    tests follow. No other stage changes its model: the arbiter and the canonicalizer keep
+    Jev 1.13 and the DeepSeek snapshot of 2026-09-10
+  - before the paid run, one call to each new stage checks that it answers in the
+    expected shape and that `llm_calls` records `jev-1.14` and the `-1017` snapshot
   - the key check of `CLAUDE.md` prints `8c8`; then
     `cluster study --schema canon_v7 --stories --arbiters --max-usd 2.00` runs once
   - its whole output goes to `eval/clusters/canon_v7_story_study_<date>.md`, under a short
@@ -31,12 +39,14 @@ in that file. Step 5 is built, switched off (2026-10-20).
     `merge_stage` stay null. A failed run, the ceiling, or a judge with over 10% failed
     calls is reported as it is, not repaired
   **Done when:** the file exists with the four judges measured or named as not measured,
+  names the model version each one answered with,
   the four checks of `CLAUDE.md` pass, `CHANGELOG.md` has the entry with the test count
   and the cost of the run, and the item waits on the owner's choice for step 6b.
 
 ## Discovered
 
-- [phase 5] Newer versions of two pinned models exist on OpenRouter. `typesafe/jev-1.14`
+- [phase 5] Newer versions of two pinned models exist on OpenRouter; the story study moves to
+  both (ADR-224), every other stage stays on the old ones. `typesafe/jev-1.14`
   (permaslug `jev-1.14-20261014`) had about 1.5 trillion tokens over 8 days; the arbiter and
   `story_judge_jev113` use Jev 1.13. `deepseek/deepseek-v4.1-flash` has a second snapshot,
   `deepseek-v4.1-flash-20261017`, about 21.7 trillion tokens over 6 days, beside
