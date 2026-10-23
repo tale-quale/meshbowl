@@ -353,6 +353,23 @@ Brainstormed and sent to its own session: a level of ongoing situations above st
 
 **Short:** Nothing changes: ADR-163 kept the other nine columns of `channel_stats`, the table is empty and nothing reads the column, so the ranker design decides its fate; the owner's choice of 2026-10-20. Rejected: dropping the column now by a migration.
 
+### ADR-223 — The paid story study asks the four judges with the most OpenRouter traffic · accepted
+
+**Short:** Step 6 splits in two: 6a runs `cluster study --schema canon_v7 --stories --arbiters` once with `--max-usd 2.00` and writes its output to a file for the owner; 6b, the replay of `canon_v7` with a story stage and its file, waits for the owner's choice of stage and floor; the study asks four candidates, not six: the four models with the most tokens on OpenRouter in the 30 days to 2026-10-22, by the Data API `datasets/rankings-daily` read with the project key (DeepSeek V4.1 Flash about 125 trillion, Jev 1.13 about 13, Gemini 3.8 Flash about 8.4, Qwen3.8 Flash about 2.3; Qwen3.7 Flash under 1, out of the top 50 on 14 of the 30 days); Qwen3.8 Flash runs without thinking; `story_judge_qwen37` and `story_judge_qwen38_thinking` leave `STORY_CANDIDATES` and `configs/models.yaml`; the owner's choices of 2026-10-23; changes the six candidates of step 5. Rejected: all six candidates (the owner's rule of traffic); Qwen3.8 Flash with thinking (a thinking story judge does not fit the time of a month at full scale, "Cost and time at scale"); both Qwen3.8 stages, five judges (it measures a judge that cannot be used at scale).
+
+Understanding summary, confirmed 2026-10-23:
+
+- What: the paid part of step 6, the story study on `canon_v7`, and one file for the owner.
+- Why: the story stage and `story_floor` cannot be chosen without real answers of the judges.
+- For whom: the owner, who reads the numbers and chooses.
+- Constraints: the key ending `8c8` only; a ceiling of $2.00; cost and time a month at full scale beside accuracy.
+- Success: each of the four judges measured, or reported as not measured; the file ends with what the owner decides.
+- Not in scope: the replay with a story stage (6b), any change of the prompt or of a setting.
+
+Assumptions written into the design: expected cost well under $1 (about 300 labels, four judges, the dearest about $0.0004 a call); no change of code beyond the candidate list; a failed study or a judge failing on most calls is reported, not repaired; a judge with over 10% failed calls is "not measured" (ADR-171); the study proposes nothing; `commands.md` does not change, as no command changes.
+
+Risks named: few `s` labels (4 in round 3, 50 in round 4), so the intervals between judges are wide; the answers of Jev differ a little from run to run, which matters near the cut of 0.5; traffic is not accuracy, so the rule can leave out a judge that would have been better.
+
 ## Classification
 
 ### ADR-018 — Four facet axes · accepted

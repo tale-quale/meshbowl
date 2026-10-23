@@ -498,8 +498,10 @@ ask. Every rate is printed with its number of labels and its 95% interval (ADR-1
 100 labels cannot tell two floors 0.05 apart. Rates are printed per band and per round,
 never as one rate over rounds 3 and 4: the two were drawn in different shapes, from
 `canon_v6` and `canon_v7` (ADR-203). It proposes nothing the owner must take. The
-candidates are Jev 1.13 and the chat models of the arbiter study. Run the skill
-`llm-evaluation` before building it (ADR-176).
+candidates are Jev 1.13, DeepSeek V4.1 Flash, Qwen3.8 Flash without thinking and Gemini
+3.8 Flash: the four with the most OpenRouter traffic (ADR-223). Qwen3.7 Flash and Qwen3.8
+Flash with thinking were candidates until 2026-10-23. Run the skill `llm-evaluation`
+before building it (ADR-176).
 
 The labels are pairs of items, but the judge reads an item against a story's seed and its
 nearest event. So the study asks each candidate with the real input shape: the second item
@@ -895,6 +897,12 @@ prices each candidate, and its share of a month, at the floors 0.60 and 0.40.
    the owner: the 20 largest stories with their events, every story the story question
    joined, and the labelled pairs the replay got wrong. The owner decides the
    story stage, the floor, and yes or no.
+   **Split in two (ADR-223, 2026-10-23).** 6a: the paid study, with four candidates, not
+   six: the four models with the most tokens on OpenRouter over the 30 days to
+   2026-10-22 — DeepSeek V4.1 Flash, Jev 1.13, Gemini 3.8 Flash and Qwen3.8 Flash without
+   thinking. Qwen3.7 Flash and Qwen3.8 Flash with thinking leave the study. A ceiling of
+   $2.00, and the output in a file for the owner. The owner then sets the stage and the
+   floor, or stops. 6b: the replay and its file, after that choice.
 
 ---
 
