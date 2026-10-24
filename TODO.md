@@ -44,7 +44,8 @@ in that file. Step 5 is built, switched off (2026-10-20).
   the four checks of `CLAUDE.md` pass, `CHANGELOG.md` has the entry with the test count
   and the cost of the run, and the item waits on the owner's choice for step 6b.
   **Status 2026-10-23:** run and written to `eval/clusters/canon_v7_story_study_2026-10-23.md`,
-  checks green. Waits for the owner's choice: the story stage and `story_floor`, or stop.
+  checks green. Waits for the `[phase 5] [design]` entry on free local thinking models in
+  `## Discovered`: the owner found 74% too low on 2026-10-23 and chose no stage yet.
 
 ## Discovered
 
@@ -205,3 +206,16 @@ in that file. Step 5 is built, switched off (2026-10-20).
   in the cache at the second run, but `llm_calls` holds 168 paid rows from the first run.
   So 4 billed calls are not in the table the cost dashboard of ADR-030 reads. Observed
   2026-10-23.
+
+- [phase 5] [design] Free open-source thinking models, run locally, as the story judge. The
+  owner's reading of step 6a on 2026-10-23: the best judge, Jev 1.14, finds 74% of the
+  `story` labels of round 4 (37 of 50, interval 0.60 to 0.84), and that "is too low,
+  looks terrible". The owner asked for a separate brainstorming on open-source free
+  thinking models used locally. Blocking question: which story judge, if any, reaches an
+  accuracy the owner accepts. Already chosen: the three paid judges and their numbers are
+  in `eval/clusters/canon_v7_story_study_2026-10-23.md`; DeepSeek of 2026-10-17 and
+  Qwen3.8 Flash without thinking find 56%; no story stage or floor is set. Facts for the
+  session: the embedder already runs locally (Qwen3-Embedding-0.6B, `docs/epics/embedder.md`);
+  ADR-223 rejected a thinking story judge for the time of a month at full scale
+  (`stories-and-events.md`, "Cost and time at scale"); the scale rule of `CLAUDE.md` names
+  cost per build beside accuracy. Step 6a in `## Now` waits for this entry.
