@@ -105,7 +105,7 @@ for all pairs. Live: `kod_ru`, 123 posts over 8 days, 164 items, all with a vect
 - Event trial read 2026-10-16: a date and its event stay two events (ADR-198); an item that two young events both take merges them (ADR-199); that bridge merge built, replayed and read 2026-10-17; round 3 of labels done 2026-10-17
 - A second snapshot (2026-09-28 to 2026-10-16) makes `canon_v7`, 33 days, for 200 story pairs of round 4 (`docs/epics/second-snapshot.md`, ADR-201 to ADR-203); built 2026-10-18, 3,719 items in 2,391 events
 - Round 4 labelled 2026-10-18: 37 `s` of 200, 24 of them one story; a chain of attacks on one company is one story, and a label judges two sentences (ADR-205 to ADR-208)
-- Step 4 designed 2026-10-19: a universal story prompt, the subject decides and a series against one target is one story, no time rule; the monthly check asks the story question, at most 5 candidates (ADR-209, ADR-212 to ADR-215); the labels audited 2026-10-19, 45 lines corrected (ADR-216); step 5 built switched off 2026-10-19; next, step 6
+- Step 4 designed 2026-10-19: a universal story prompt, the subject decides and a series against one target is one story, no time rule; the monthly check asks the story question, at most 5 candidates (ADR-209, ADR-212 to ADR-215); the labels audited 2026-10-19, 45 lines corrected (ADR-216); step 5 built switched off 2026-10-19; step 6a, the paid story study with three judges, run 2026-10-23 (ADR-225); next, the owner's choice for step 6b
 - Ranker with config-driven weights, replayable without re-crawling; a missing sample: ADR-160; baseline: ADR-162
 
 **Done when:** re-ranking a past week from stored data changes no input, only order.

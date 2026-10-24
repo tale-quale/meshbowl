@@ -1797,7 +1797,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--stories",
         action="store_true",
         help="read the labels of rounds 3 and 4 against the story question; with --arbiters "
-        "also ask its six candidates",
+        "also ask its three candidates",
     )
     cluster_study.add_argument(
         "--max-usd",

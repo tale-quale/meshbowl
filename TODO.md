@@ -15,7 +15,7 @@ story prompt and the question of the monthly check, is designed (ADR-209, ADR-21
 ADR-215): "The story question", "The story prompt" and "The question of the monthly check"
 in that file. Step 5 is built, switched off (2026-10-20).
 
-- [ ] [phase 5] Step 6a: the paid story study with four judges (ADR-223, ADR-224, ADR-194,
+- [ ] [phase 5] Step 6a: the paid story study with three judges (ADR-223 to ADR-225, ADR-194,
   ADR-171, ADR-176). `pipeline/clusterer.py`, `STORY_CANDIDATES`; `configs/models.yaml`.
   - run the skill `llm-evaluation` first: this changes `cluster study` (ADR-176)
   - new stages `story_judge_jev114` (`typesafe/jev-1.14`) and `story_judge_deepseek41_1017`
@@ -23,9 +23,10 @@ in that file. Step 5 is built, switched off (2026-10-20).
     and `story_judge_deepseek41` key for key; price rows `typesafe/jev-1.14` {in 0.042,
     out 0} and `deepseek/deepseek-v4.1-flash-1017` {in 0.098, out 0.294, cached 0.00294}
   - `STORY_CANDIDATES` holds `story_judge_jev114`, `story_judge_deepseek41_1017`,
-    `story_judge_qwen38`, `story_judge_gemini38`, in that order; `story_judge_jev113`,
-    `story_judge_deepseek41`, `story_judge_qwen37` and `story_judge_qwen38_thinking` leave
-    the tuple and `configs/models.yaml`, and the comments that say "six" say "four"; the
+    `story_judge_qwen38`, in that order; `story_judge_jev113`, `story_judge_deepseek41`,
+    `story_judge_qwen37`, `story_judge_qwen38_thinking` and `story_judge_gemini38` (the
+    owner's instruction of 2026-10-23, ADR-225) leave the tuple and `configs/models.yaml`,
+    and the comments that say "six" say "three"; the
     tests follow. No other stage changes its model: the arbiter and the canonicalizer keep
     Jev 1.13 and the DeepSeek snapshot of 2026-09-10
   - before the paid run, one call to each new stage checks that it answers in the
@@ -38,10 +39,12 @@ in that file. Step 5 is built, switched off (2026-10-20).
   - no other code, prompt or setting changes; `story_stage`, `story_floor` and
     `merge_stage` stay null. A failed run, the ceiling, or a judge with over 10% failed
     calls is reported as it is, not repaired
-  **Done when:** the file exists with the four judges measured or named as not measured,
+  **Done when:** the file exists with the three judges measured or named as not measured,
   names the model version each one answered with,
   the four checks of `CLAUDE.md` pass, `CHANGELOG.md` has the entry with the test count
   and the cost of the run, and the item waits on the owner's choice for step 6b.
+  **Status 2026-10-23:** run and written to `eval/clusters/canon_v7_story_study_2026-10-23.md`,
+  checks green. Waits for the owner's choice: the story stage and `story_floor`, or stop.
 
 ## Discovered
 
@@ -191,3 +194,14 @@ in that file. Step 5 is built, switched off (2026-10-20).
   `arbiter_cut` (ADR-182) or the zone of two models (ADR-186); the design of the story
   question names one stage and a floor, and no cut. Jev 1.13 is one of the six story
   candidates. Built so on 2026-10-19.
+
+- [phase 5] The story study prints the model it asked for, never the model that answered —
+  `clusterer.py`, `StoryCandidate`, and `_print_story_study` in `cli.py`. The arbiter study
+  prints "models that answered" (ADR-177). For step 6a the versions were read from the
+  cache files of the study's requests instead. Observed 2026-10-23.
+
+- [phase 9] A run stopped mid-batch leaves paid answers in the cache with no `llm_calls`
+  row. Step 6a's first run was stopped while asking Qwen3.8 Flash: 172 of its answers were
+  in the cache at the second run, but `llm_calls` holds 168 paid rows from the first run.
+  So 4 billed calls are not in the table the cost dashboard of ADR-030 reads. Observed
+  2026-10-23.

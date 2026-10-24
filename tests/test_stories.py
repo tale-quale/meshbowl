@@ -68,7 +68,7 @@ ARBITER_STAGE = "arbiter_probe_deepseek41"
 FIRST_STAGE = "arbiter_probe_jev113"
 SECOND_STAGE = "arbiter_probe_qwen38_thinking"
 #: A chat stage of the story question.
-STORY_STAGE = "story_judge_deepseek41"
+STORY_STAGE = "story_judge_deepseek41_1017"
 DAY = 24.0
 
 #: The owner's thresholds with a chat arbiter of one model.

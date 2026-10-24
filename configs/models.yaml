@@ -60,6 +60,11 @@ prices:                                    # USD per million tokens
   # TypeSafe and Azure, the one endpoint of each. Output tokens are free. The first two
   # calls of 2026-10-14 were billed these rows to the last digit.
   typesafe/jev-1.13:               {in: 0.042, out: 0}
+  # Jev 1.14 at TypeSafe and the DeepSeek V4.1 Flash snapshot of 2026-10-17 at DeepInfra
+  # fp8, the two judges of the story study only (ADR-224), read from OpenRouter on
+  # 2026-10-23.
+  typesafe/jev-1.14:               {in: 0.042, out: 0}
+  deepseek/deepseek-v4.1-flash-1017: {in: 0.098, out: 0.294, cached: 0.00294}
   microsoft/microsoft-decision-1:  {in: 0.042, out: 0}
 
 budget:
@@ -259,29 +264,22 @@ stages:
     allow_fallbacks: false
     total_timeout_s: 60
 
-  # The candidates of the story question of step 4 (`cluster study --stories`,
-  # docs/epics/stories-and-events.md, "The story study"): Jev 1.13 and the chat models of
-  # the arbiter study, one stage each, with the settings of its arbiter candidate key for
-  # key. The owner sets one of them as `story_stage` after the study (ADR-194).
-  story_judge_jev113:
+  # The three candidates of the story question (`cluster study --stories`,
+  # docs/epics/stories-and-events.md, "The story study"): three of the four models with the
+  # most OpenRouter traffic (ADR-223), Jev 1.14 and the DeepSeek snapshot of 2026-10-17 in
+  # the places of Jev 1.13 and the snapshot of 2026-09-10 (ADR-224), and no Gemini 3.8
+  # Flash (ADR-225). Each stage has the
+  # settings of its arbiter candidate key for key. The owner sets one of them as
+  # `story_stage` after the study (ADR-194).
+  story_judge_jev114:
     api: decisions
-    model: typesafe/jev-1.13
+    model: typesafe/jev-1.14
     provider_order: [TypeSafe]
     allow_fallbacks: false
     total_timeout_s: 60
 
-  story_judge_qwen37:
-    model: qwen/qwen3.7-flash
-    provider_order: [Alibaba]
-    allow_fallbacks: false
-    structured_outputs: true
-    temperature: 0.0
-    reasoning: false
-    max_output_tokens: 100
-    total_timeout_s: 60
-
-  story_judge_deepseek41:
-    model: deepseek/deepseek-v4.1-flash
+  story_judge_deepseek41_1017:
+    model: deepseek/deepseek-v4.1-flash-1017
     provider_order: [DeepInfra]
     allow_fallbacks: false
     structured_outputs: true
@@ -289,17 +287,6 @@ stages:
     reasoning: false
     max_output_tokens: 100
     total_timeout_s: 60
-
-  story_judge_gemini38:
-    model: google/gemini-3.8-flash
-    provider_order: [google-ai-studio]
-    allow_fallbacks: false
-    structured_outputs: true
-    temperature: 0.0
-    reasoning: true
-    max_output_tokens: 6000
-    timeout_s: 240
-    total_timeout_s: 240
 
   story_judge_qwen38:
     model: qwen/qwen3.8-flash
@@ -310,17 +297,6 @@ stages:
     reasoning: false
     max_output_tokens: 100
     total_timeout_s: 60
-
-  story_judge_qwen38_thinking:
-    model: qwen/qwen3.8-flash
-    provider_order: [Alibaba]
-    allow_fallbacks: false
-    structured_outputs: true
-    temperature: 0.0
-    reasoning: true
-    max_output_tokens: 6000
-    timeout_s: 240
-    total_timeout_s: 240
 
   # The arbiter of `cluster build`: two models (ADR-186, ADR-191). `dedup_arbiter` has the
   # settings of `arbiter_probe_jev113`, and `dedup_arbiter_middle` those of

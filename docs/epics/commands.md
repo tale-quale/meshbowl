@@ -196,7 +196,7 @@ database (ADR-039). Most commands below take it.
 
 - **Does:** prints what the labels say about the thresholds. `--arbiters` also asks the
   candidate models about every labelled pair. `--stories` reads rounds 3 and 4 against the
-  story question; with `--arbiters` it asks its six candidates.
+  story question; with `--arbiters` it asks its three candidates.
 - **When:** after a round of labels, before the owner sets a threshold or a model.
 - **Example:** `uv run python -m meshbowl.cli cluster study --schema canon_v7 --stories`
 - **Calls a model:** only with `--arbiters`. Run `llm-evaluation` before you change it

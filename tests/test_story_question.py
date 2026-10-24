@@ -212,7 +212,7 @@ def test_the_input_shows_the_seed_the_nearest_event_and_the_new_item_with_no_quo
     decided = story_question_request(
         StoryAsk(item=new, seed=seed, nearest=None),
         posts,
-        Routing.load().stage("story_judge_jev113"),
+        Routing.load().stage("story_judge_jev114"),
     )
     assert decided.system == STORY_DECISION_PROMPT
 

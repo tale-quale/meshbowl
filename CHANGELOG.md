@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-10-23 — Step 6a: the paid story study with three judges
+
+ADR-223 to ADR-225. The run cost $0.0389 billed, under the ceiling of $2.00.
+
+- `STORY_CANDIDATES` holds `story_judge_jev114` (`typesafe/jev-1.14`),
+  `story_judge_deepseek41_1017` (`deepseek/deepseek-v4.1-flash-1017`) and
+  `story_judge_qwen38`. Five stages left the study and `configs/models.yaml`: Jev 1.13,
+  DeepSeek of 2026-09-10, Qwen3.7 Flash, Qwen3.8 Flash with thinking and Gemini 3.8 Flash.
+  Gemini left on the owner's instruction during the run. New price rows for the two new
+  models. No other stage changed its model.
+- `cluster study --schema canon_v7 --stories --arbiters` ran with three judges: 339 pairs
+  each, 0 failed. Output and where each number stands:
+  `eval/clusters/canon_v7_story_study_2026-10-23.md`. The answering versions:
+  `jev-1.14-20261014`, the `-1017` DeepSeek snapshot, and `qwen3.8-flash` with no date.
+- `story_stage`, `story_floor` and `merge_stage` stay null; step 6b waits on the owner.
+- Tests: 2 changed to the new stage names. 1,310 tests.
+
 ## 2026-10-20 — One document lists the commands the owner runs
 
 ADR-221. No model was called and no code changed.

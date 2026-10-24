@@ -5058,16 +5058,12 @@ class Study:
 # docs/epics/stories-and-events.md, "The story study" (ADR-194, ADR-202, ADR-203, ADR-207,
 # ADR-208). It writes no cluster and changes no setting.
 
-#: The candidates of the story question: Jev 1.13 and the chat models of the arbiter
-#: study, one stage each in ``configs/models.yaml``. The decision model comes first and the
-#: two stages that think last, so a ceiling cuts the dearest ones.
+#: The three candidates of the story question, one stage each in ``configs/models.yaml``
+#: (ADR-223 to ADR-225). The decision model comes first, so a ceiling cuts the chat models.
 STORY_CANDIDATES = (
-    "story_judge_jev113",
-    "story_judge_qwen37",
-    "story_judge_deepseek41",
+    "story_judge_jev114",
+    "story_judge_deepseek41_1017",
     "story_judge_qwen38",
-    "story_judge_gemini38",
-    "story_judge_qwen38_thinking",
 )
 #: The values of ``story_floor`` the study compares (ADR-194).
 STORY_FLOORS = (0.40, 0.45, 0.50, 0.55, 0.60)
