@@ -8,6 +8,32 @@ everyone — an editorial desk without an editor.
 Russian-language technology and AI channels. The schema and prompts are
 language-aware, but v1 is one language and one vertical.
 
+## Status
+
+Updated 2026-10-23. Phases 0 to 4 of [`PLAN.md`](PLAN.md) are done. Phase 5, clustering
+and ranking, is in progress.
+
+What works today:
+
+- **Crawler:** 14 Russian tech and AI channels, polite rate limits, and two frozen corpus
+  snapshots (1,839 posts over 14 days, then 33 days). Every stage is measured against them.
+- **LLM canonicalizer:** each post becomes structured news items with a quote from the
+  post. 99.9% of quotes verify against the source. A full run of the first snapshot costs
+  under $0.20, and a replay from the content-addressed cache costs nothing.
+- **Local embeddings:** every item has a Qwen3-Embedding-0.6B vector.
+- **Event clustering:** two similarity thresholds and a two-model LLM arbiter, tuned on
+  about 220 hand labels. The 33-day snapshot holds 3,719 items in 2,391 events.
+- **Evals:** hand-labelled gold sets and an LLM-as-judge study of three models, 339 pairs
+  each, for $0.04 (`eval/clusters/canon_v7_story_study_2026-10-23.md`).
+- **Quality gates:** 1,310 tests, mypy strict, ruff.
+
+Next:
+
+- **Story judge:** the best paid judge finds 74% of the labelled stories, which is too low.
+  Free local thinking models are next to test.
+- **Then:** the ranker (rest of phase 5), the digest writer and validator (phase 6), the
+  eval harness (phase 7), the Telegram bot (phase 8) and deployment (phase 9).
+
 ## Reading order
 
 - `PLAN.md` — the roadmap
