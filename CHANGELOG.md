@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-19 — The README opens with a Status section
+
+No model was called and no code changed.
+
+- `README.md` gains `## Status` before `## Reading order`: what works today and what is
+  next, with numbers from `PLAN.md`, `TODO.md` and the story study of 2026-10-23.
+- 1,310 tests.
+
 ## 2026-10-23 — Step 6a: the paid story study with three judges
 
 ADR-223 to ADR-225. The run cost $0.0389 billed, under the ceiling of $2.00.
